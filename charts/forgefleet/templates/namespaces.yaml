@@ -1,0 +1,17 @@
+{{- /*
+One Namespace per entry under .Values.namespaces, each carrying Pod Security labels.
+
+Only long-lived platform namespaces are declared here. Attempt namespaces are created
+by the Worker at runtime from fixed templates (SPEC §6.1, §12.2) and must never appear
+in this chart — a namespace per workspace in Git would make every attempt a Git change.
+*/ -}}
+{{- range $key, $ns := .Values.namespaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns.name }}
+  labels:
+    {{- include "forgefleet.labels" $ | nindent 4 }}
+    {{- include "forgefleet.podSecurityLabels" $ns.podSecurity | nindent 4 }}
+{{- end }}

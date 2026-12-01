@@ -2,7 +2,7 @@
 
 |              |                                                                                                                                                                                                                                                                                           |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**   | Installation instructions, v0.2 — the VM was created and the checks in §12 were run once on the author's Mac                                                                                                                                                                    |
+| **Status**   | Installation instructions, v0.2 — the VM was created and the checks in §12 were run once on the author's Mac                                                                                                                                                                              |
 | **Platform** | MacBook M3, 36 GiB RAM, Apple Silicon; Linux ARM64                                                                                                                                                                                                                                        |
 | **Checked**  | 2026-12-01 on a MacBook Pro M3 (36 GiB), Lima 2.3.0, K3s v1.37.2+k3s1. ARM64 only; AMD64 and egress/registry/build checks remain unverified                                                                                                                                               |
 | **Spec**     | [§7 Topology](../../SPEC.md#7-deployment-topology-and-sizing) · [§17 Security](../../SPEC.md#17-security-and-managed-egress) · [§20.1 AC](../../SPEC.md#201-platform-ac)                                                                                                                  |
@@ -288,8 +288,43 @@ macOS, the LAN, or the public internet. A namespace is not a VM-level security b
   treat the generic macOS firewall as sufficient without tests.
 - Do not attach shared folders, an SSH agent, personal Git credentials, or a Docker socket.
 - Do not publish the Kubernetes API, registry, or workspace endpoints to the internet.
-- Choose the exact host firewall configuration in a separate ADR after testing Lima's network
-  backend and routes on a real Mac. It is not implemented by this YAML.
+
+#### Node workload egress allowlist
+
+The host-side firewall above is still an open decision, but the VM closes egress **inside the node**
+as well, which is the layer SPEC §9.1 calls the baseline node firewall. It matters because
+Kubernetes NetworkPolicy is per-namespace and asynchronous: a namespace created before its policy
+objects exist has no enforcement at all. The node ruleset denies workload egress regardless of
+namespace state, so a fresh workspace is closed the moment a pod starts.
+
+```bash
+make egress        # install infrastructure/local/forge-egress.nft and the unit that reloads it
+make egress-check  # prove it discriminates (see below)
+```
+
+The ruleset is [infrastructure/local/forge-egress.nft](../../infrastructure/local/forge-egress.nft),
+the single source of truth. It polices only traffic sourced from the flannel pod CIDR, so node
+image pulls and the node's own resolver keep working. Allowed: return traffic, pod-to-pod,
+pod-to-Service, cluster DNS, and the node address. Everything else is dropped and logged at a
+bounded rate.
+
+Two details are easy to get wrong and were both hit while building this:
+
+- **Hook priority.** The chain runs at `priority filter - 10`. At `filter` or later, kube-router
+  accepts the packet first and the chain never sees it. A chain that ran later and ended in
+  `accept` would also bypass NetworkPolicy, which is why this one runs before and returns only the
+  narrow allowances above.
+- **Testing with `nc` lies.** Busybox `nc -z` reports success on a dropped SYN, and `wget` against
+  `https://<ip>` fails fast on TLS before the SYN is sent. `make egress-check` uses plain-HTTP
+  `wget` and asserts both the denied and the allowed cases.
+
+`forge-egress.service` reloads the table after K3s on every boot, so a rebuilt or restarted VM
+starts closed. It is a separate unit from `nftables.service` because that service loads
+`/etc/nftables.conf`, whose `flush ruleset` would delete kube-router's tables.
+
+This closes workload egress to the internet and the LAN. It does **not** yet route allowed
+destinations through a proxy — that is the P1 egress proxy, and until it exists there is no way to
+reach a permitted external host from a workload.
 
 ### 9.2 Kubernetes isolation
 
@@ -401,22 +436,24 @@ guide. They are later repository artifacts.
 The VM was created from `infrastructure/local/lima.yaml` with `make vm-create` on a 14-core MacBook
 Pro M3 with 36 GiB RAM. What was confirmed on that run, and what was not:
 
-| Check (from §9.4)                                   | Result                                                                              |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| RAM is 16 GiB, CPU 8, disk 150 GiB                  | Confirmed via `limactl list --json` and `free -h` / `df -h`                         |
-| No host mounts, no SSH agent forwarding             | Confirmed; `limactl start` reported "TCP and UDP port forwarding is disabled"       |
-| No application or Kubernetes API port on the host   | Confirmed; nothing listening on 6443/6444/10010                                     |
-| K3s node Ready on ARM64                             | Confirmed; `v1.37.2+k3s1`, Ubuntu 24.04.5, containerd 2.3.7                         |
-| `traefik` and `servicelb` disabled                  | Confirmed; no such pods in `kube-system`                                            |
-| Secrets encryption at rest                          | Confirmed; `k3s secrets-encrypt status` reports Enabled                             |
-| Privileged and `hostPath` Pods rejected             | Confirmed; PodSecurity `restricted` refused both in a labelled namespace            |
-| Default-deny egress works (K3s NetworkPolicy)       | Confirmed; a pod under a default-deny policy could not reach `1.1.1.1`              |
-| Egress is closed **by default**, before policy      | **No — it is open.** An unconfined pod reached the internet. See the warning below. |
-| Egress proxy, registry, BuildKit, browser isolation | **Not run.** None of these are deployed; §10 lists them as later stages.            |
+| Check (from §9.4)                                   | Result                                                                                        |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| RAM is 16 GiB, CPU 8, disk 150 GiB                  | Confirmed via `limactl list --json` and `free -h` / `df -h`                                   |
+| No host mounts, no SSH agent forwarding             | Confirmed; `limactl start` reported "TCP and UDP port forwarding is disabled"                 |
+| No application or Kubernetes API port on the host   | Confirmed; nothing listening on 6443/6444/10010                                               |
+| K3s node Ready on ARM64                             | Confirmed; `v1.37.2+k3s1`, Ubuntu 24.04.5, containerd 2.3.7                                   |
+| `traefik` and `servicelb` disabled                  | Confirmed; no such pods in `kube-system`                                                      |
+| Secrets encryption at rest                          | Confirmed; `k3s secrets-encrypt status` reports Enabled                                       |
+| Privileged and `hostPath` Pods rejected             | Confirmed; PodSecurity `restricted` refused both in a labelled namespace                      |
+| Default-deny egress works (K3s NetworkPolicy)       | Confirmed; a pod under a default-deny policy could not reach `1.1.1.1`                        |
+| Workload egress closed by the node allowlist        | Confirmed; `make egress-check` fails with the policy removed and passes with it               |
+| Allowlist survives VM restart                       | Confirmed; `forge-egress.service` reloads it and the check passes after stop/start            |
+| Host-side firewall blocks host/LAN/metadata         | **Not done.** Host firewall is still an open decision; the node ruleset covers workloads only |
+| Egress proxy, registry, BuildKit, browser isolation | **Not run.** None of these are deployed; §10 lists them as later stages.                      |
 
-The egress result is the expected one and the reason §9.1 exists: a fresh VM has outbound internet
-and no egress proxy, so agents must not run on it until the proxy and host firewall are in place.
-Closing it is a host-firewall task, not something this YAML does.
+Workload egress is now closed at the node (§9.1), which is the check that previously failed. What
+remains of the "agents must not run yet" warning is the host firewall and the egress proxy: a
+workload can reach nothing external, including destinations a profile would eventually allow.
 
 ## 13. Infrastructure milestone exit criterion
 

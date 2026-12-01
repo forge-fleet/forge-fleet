@@ -1,0 +1,19 @@
+Forge Fleet platform foundation installed as release {{ .Release.Name }}.
+
+Namespaces created:
+{{- range $key, $ns := .Values.namespaces }}
+  - {{ $ns.name }} (Pod Security: {{ $ns.podSecurity }})
+{{- end }}
+
+This chart installs only the P1 foundation (namespaces, Pod Security, quota,
+default-deny networking). The Worker, egress proxy, and registry are later charts;
+see docs/architecture/infrastructure-management.md §14.
+
+Check what was applied:
+
+  kubectl get ns -l app.kubernetes.io/name={{ .Chart.Name }}
+  kubectl get networkpolicy,resourcequota,limitrange -n {{ .Values.namespaces.platform.name }}
+
+The platform namespace is default-deny, so a pod scheduled there with no allow rule
+has no network at all -- including DNS. That is intended until the egress proxy chart
+adds the peers it needs.

@@ -1,0 +1,21 @@
+{{- if .Values.limitRange.enabled }}
+{{- range $key, $ns := .Values.namespaces }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  namespace: {{ $ns.name }}
+  labels:
+    {{- include "forgefleet.labels" $ | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: {{ $.Values.limitRange.defaultRequestCpu }}
+        memory: {{ $.Values.limitRange.defaultRequestMemory }}
+      default:
+        cpu: {{ $.Values.limitRange.defaultCpu }}
+        memory: {{ $.Values.limitRange.defaultMemory }}
+{{- end }}
+{{- end }}

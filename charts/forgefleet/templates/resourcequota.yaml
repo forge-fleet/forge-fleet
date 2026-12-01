@@ -1,0 +1,16 @@
+{{- if .Values.platformQuota.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: platform-quota
+  namespace: {{ .Values.namespaces.platform.name }}
+  labels:
+    {{- include "forgefleet.labels" . | nindent 4 }}
+spec:
+  hard:
+    requests.cpu: {{ .Values.platformQuota.requestsCpu | quote }}
+    requests.memory: {{ .Values.platformQuota.requestsMemory | quote }}
+    limits.cpu: {{ .Values.platformQuota.limitsCpu | quote }}
+    limits.memory: {{ .Values.platformQuota.limitsMemory | quote }}
+    pods: {{ .Values.platformQuota.pods | quote }}
+{{- end }}
