@@ -5,7 +5,7 @@
 | **Status**  | Proposed specification, v0.1 — model implemented in `Contracts`, no proxy deployed                                                                                                                                                        |
 | **Spec**    | [§17 Security](../SPEC.md#17-security-and-managed-egress) · [§18 Egress profiles](../SPEC.md#18-egress-profiles-and-credentials) · [§13.1 CLI](../SPEC.md#131-cli-contract) · [SEC-03, SEC-04](../SPEC.md#17-security-and-managed-egress) |
 | **Related** | [Infrastructure management](architecture/infrastructure-management.md) · [Local macOS/K3s guide](guides/local-macos-k3s.md) · [Threat model](security/threat-model.md) · [ADR-0013](adr/0013-argocd-gitops.md)                            |
-| **Code**    | [src/ForgeFleet.Contracts/Egress](../src/ForgeFleet.Contracts/Egress) · [deploy/policies/egress](../deploy/policies/egress) · [deploy/crds/egressprofile.yaml](../deploy/crds/egressprofile.yaml)                                         |
+| **Code**    | [src/ForgeFleet.Contracts/Egress](../src/ForgeFleet.Contracts/Egress) · [deploy/egress-profiles](../deploy/egress-profiles) · [deploy/crds/egressprofile.yaml](../deploy/crds/egressprofile.yaml)                                         |
 
 **Scope:** Kubernetes execution environments, outbound network access, domain catalogs, temporary access approvals, and policy enforcement.
 
@@ -14,7 +14,7 @@ every profile, so a typo in a domain or field fails before it reaches a cluster.
 
 **What exists today.** The profile model, inheritance resolution, domain matching, and the Squid
 ACL compiler are implemented in [Contracts](../src/ForgeFleet.Contracts/Egress) and unit-tested; the
-starter catalogue is the YAML under [deploy/policies/egress](../deploy/policies/egress) and validates
+starter catalogue is the YAML under [deploy/egress-profiles](../deploy/egress-profiles) and validates
 against [the CRD](../deploy/crds/egressprofile.yaml). **No proxy is deployed**, so nothing below is
 enforced yet: the node-level allowlist in the [guide](guides/local-macos-k3s.md#91-external-isolation)
 currently denies all workload egress, and the proxy is what will admit the allowed destinations.
@@ -475,7 +475,7 @@ The public product repository contains the generic, reusable starter catalog and
 ```text
 forge-fleet/
   deploy/crds/egressprofile.yaml
-  deploy/policies/egress/
+  deploy/egress-profiles/
     github.yaml
     docs-common.yaml
     docs-testing.yaml

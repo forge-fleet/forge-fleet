@@ -10,7 +10,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
 
 .PHONY: crds vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
-        tunnel kubeconfig context kubectl egress egress-check catalog-check
+        tunnel kubeconfig context kubectl egress egress-check catalog-check crd-schema crd-schema-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -38,14 +38,25 @@ egress-check:
 
 # Validate the egress profile catalogue against its CRD schema, server-side. The
 # CRD must be installed first: catalog-check installs it, then dry-runs every
-# profile. Cheap enough to run before every commit that touches deploy/policies.
+# profile. Cheap enough to run before every commit that touches deploy/egress-profiles.
 catalog-check: crds
 	kubectl apply --dry-run=server -f deploy/crds/egressprofile.yaml
-	kubectl apply --dry-run=server -f deploy/policies/egress/
+	kubectl apply --dry-run=server -f deploy/egress-profiles/
 
-# Install the Forge Fleet CRDs.
+# Render the editor's JSON schema for EgressProfile from the CRD, so the two cannot
+# drift. The YAML extension reads deploy/crds/egressprofile.schema.json; the CRD
+# stays the source of truth and is what a cluster validates against.
+crd-schema:
+	./scripts/local/render-crd-schema.py
+
+# Fail if the editor schema has fallen behind the CRD.
+crd-schema-check:
+	./scripts/local/render-crd-schema.py --check
+
+# Install the Forge Fleet CRDs. The path is explicit: deploy/crds/ also holds the
+# editor-only *.schema.json, which is not a Kubernetes object.
 crds:
-	kubectl apply -f deploy/crds/
+	kubectl apply -f deploy/crds/egressprofile.yaml
 
 # Show or switch the active kubectl context.
 context:

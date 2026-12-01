@@ -63,12 +63,10 @@ public static class EgressDomain
             return false;
         }
 
-        foreach (var label in value.Split('.'))
+        // Every label must be valid; All short-circuits on the first bad one.
+        if (!value.Split('.').All(IsValidLabel))
         {
-            if (!IsValidLabel(label))
-            {
-                return false;
-            }
+            return false;
         }
 
         normalized = value;
