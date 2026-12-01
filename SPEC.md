@@ -1016,6 +1016,7 @@ Lifecycle ADR backlog:
 - Command transport Controller ↔ Supervisor (polling, stream, mTLS).
 - Format and location of checkpoint artifacts, encryption, and retention.
 - GitHub credential model for checkpoint publication.
+- Research access: a bounded gateway rather than open hostnames ([ADR-0014](docs/adr/0014-bounded-research-gateway.md), Proposed).
 - Exact streaming usage accounting per provider and the reservation mechanism.
 - Pause semantics for background processes and shell tools.
 - Behavior under network partition and prolonged worker-host disconnection.

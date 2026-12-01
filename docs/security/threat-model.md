@@ -79,6 +79,9 @@ Each row names the threat, the control, and its real status. "Design" means spec
   mitigation and does not exist.
 - **Allowed domains can exfiltrate.** Without TLS inspection the proxy cannot see HTTPS paths, so a
   domain allowlist bounds reachability, not data loss ([§17](../../SPEC.md#17-security-and-managed-egress)).
+  Research hosts are the worst case because the content is user-generated; access to them is a
+  reviewed exception until [ADR-0014](../adr/0014-bounded-research-gateway.md) delivers a gateway
+  that fetches without the agent's credentials.
 - **Development authentication is not production authentication.** Outside Development the Control
   Plane has no authentication scheme and fails closed with `401`
   ([ADR-0003](../adr/0003-development-jwt-authentication.md)).
