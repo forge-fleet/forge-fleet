@@ -1,5 +1,6 @@
 {
   "cSpell.words": [
+    "APIV",
     "automapper",
     "automount",
     "behaviour",
@@ -52,6 +53,7 @@
     "mktemp",
     "moby",
     "multiarch",
+    "nextjs",
     "nftables",
     "nindent",
     "NOLOGO",
@@ -86,6 +88,7 @@
     "tiangolo",
     "tmpfs",
     "typescriptlang",
+    "vite",
     "vuejs",
     "WAPI",
     "warnaserror",
@@ -112,5 +115,10 @@
       "source.organizeImports": "explicit"
     }
   },
-  "sonarlint.analysisExcludesStandalone": "**/Migrations/*.cs"
+  "sonarlint.analysisExcludesStandalone": "**/Migrations/*.cs",
+  "yaml.schemas": {
+    "./deploy/crds/egressprofile.schema.json": [
+      "deploy/egress-profiles/*.yaml"
+    ]
+  }
 }

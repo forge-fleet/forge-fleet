@@ -1,0 +1,79 @@
+{
+  "description": "Editor-only JSON Schema for an EgressProfile, derived from deploy/crds/egressprofile.yaml. Not applied to a cluster; regenerate with `make crd-schema`.",
+  "properties": {
+    "apiVersion": {
+      "const": "forgefleet.io/v1alpha1"
+    },
+    "kind": {
+      "const": "EgressProfile"
+    },
+    "metadata": {
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "spec": {
+      "properties": {
+        "allowedDomains": {
+          "description": "Exact host names, or '*.example.com' for subdomains only. A bare '*' and a wildcard over a public suffix are rejected by the reconciler.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowedPorts": {
+          "description": "Ports this profile may reach. The installation maximum narrows this further; a profile cannot widen it.",
+          "items": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "deniedDomains": {
+          "description": "Destinations denied even if an inherited profile or temporary grant allows them. Deny always beats allow.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "inherits": {
+          "description": "Profiles this one extends. Cycles and unknown references are rejected by the reconciler, not by the API server, because the server cannot see the graph.",
+          "items": {
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "type": "object"
+}

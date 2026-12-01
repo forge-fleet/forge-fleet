@@ -44,7 +44,7 @@ public static class SquidAclCompiler
         // An empty ACL matches nothing, so the deny below is what keeps the workload offline.
         foreach (var domain in policy.ExactDomains)
         {
-            builder.Append("acl ").Append(allowAcl).Append(" dstdomain ").AppendLine(domain);
+            AppendDstDomain(builder, allowAcl, domain);
         }
 
         foreach (var suffix in policy.WildcardDomains)
@@ -52,12 +52,12 @@ public static class SquidAclCompiler
             // Squid's leading-dot form is the correct wildcard: it matches the apex and every
             // subdomain. The stricter "subdomains only" rule in docs (§3.1) is enforced by
             // EgressPolicy.Evaluate; the ACL is the coarse outer bound the proxy applies.
-            builder.Append("acl ").Append(allowAcl).Append(" dstdomain .").AppendLine(suffix);
+            AppendDstDomain(builder, allowAcl, "." + suffix);
         }
 
         foreach (var domain in policy.DeniedDomains)
         {
-            builder.Append("acl ").Append(denyAcl).Append(" dstdomain ").AppendLine(domain);
+            AppendDstDomain(builder, denyAcl, domain);
         }
 
         if (policy.DeniedDomains.Count > 0)
@@ -77,6 +77,14 @@ public static class SquidAclCompiler
 
         return new SquidAcl { AclName = aclName, Configuration = builder.ToString() };
     }
+
+    /// <summary>
+    /// One <c>acl &lt;name&gt; dstdomain &lt;entry&gt;</c> line. Three call sites build the same
+    /// shape, and a mistyped Squid keyword produces a config that fails to parse rather than one
+    /// that denies, so the spelling lives in exactly one place.
+    /// </summary>
+    private static void AppendDstDomain(StringBuilder builder, string acl, string entry) =>
+        builder.AppendLine($"acl {acl} dstdomain {entry}");
 
     private static bool IsValidSquidName(string name) =>
         name.Length <= 64

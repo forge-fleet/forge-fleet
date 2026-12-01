@@ -375,7 +375,7 @@ spec:
 
 The `AgentDefinition`, `EgressProfile`, and `ServiceTemplate` CRDs are our own schemas, not Kubernetes standards, and every Forge Fleet resource uses the `forgefleet.io` API group so there is one group rather than one per subsystem. The cloud holds desired state and revision; the worker applies a controlled copy.
 
-**CRDs are adopted.** Earlier revisions deferred them until a GitOps need was demonstrated; the need is now demonstrated by the Argo CD decision ([ADR-0013](docs/adr/0013-argocd-gitops.md)). The profile catalogue is declared as `EgressProfile` objects under `deploy/policies/egress/`, and their schema is `deploy/crds/egressprofile.yaml`. Profile *assignments* remain Control Plane state, never catalogued in Git: a running agent's grant must change without a commit. See [egress profiles](docs/egress-profiles.md) for the model and [§18](#18-egress-profiles-and-credentials) for the enforcement summary.
+**CRDs are adopted.** Earlier revisions deferred them until a GitOps need was demonstrated; the need is now demonstrated by the Argo CD decision ([ADR-0013](docs/adr/0013-argocd-gitops.md)). The profile catalogue is declared as `EgressProfile` objects under `deploy/egress-profiles/`, and their schema is `deploy/crds/egressprofile.yaml`. Profile *assignments* remain Control Plane state, never catalogued in Git: a running agent's grant must change without a commit. See [egress profiles](docs/egress-profiles.md) for the model and [§18](#18-egress-profiles-and-credentials) for the enforcement summary.
 
 There is one source of truth; conflicting manual edits are rejected or explicitly imported.
 
