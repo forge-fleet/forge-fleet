@@ -73,4 +73,3 @@ attempt-scoped token instead (SPEC LLM-01); that path is not implemented yet.
 When editing a document, check by hand that every relative link resolves from that file's
 directory and every `#anchor` matches its target heading. The anchor format is described in
 [AGENTS.md](../AGENTS.md#anchor-format).
-
