@@ -53,6 +53,10 @@ dotnet format ForgeFleet.sln --verify-no-changes
 
 All three must be clean before you call work done. Build output goes to `artifacts/`.
 
+CI runs the same three commands — with coverage collected — on every pull request and on
+every push to `main`, so a green local run means a green pipeline. The gate lives in
+[.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all.
+
 ## Non-negotiable rules
 
 1. **No package versions in any `.csproj`.** Versions live only in
