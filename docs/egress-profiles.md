@@ -212,10 +212,19 @@ Prefer importing approved base images into the internal OCI registry and referen
 
 | Profile    | Candidate domains / behavior                                                                                                                                       |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `research` | `stackoverflow.com`, `serverfault.com`, `softwareengineering.stackexchange.com`, `dev.to` — disabled by default and enabled only for an approved task or workload. |
+| `research` | `stackoverflow.com`, `serverfault.com`, `softwareengineering.stackexchange.com`, `dev.to` — disabled by default and enabled only for an approved task or workload. When the [research gateway](adr/0014-bounded-research-gateway.md) exists, this profile marks a workload that may use it and these hostnames leave the proxy catalog. |
 | `offline`  | No external destinations. Assign as the sole external profile; reject combinations with internet-enabled profiles unless the administrator explicitly replaces it. |
 
-General-purpose search engines, social media, arbitrary file sharing, public paste services, webhooks, and tunneling services are not part of the default catalog. A future controlled research gateway may perform bounded searches without giving agents unrestricted outbound access.
+General-purpose search engines, social media, arbitrary file sharing, public paste services, webhooks, and tunneling services are not part of the default catalog.
+
+**The controlled research gateway.** Granting these four hostnames directly is the crudest form of
+research access: each hosts arbitrary user-generated content, and [§17](../SPEC.md#17-security-and-managed-egress)
+is explicit that a domain allowlist bounds reachability, not data loss. [ADR-0014](adr/0014-bounded-research-gateway.md)
+decides that research is delivered by a platform gateway that fetches on the workload's behalf,
+holds no agent credential, returns extracted text with provenance, and refuses rather than falling
+back to direct egress. When it exists the `research` profile stops naming destinations and becomes
+the marker that a workload may call the gateway. Until then, direct assignment of this profile is a
+deliberate, reviewed exception rather than a default.
 
 ## 5. Default-Deny and Global Restrictions
 
@@ -259,6 +268,26 @@ and a hidden built-in list would be a policy the operator never wrote.
 | Application under test    | `offline` by default                                                                | Only explicitly bound databases, caches, mocks and other test dependencies |
 
 The agent's profile does not automatically propagate to its builder, browser, test application, or other child workload. Each workload has an independent network identity and effective policy.
+
+**Research is opt-in per task, not part of a language bundle.** No composite profile
+(`dotnet-developer`, `frontend-developer`) inherits `research`, so granting it is always an explicit
+assignment:
+
+```yaml
+network:
+  egressProfiles: [dotnet-developer, research]
+```
+
+That is deliberate rather than a missing convenience. A developer needs `github.com` to do the work;
+it does not need `stackoverflow.com`, and the difference is not usefulness but trust — a repository
+is the agent's scoped work target, while community sites are user-generated content and the largest
+prompt-injection surface in the catalog (§1). A task that genuinely needs them says so, and the
+assignment records who decided that.
+
+**Prefer the research browser for open-ended browsing.** The `Research Browser` row above already
+pairs `research` with "no agent credentials", so a page fetched there cannot read the agent's
+`GH_TOKEN` or steer its instructions. Granting `research` directly to a developer workload is the
+heavier choice: it puts untrusted page content in the process that holds the credentials.
 
 QA may use a different package profile if it must compile or restore a test suite. An offline QA worker can operate on prebuilt artifacts and preloaded dependencies.
 

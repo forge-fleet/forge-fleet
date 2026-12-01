@@ -23,6 +23,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0011](0011-stateless-services-and-grant-persistence.md) | Stateless services; grant and budget state in PostgreSQL                       | Accepted        |
 | [0012](0012-crash-safe-in-flight-request-accounting.md)  | Crash-safe in-flight request accounting: leases with heartbeat and expiry      | Accepted (PoC)  |
 | [0013](0013-argocd-gitops.md)                            | Argo CD as the reference GitOps controller; controller-independent charts      | Proposed        |
+| [0014](0014-bounded-research-gateway.md)                 | Bounded research gateway; untrusted content fetched without agent credentials  | Proposed        |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
