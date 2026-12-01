@@ -1,0 +1,75 @@
+using ForgeFleet.Contracts.Lifecycle;
+
+namespace ForgeFleet.ControlPlane.Persistence;
+
+/// <summary>
+/// The persisted AgentRun row from SPEC §10, shaped by the schema rather than the domain.
+/// Separate from <see cref="AgentRun"/>, which carries behavior and no persistence concerns.
+/// </summary>
+/// <remarks>
+/// <see cref="RunBudget"/> is deliberately not mapped here. Budget accounting is mutated by the
+/// LLM Gateway (SPEC §15.2) while this row is mutated by the Control Plane; one shared row would
+/// make both services contend on the same optimistic version, so an ordinary budget update would
+/// surface as a lost lifecycle command. The Gateway owns a budget row keyed by RunId instead.
+/// That row is not part of this milestone, so no budget columns exist yet.
+/// </remarks>
+public sealed class AgentRunRecord
+{
+    public string RunId { get; set; } = null!;
+    public string TaskId { get; set; } = null!;
+    public string AgentId { get; set; } = null!;
+    public string AttemptId { get; set; } = null!;
+    public string? WorkspaceId { get; set; }
+    public string? RuntimeSessionId { get; set; }
+
+    public AgentRunState State { get; set; }
+    public AgentRunOutcome? Outcome { get; set; }
+    public CleanupStatus CleanupStatus { get; set; }
+
+    /// <summary>Optimistic concurrency token, guarded by <c>WHERE Version = @expected</c>. SPEC §12.3.</summary>
+    public long Version { get; set; }
+
+    public long LeaseEpoch { get; set; }
+    public DateTimeOffset Deadline { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? FinishedAt { get; set; }
+
+    public AgentRun ToDomain() => AgentRun.Restore(new AgentRunSnapshot
+    {
+        RunId = RunId,
+        TaskId = TaskId,
+        AgentId = AgentId,
+        AttemptId = AttemptId,
+        WorkspaceId = WorkspaceId,
+        RuntimeSessionId = RuntimeSessionId,
+        State = State,
+        Outcome = Outcome,
+        CleanupStatus = CleanupStatus,
+        Version = Version,
+        LeaseEpoch = LeaseEpoch,
+        Deadline = Deadline,
+        CreatedAt = CreatedAt,
+        StartedAt = StartedAt,
+        FinishedAt = FinishedAt,
+    });
+
+    public static AgentRunRecord FromDomain(AgentRun run) => new()
+    {
+        RunId = run.RunId,
+        TaskId = run.TaskId,
+        AgentId = run.AgentId,
+        AttemptId = run.AttemptId,
+        WorkspaceId = run.WorkspaceId,
+        RuntimeSessionId = run.RuntimeSessionId,
+        State = run.State,
+        Outcome = run.Outcome,
+        CleanupStatus = run.CleanupStatus,
+        Version = run.Version,
+        LeaseEpoch = run.LeaseEpoch,
+        Deadline = run.Deadline,
+        CreatedAt = run.CreatedAt,
+        StartedAt = run.StartedAt,
+        FinishedAt = run.FinishedAt,
+    };
+}

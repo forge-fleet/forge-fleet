@@ -13,16 +13,16 @@ conflicts with an accepted ADR, the ADR wins and this file is wrong.
 The repository is a **skeleton**. Do not assume a feature exists because the spec
 describes it.
 
-| Area                           | Actual state                                                                              |
-| ------------------------------ | ----------------------------------------------------------------------------------------- |
-| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested. |
-| `src/ForgeFleet.ControlPlane`  | Stub. `healthz` and `501` only. No database, no API, no scheduler.                        |
-| `src/ForgeFleet.LlmGateway`    | Stub. `healthz` and `501` only. Reads provider config; no proxy, no metering.             |
-| `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                            |
-| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                   |
-| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                        |
-| `src/ForgeFleet.Integrations`  | Stub. Prints a line.                                                                      |
-| Deployment                     | **None.** No Dockerfile, no Helm chart, no manifests.                                     |
+| Area                           | Actual state                                                                                                                           |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                              |
+| `src/ForgeFleet.ControlPlane`  | Command submission (`POST /v1/agent-runs/{id}/commands`) persisted in PostgreSQL with a transactional outbox. Development-only JWT authentication; no production issuer/authorization, scheduler, run creation, or outbox consumer. |
+| `src/ForgeFleet.LlmGateway`    | Stub. `healthz` and `501` only. Reads provider config; no proxy, no metering.                                                          |
+| `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                         |
+| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                |
+| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                     |
+| `src/ForgeFleet.Integrations`  | Stub. Prints a line.                                                                                                                   |
+| Deployment                     | **None.** No Dockerfile, no Helm chart, no manifests.                                                                                  |
 
 SPEC §27 tracks contract status. Keep it honest: **do not claim a capability works in
 documentation, comments, or commit messages unless something tests it.**
