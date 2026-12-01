@@ -52,14 +52,15 @@ keep the provider key only on the Gateway; show the key never reaches the caller
   and HTTP status.
 - `HttpProviderClient` is the only type that reads the key. It builds the URL from configuration
   plus a fixed path and refuses redirects, so a request cannot choose where it goes.
-- `/healthz` reports `keyConfigured` and never the value; `/v1/usage/{attempt}` records model,
-  usage, latency, and status without prompt or response bodies.
+- `/healthz` reports `keyConfigured` and never the value; `/v1/usage/{attempt}` returns records of
+  model, usage, latency, and status without prompt or response bodies, from the shared database so a
+  second instance answers identically.
 - Budget is reserved before forwarding (input estimate plus the output cap), reconciled from the
   provider's `usage`, and held as unknown when usage is missing or the transport fails.
 
-**State, revised.** Grants and their budget ledger moved to PostgreSQL after the first cut, because
-a `ConcurrentDictionary` on a singleton means two instances disagree and an attempt with
-`maxConcurrentRequests: 1` can run two requests at once. See
+**State, revised.** Grants, their budget ledger, and the usage records that `/v1/usage` serves moved
+to PostgreSQL after the first cut, because a `ConcurrentDictionary` on a singleton means two
+instances disagree and an attempt with `maxConcurrentRequests: 1` can run two requests at once. See
 [ADR-0011](adr/0011-stateless-services-and-grant-persistence.md). Verified with two Gateway
 processes against one database: a token minted on instance A was accepted on instance B, and
 revoking it on A made B answer `401 TokenRevoked` — the row, not the process, is the source of

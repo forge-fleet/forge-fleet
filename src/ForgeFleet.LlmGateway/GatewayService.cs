@@ -21,50 +21,100 @@ public sealed class GatewayService(
 {
     private ProviderOptions Policy => providerOptions.Value;
 
+    private DateTimeOffset Now() => time.GetUtcNow();
+
     /// <summary>
     /// Handles one chat-completions call. <paramref name="authorization"/> is the raw header;
     /// the token is hashed for lookup and never compared, echoed, or logged in clear.
     /// </summary>
+    /// <remarks>
+    /// Read as three steps: <see cref="AdmitAsync"/> resolves the token and claim, the
+    /// <see cref="RequestScope"/> owns every exit-path cleanup, and <see cref="ForwardAsync"/>
+    /// handles the provider outcome. The one ordering rule the sequence enforces is that nothing
+    /// is forwarded before its budget is reserved. SPEC §15.1, §15.2.
+    /// </remarks>
     public async Task<GatewayOutcome> CompleteAsync(
         string? authorization,
         string requestBody,
         CancellationToken cancellationToken)
     {
         var requestId = $"req-{Guid.NewGuid():n}";
+        var admission = await AdmitAsync(authorization, requestBody, requestId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (admission is Admission.Refused refused)
+        {
+            return refused.Outcome;
+        }
+
+        var admitted = (Admission.Admitted)admission;
+        await using var scope = admitted.Scope;
+        var outcome = await ForwardAsync(scope, requestId, cancellationToken).ConfigureAwait(false);
+
+        // Budget the caller still has is safe to report and lets an agent slow down before it is
+        // refused. Nothing here identifies the provider or its credential. SPEC LLM-03.
+        if (outcome.StatusCode is < 200 or >= 300)
+        {
+            return outcome;
+        }
+
+        var budget = admitted.ReservedState;
+        return outcome with
+        {
+            RemainingInputTokens = budget.CommittedInputTokens <= budget.InputLimit
+                ? budget.InputLimit - budget.CommittedInputTokens
+                : 0,
+            RemainingOutputTokens = budget.CommittedOutputTokens <= budget.OutputLimit
+                ? budget.OutputLimit - budget.CommittedOutputTokens
+                : 0,
+        };
+    }
+
+    /// <summary>
+    /// Everything that must happen before forwarding: read the token, load the grant, validate the
+    /// body, apply the model allowlist, take a concurrency slot, and reserve budget. Each check is a
+    /// full stop, so a refused request never reserves, claims, or forwards. SPEC §15.2, LLM-01,
+    /// LLM-02, §16.3.
+    /// </summary>
+    private async Task<Admission> AdmitAsync(
+        string? authorization,
+        string requestBody,
+        string requestId,
+        CancellationToken cancellationToken)
+    {
         var started = Stopwatch.GetTimestamp();
 
         if (!AttemptToken.TryReadBearer(authorization, out var token))
         {
-            return GatewayOutcome.Refused(
+            return new Admission.Refused(GatewayOutcome.Refused(
                 StatusCodes.Status401Unauthorized,
                 "An attempt token is required. Agents never hold the upstream provider key.",
                 ModelAccessDenial.TokenUnknown,
-                requestId);
+                requestId));
         }
 
         var tokenHash = AttemptToken.Hash(token);
         var snapshot = await grants.FindAsync(tokenHash, cancellationToken).ConfigureAwait(false);
         if (snapshot is null)
         {
-            return GatewayOutcome.Refused(
+            return new Admission.Refused(GatewayOutcome.Refused(
                 StatusCodes.Status401Unauthorized,
                 "The attempt token is unknown.",
                 ModelAccessDenial.TokenUnknown,
-                requestId);
+                requestId));
         }
 
         if (!TryPrepareRequest(requestBody, out var model, out var maxOutputTokens, out var body))
         {
-            return GatewayOutcome.Refused(
+            return new Admission.Refused(GatewayOutcome.Refused(
                 StatusCodes.Status400BadRequest,
                 "The request body must be a JSON object with a 'model' string.",
                 ModelAccessDenial.ModelNotAllowed,
-                requestId);
+                requestId));
         }
 
         var context = new RequestContext(snapshot.Grant.AttemptId, requestId, model, started);
-
-        var now = time.GetUtcNow();
+        var now = Now();
 
         // The model allowlist is a policy question the store cannot answer, so it is checked first
         // and never consumes a request slot. SPEC §16.3.
@@ -75,176 +125,106 @@ public sealed class GatewayService(
 
         if (!claim.IsAllowed)
         {
-            Record(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now);
-            return GatewayOutcome.Refused(
+            await RecordAsync(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now, cancellationToken)
+                .ConfigureAwait(false);
+            return new Admission.Refused(GatewayOutcome.Refused(
                 StatusFor(claim.Denial),
                 DetailFor(claim.Denial),
                 claim.Denial,
-                requestId);
+                requestId));
         }
 
-        var claimId = claim.ClaimId!;
-
+        // The scope is created before the reserve attempt so a refusal can release the slot through
+        // disposal rather than a hand-written rollback on one error path. No provider call has
+        // happened yet, so disposal only stops the heartbeat and frees the claim.
         var reservedInput = TokenEstimator.EstimateInputTokens(requestBody);
         var reservedOutput = maxOutputTokens;
-        var settled = false;
-
-        // Keep the claim's lease alive for as long as the request actually runs, so a provider call
-        // that takes longer than one lease window is not treated as abandoned. The heartbeat is
-        // cancelled before the release in the finally below. SPEC §15.2, ADR-0012.
-        using var heartbeatCancellation = new CancellationTokenSource();
-        var heartbeat = RunHeartbeatAsync(tokenHash, claimId, heartbeatCancellation.Token);
-
-        try
-        {
-            // Reserve before forwarding: input estimate plus the output cap we are about to
-            // request. Ordinary requests cannot touch the finalization reserve. SPEC LLM-02, §15.2.
-            var reservation = await grants
-                .TryReserveAsync(tokenHash, reservedInput, reservedOutput, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (!reservation.IsAllowed)
-            {
-                Record(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now);
-                return GatewayOutcome.Refused(
-                    StatusCodes.Status429TooManyRequests,
-                    "The run budget cannot absorb this request.",
-                    ModelAccessDenial.BudgetExhausted,
-                    requestId);
-            }
-
-            var providerRequest = new ProviderRequest { Body = body };
-
-            ProviderResponse response;
-            try
-            {
-                response = await provider
-                    .CompleteAsync(providerRequest, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Dropping the connection does not prove the provider stopped billing, so the
-                // full reservation is held rather than released. Settling cannot use the cancelled
-                // token, or the accounting would never be written. SPEC LLM-04.
-                await SettleAsync(tokenHash, reservedInput, reservedOutput, null, null, CancellationToken.None)
-                    .ConfigureAwait(false);
-                settled = true;
-
-                Record(
-                    context,
-                    ModelRequestStatus.Cancelled,
-                    reservedInput,
-                    reservedOutput,
-                    usageEstimated: true,
-                    time.GetUtcNow());
-                throw;
-            }
-            catch (HttpRequestException)
-            {
-                // Unknown outcome upstream: hold the reservation, never assume it was free.
-                await SettleAsync(tokenHash, reservedInput, reservedOutput, null, null, CancellationToken.None)
-                    .ConfigureAwait(false);
-                settled = true;
-
-                Record(
-                    context,
-                    ModelRequestStatus.ProviderError,
-                    reservedInput,
-                    reservedOutput,
-                    usageEstimated: true,
-                    time.GetUtcNow());
-                return GatewayOutcome.Refused(
-                    StatusCodes.Status502BadGateway,
-                    "The model provider could not be reached.",
-                    ModelAccessDenial.None,
-                    requestId);
-            }
-
-            var usageKnown = response.Usage?.PromptTokens is not null
-                && response.Usage.CompletionTokens is not null;
-
-            await SettleAsync(
+        var scope = new RequestScope(
+            grants,
+            usage,
+            time,
+            leaseOptions.Value.HeartbeatInterval,
+            new ScopedRequest(
                 tokenHash,
-                reservedInput,
-                reservedOutput,
-                response.Usage?.PromptTokens,
-                response.Usage?.CompletionTokens,
-                cancellationToken).ConfigureAwait(false);
-            settled = true;
-
-            Record(
+                claim.ClaimId!,
                 context,
-                response.IsSuccess ? ModelRequestStatus.Succeeded : ModelRequestStatus.ProviderError,
-                response.Usage?.PromptTokens ?? reservedInput,
-                response.Usage?.CompletionTokens ?? reservedOutput,
-                !usageKnown,
-                time.GetUtcNow());
+                body,
+                reservedInput,
+                reservedOutput));
 
-            return GatewayOutcome.Forwarded(
-                response.StatusCode,
-                response.Body,
-                requestId) with
-            {
-                RemainingInputTokens = Math.Max(
-                    0,
-                    reservation.Next.InputLimit - reservation.Next.CommittedInputTokens),
-                RemainingOutputTokens = Math.Max(
-                    0,
-                    reservation.Next.OutputLimit - reservation.Next.CommittedOutputTokens),
-            };
-        }
-        finally
+        var reservation = await grants
+            .TryReserveAsync(tokenHash, reservedInput, reservedOutput, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!reservation.IsAllowed)
         {
-            // Stop renewing before releasing: a beat that lands after the delete would be a
-            // no-op anyway, but cancelling first keeps the two from interleaving needlessly.
-            await heartbeatCancellation.CancelAsync().ConfigureAwait(false);
-            await heartbeat.ConfigureAwait(false);
-
-            // The slot is released whatever happened. A reservation that was never settled above
-            // returns its hold, so an unexpected failure cannot leave budget stuck as spent.
-            await grants.EndRequestAsync(tokenHash, claimId, CancellationToken.None).ConfigureAwait(false);
-
-            if (!settled)
-            {
-                await SettleAsync(tokenHash, reservedInput, reservedOutput, 0, 0, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
+            await scope.DisposeAsync().ConfigureAwait(false);
+            await RecordAsync(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now, cancellationToken)
+                .ConfigureAwait(false);
+            return new Admission.Refused(GatewayOutcome.Refused(
+                StatusCodes.Status429TooManyRequests,
+                "The run budget cannot absorb this request.",
+                ModelAccessDenial.BudgetExhausted,
+                requestId));
         }
+
+        return new Admission.Admitted(scope, reservation.Next);
     }
 
     /// <summary>
-    /// Renews the claim's lease until cancelled. It is a heartbeat, not a reaper: the claim is
-    /// already live because the caller holds it, and this only extends it so a request that
-    /// outlives one lease window is not mistaken for an abandoned one. SPEC §15.2, ADR-0012.
+    /// Forwards an admitted request and reconciles the outcome. A cancelled call keeps its hold and
+    /// is re-thrown; a transport failure is held as unknown; success settles against the provider's
+    /// reported usage or the reserved amount. SPEC LLM-02, LLM-03, LLM-04.
     /// </summary>
-    private async Task RunHeartbeatAsync(string tokenHash, string claimId, CancellationToken cancellationToken)
+    private async Task<GatewayOutcome> ForwardAsync(
+        RequestScope scope,
+        string requestId,
+        CancellationToken cancellationToken)
     {
-        var interval = leaseOptions.Value.HeartbeatInterval;
-        using var timer = new PeriodicTimer(interval, time);
-
+        ProviderResponse response;
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
-            {
-                var renewed = await grants
-                    .RenewRequestAsync(tokenHash, claimId, time.GetUtcNow(), cancellationToken)
-                    .ConfigureAwait(false);
-
-                // A claim that can no longer be renewed has been expired and possibly re-used, so
-                // there is nothing left to extend. Stopping is the conservative choice: the
-                // request itself still runs and its result is still metered, but it must not keep
-                // renewing a slot it no longer owns.
-                if (!renewed)
-                {
-                    return;
-                }
-            }
+            response = await provider
+                .CompleteAsync(new ProviderRequest { Body = scope.Request.Body }, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            // Normal shutdown of the heartbeat when the request finishes or fails.
+            await scope.HoldUnreconciledChargeAsync(ModelRequestStatus.Cancelled, Now()).ConfigureAwait(false);
+            throw;
         }
+        catch (HttpRequestException)
+        {
+            await scope.HoldUnreconciledChargeAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
+            return GatewayOutcome.Refused(
+                StatusCodes.Status502BadGateway,
+                "The model provider could not be reached.",
+                ModelAccessDenial.None,
+                requestId);
+        }
+
+        var usageKnown = response.Usage?.PromptTokens is not null
+            && response.Usage.CompletionTokens is not null;
+
+        await SettleAsync(
+            scope.Request.TokenHash,
+            scope.Request.ReservedInputTokens,
+            scope.Request.ReservedOutputTokens,
+            response.Usage?.PromptTokens,
+            response.Usage?.CompletionTokens,
+            cancellationToken).ConfigureAwait(false);
+        scope.MarkSettled();
+
+        await RecordAsync(
+            scope.Request.Context,
+            response.IsSuccess ? ModelRequestStatus.Succeeded : ModelRequestStatus.ProviderError,
+            response.Usage?.PromptTokens ?? scope.Request.ReservedInputTokens,
+            response.Usage?.CompletionTokens ?? scope.Request.ReservedOutputTokens,
+            !usageKnown,
+            Now(),
+            CancellationToken.None).ConfigureAwait(false);
+
+        return GatewayOutcome.Forwarded(response.StatusCode, response.Body, requestId);
     }
 
     /// <summary>
@@ -330,14 +310,25 @@ public sealed class GatewayService(
             actualOutputTokens,
             cancellationToken);
 
-    private void Record(
+    /// <summary>
+    /// Persists one metered record. Recording is best effort with respect to the request outcome:
+    /// a write that fails must not turn a forwarded response into an error, and it uses
+    /// <see cref="CancellationToken.None"/> on the failure paths so a cancelled request still
+    /// leaves its charge recorded. SPEC LLM-05.
+    /// </summary>
+    private async Task RecordAsync(
         RequestContext context,
         ModelRequestStatus status,
         long inputTokens,
         long outputTokens,
         bool usageEstimated,
-        DateTimeOffset recordedAt) =>
-        usage.Record(context.ToRecord(status, inputTokens, outputTokens, usageEstimated, recordedAt));
+        DateTimeOffset recordedAt,
+        CancellationToken cancellationToken) =>
+        await usage
+            .RecordAsync(
+                context.ToRecord(status, inputTokens, outputTokens, usageEstimated, recordedAt),
+                cancellationToken)
+            .ConfigureAwait(false);
 
     /// <summary>
     /// Maps a denial to a status a caller can act on. A denied token is 401, a policy refusal

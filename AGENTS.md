@@ -17,14 +17,14 @@ the spec describes it.
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                                                                                                                           |
 | `src/ForgeFleet.ControlPlane`  | Command submission (`POST /v1/agent-runs/{id}/commands`) persisted in PostgreSQL with a transactional outbox. Development-only JWT authentication; no production issuer/authorization, scheduler, run creation, or outbox consumer. |
-| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. No streaming, no project attribution, in-memory grants.                                                   |
+| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants and usage in PostgreSQL (`docs/adr/0011`, `docs/adr/0012`). No streaming, no project attribution.  |
 | `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                                                                                                                      |
 | `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                                                                                                             |
 | `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                                                                                                                  |
 | `src/ForgeFleet.Integrations`  | **PoC.** GitHub App installation tokens: RS256 App JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                 |
 | `images/gateway`               | **PoC.** Digest-pinned multi-arch (amd64/arm64) gateway image, non-root. Verified by `scripts/m0/verify-multiarch.sh`. Pins are digest-only; run `scripts/m0/check-base-images.sh` to see whether a tag has moved since the pin.    |
 | `images/buildkit-sandbox`      | **PoC.** Rootless BuildKit profile + isolation assertions. Verified by `scripts/m0/verify-buildkit-sandbox.sh`.                                                                                                                     |
-| Deployment                     | **None.** No Helm chart, no manifests, no K3s wiring.                                                                                                                                                                               |
+| Deployment                     | **None.** No Helm chart, no manifests, no K3s wiring; design in `docs/architecture/infrastructure-management.md`, guide in `docs/guides/local-macos-k3s.md`.                                                                        |
 
 SPEC §27 tracks contract status. Keep it honest: **do not claim a capability works in
 documentation, comments, or commit messages unless something tests it.**
@@ -48,6 +48,11 @@ tests/unit/                   xUnit
 ```
 
 Folder name matches the `.csproj` name. Add new projects accordingly.
+
+Deployment design — nothing is implemented — is in
+[docs/architecture/infrastructure-management.md](docs/architecture/infrastructure-management.md)
+with the local cluster guide in [docs/guides/local-macos-k3s.md](docs/guides/local-macos-k3s.md).
+The GitOps choice is [ADR-0013](docs/adr/0013-argocd-gitops.md).
 
 ## Build and test
 

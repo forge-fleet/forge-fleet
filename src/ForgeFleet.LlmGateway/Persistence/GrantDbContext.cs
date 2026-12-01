@@ -14,6 +14,8 @@ public sealed class GrantDbContext(DbContextOptions<GrantDbContext> options) : D
 
     public DbSet<GrantClaimRecord> Claims => Set<GrantClaimRecord>();
 
+    public DbSet<UsageRecord> Usage => Set<UsageRecord>();
+
     /// <summary>
     /// Schema For this service's tables and its own migration history. Every service owns a
     /// schema in one shared database, so two contexts never write the same history table — the
@@ -51,5 +53,18 @@ public sealed class GrantDbContext(DbContextOptions<GrantDbContext> options) : D
             .WithMany()
             .HasForeignKey(c => c.TokenHash)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // Metering evidence outlives the grant it came from, so this table has no foreign key to
+        // the grant and is retained independently of revocation or token expiry. The index is what
+        // turns "usage for this attempt" into a lookup. SPEC LLM-05.
+        var usage = modelBuilder.Entity<UsageRecord>();
+        usage.ToTable("llm_usage_records");
+        usage.HasKey(u => u.Id);
+        usage.Property(u => u.Id).UseIdentityAlwaysColumn();
+        usage.Property(u => u.AttemptId).HasMaxLength(200).IsRequired();
+        usage.Property(u => u.RequestId).HasMaxLength(64).IsRequired();
+        usage.Property(u => u.Model).HasMaxLength(200).IsRequired();
+        usage.Property(u => u.Status).HasConversion<string>().HasMaxLength(32);
+        usage.HasIndex(u => new { u.AttemptId, u.Id });
     }
 }
