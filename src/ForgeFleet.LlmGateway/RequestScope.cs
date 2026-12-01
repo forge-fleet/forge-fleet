@@ -20,8 +20,10 @@ namespace ForgeFleet.LlmGateway;
 /// </list>
 /// The scope tracks whether the request was forwarded so disposal can never release as unused a
 /// request that may have been billed. A claim that was already settled or charged removed its row,
-/// so the release path finds nothing and cannot return budget twice.
-/// SPEC LLM-03, LLM-04, ADR-0015, ADR-0016.
+/// so the release path finds nothing and cannot return budget twice. A claim whose lease lapses
+/// while the request is still running keeps its reservation until a longer hold passes, so the
+/// settle or charge on that path still finds a row and charges it. SPEC LLM-03, LLM-04,
+/// ADR-0015, ADR-0016, ADR-0017.
 /// </remarks>
 internal sealed class RequestScope : IAsyncDisposable
 {
@@ -161,8 +163,9 @@ internal sealed class RequestScope : IAsyncDisposable
                     .ConfigureAwait(false);
 
                 // A claim that can no longer be renewed has expired and may be re-used, so there is
-                // nothing left to extend. The request itself still runs and is still metered, but it
-                // must not keep renewing a slot it no longer owns.
+                // nothing left to extend. The request itself still runs and is still metered: its
+                // reservation is held past the lease deadline (ADR-0017), so the settle or charge
+                // that follows still finds its row and charges it rather than returning it.
                 if (!renewed)
                 {
                     return;

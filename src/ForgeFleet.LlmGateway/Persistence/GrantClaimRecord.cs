@@ -6,10 +6,10 @@ namespace ForgeFleet.LlmGateway.Persistence;
 /// instead of holding the attempt hostage forever. SPEC §15.2, ADR-0012.
 /// </summary>
 /// <remarks>
-/// The row also remembers what the request reserved, so the reservation has the same lifetime as
-/// the slot that holds it. Previously the amounts lived only on the grant row with no expiry, so a
-/// crash between reserve and settle consumed the attempt's budget forever. Now expiry of the claim
-/// returns them. ADR-0015.
+/// The row also remembers what the request reserved. Previously the amounts lived only on the grant
+/// row with no expiry, so a crash between reserve and settle consumed the attempt's budget forever.
+/// Now the reservation is returned once the claim is genuinely abandoned — a hold past its lease,
+/// so a request that outlived its lease can still settle. ADR-0015, ADR-0017.
 /// </remarks>
 public sealed class GrantClaimRecord
 {
@@ -22,10 +22,10 @@ public sealed class GrantClaimRecord
     /// <summary>Instant the claim stops counting unless its owner renews it.</summary>
     public required DateTimeOffset ExpiresAt { get; set; }
 
-    /// <summary>Input budget this claim holds; returned when it settles or expires. SPEC §15.2.</summary>
+    /// <summary>Input budget this claim holds; returned when it settles or is abandoned. SPEC §15.2.</summary>
     public long ReservedInput { get; set; }
 
-    /// <summary>Output budget this claim holds; returned when it settles or expires. SPEC §15.2.</summary>
+    /// <summary>Output budget this claim holds; returned when it settles or is abandoned. SPEC §15.2.</summary>
     public long ReservedOutput { get; set; }
 
     /// <summary>

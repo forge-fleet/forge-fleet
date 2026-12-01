@@ -26,6 +26,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0014](0014-bounded-research-gateway.md)                  | Bounded research gateway; untrusted content fetched without agent credentials  | Proposed        |
 | [0015](0015-claim-scoped-budget-reservations.md)          | Claim-scoped budget reservations; released when the claim expires              | Accepted (PoC)  |
 | [0016](0016-cancel-and-failure-charge-the-reservation.md) | A cancelled or failed request charges its reservation instead of returning it  | Accepted (PoC)  |
+| [0017](0017-lapsed-lease-holds-the-reservation.md)        | A lapsed lease reclaims the slot, not the reservation                          | Accepted (PoC)  |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -44,6 +45,9 @@ it expires, so a crash between reserve and settle no longer shrinks the attempt'
 the *outcome*: a request the provider was handed but did not answer — a client cancel or a transport
 failure — charges its reservation as actual usage rather than returning it, so a cancelled request is
 never cheaper than a settled one and the ledger cannot under-count spend.
+[ADR-0017](0017-lapsed-lease-holds-the-reservation.md) closes the remaining expiry hole: a lapsed lease
+reclaims the concurrency slot immediately but holds its reservation until a longer deadline, so a
+request that outlives its lease still settles instead of having its known spend dropped.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

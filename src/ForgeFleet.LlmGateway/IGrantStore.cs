@@ -27,8 +27,11 @@ public interface IGrantStore
     /// returned handle is a lease with an expiry, so a process that dies without releasing it does
     /// not hold the slot forever: the lease simply stops counting. The claim also records the
     /// <paramref name="inputTokens"/> / <paramref name="outputTokens"/> it reserved, so an abandoned
-    /// reservation is returned when its lease expires instead of being lost. Two instances calling
-    /// with the same hash cannot both be allowed past the cap. SPEC §15.2, ADR-0012, ADR-0015.
+    /// reservation is returned once its claim has lapsed and its hold has passed, instead of being
+    /// lost. A lapsed lease stops blocking the concurrency cap immediately, but its reservation is
+    /// held longer, because the request behind it may still be running and may still report usage.
+    /// Two instances calling with the same hash cannot both be allowed past the cap.
+    /// SPEC §15.2, ADR-0012, ADR-0015, ADR-0017.
     /// </summary>
     Task<RequestClaim> TryBeginRequestAsync(
         string tokenHash,
@@ -51,13 +54,14 @@ public interface IGrantStore
     /// safe on every path. Never lowers the request count. SPEC §15.2, ADR-0015.
     /// </summary>
     Task EndRequestAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
-
     /// <summary>
     /// Reconciles the reservation recorded on the claim with what the provider reported, and
     /// releases the claim. The reserved amounts come from the claim row, never from the caller, so a
-    /// settled request can never be released a second time by expiry. A null observation is
-    /// recorded as unknown spend, which is why this takes nullable values rather than a bool.
-    /// SPEC §15.2, LLM-03, ADR-0015.
+    /// settled request can never be released a second time by expiry. A claim whose lease lapsed
+    /// while the request was still running is still found here as long as its hold has not passed,
+    /// which is what keeps a long request's reported usage from being discarded. A null observation
+    /// is recorded as unknown spend, which is why this takes nullable values rather than a bool.
+    /// SPEC §15.2, LLM-03, ADR-0015, ADR-0017.
     /// </summary>
     Task SettleAsync(
         string tokenHash,
@@ -72,8 +76,10 @@ public interface IGrantStore
     /// disconnect or a transport failure. The reserved amounts come from the claim row and are
     /// charged as actual, because the reservation is the only evidence of what the provider may have
     /// billed; it is not returned as unused, and it is not recorded as unknown, because the worst
-    /// case is known. Settlement, cancellation, and expiry are three different outcomes and only
-    /// expiry returns budget. SPEC §15.2, LLM-03, LLM-04, ADR-0016.
+    /// case is known. A claim whose lease lapsed while the request was still running is still found
+    /// here as long as its hold has not passed, so a late cancel is charged rather than dropped.
+    /// Settlement, cancellation, and expiry are three different outcomes and only expiry returns
+    /// budget. SPEC §15.2, LLM-03, LLM-04, ADR-0016, ADR-0017.
     /// </summary>
     Task ChargeReservedAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
 

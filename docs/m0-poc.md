@@ -84,9 +84,24 @@ refusing work that would have fit and, for a request-capped grant, permanently c
 slot. The reservation is now recorded on the claim row and returned by the same in-transaction prune
 that reclaims the expired claim. See
 [ADR-0015](adr/0015-claim-scoped-budget-reservations.md). Verified against real PostgreSQL with a test
-that abandons a reservation and recovers it once its lease passes, a test that a settled request is
+that abandons a reservation and recovers it once its hold passes, a test that a settled request is
 not returned to the budget by expiry, and an endpoint test that drives the same window through the
 booted pipeline. A real process kill is not exercised.
+
+**Lapsed leases, revised.** ADR-0015 released a reservation when its claim's *lease* expired, which
+equated "no heartbeat" with "nothing will ever bill this". A request can outlive its lease while the
+provider is still generating; the next claim then pruned the row and returned the budget, and the
+eventual settle found nothing and dropped the provider's reported usage — an under-count in the
+unsafe direction ([#15](https://github.com/forge-fleet/forge-fleet/issues/15)). A lapsed lease now
+reclaims the concurrency slot immediately but holds its reservation until a second, longer deadline
+(`LapsedHoldDuration`, default fifteen minutes) has passed, so a request that outlives its lease
+still settles and is charged. See
+[ADR-0017](adr/0017-lapsed-lease-holds-the-reservation.md). Verified against real PostgreSQL with
+store tests that a lapsed claim's late settle and late charge are not no-ops, an endpoint test that
+blocks the provider, advances the clock past the lease, prunes with a second claim, then releases the
+provider and asserts the ledger holds the reported usage, and the untouched tests that a genuinely
+abandoned claim is still released and a charge after the hold does not double-charge. A real process
+kill and a heartbeat failing against a real provider are not exercised.
 
 **Cancellation and failure, revised.** With the reservation on the claim, a cancelled request had two
 statements of "nothing was spent" and could take the wrong one: a client disconnect while the provider
