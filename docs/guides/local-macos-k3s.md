@@ -128,7 +128,7 @@ that an isolated environment does not want. Use the YAML below for the real VM.
 
 ## 6. Declarative Lima configuration
 
-Save the following block as `infrastructure/local/lima.yaml`.
+The file is [infrastructure/local/lima.yaml](../../infrastructure/local/lima.yaml); its content is below for reference.
 
 ```yaml
 vmType: vz
@@ -209,62 +209,18 @@ apply automatically to an existing VM; use `limactl edit` or a controlled recrea
 
 ## 7. Makefile
 
-Save as the repository root `Makefile`. Recipe lines start with a TAB.
-
-```makefile
-VM_NAME ?= forgefleet
-VM_CONFIG ?= infrastructure/local/lima.yaml
-K := limactl shell $(VM_NAME) sudo k3s kubectl
-
-.PHONY: vm-create vm-start vm-stop vm-status vm-shell vm-delete \
-        k8s-status k8s-pods k8s-events k8s-ready doctor
-
-vm-create:
-	limactl start --name=$(VM_NAME) $(VM_CONFIG)
-
-vm-start:
-	limactl start $(VM_NAME)
-
-vm-stop:
-	limactl stop $(VM_NAME)
-
-vm-status:
-	limactl list
-
-vm-shell:
-	limactl shell $(VM_NAME)
-
-vm-delete:
-	@test "$(CONFIRM)" = "yes" || (echo 'Destructive: use make vm-delete CONFIRM=yes'; exit 1)
-	limactl delete $(VM_NAME)
-
-k8s-status:
-	$(K) get nodes -o wide
-
-k8s-pods:
-	$(K) get pods -A
-
-k8s-events:
-	$(K) get events -A --sort-by=.metadata.creationTimestamp
-
-k8s-ready:
-	$(K) wait --for=condition=Ready node --all --timeout=180s
-
-doctor:
-	limactl list
-	limactl shell $(VM_NAME) uname -m
-	limactl shell $(VM_NAME) df -h /
-	limactl shell $(VM_NAME) free -h
-	limactl shell $(VM_NAME) sudo systemctl is-active k3s
-	$(K) get nodes -o wide
-```
+The targets live in the repository root [Makefile](../../Makefile), which is the single source of
+truth; it is not reproduced here, because a copy in a document drifts from the real file the first
+time either changes. `VM_NAME` (default `forgefleet`), `VM_CONFIG`, and `LOCAL_PORT` are overridable
+on the command line.
 
 ```bash
-make vm-create
-make k8s-ready
-make doctor
-make vm-stop
-make vm-start
+make vm-create     # create the VM from infrastructure/local/lima.yaml
+make k8s-ready     # wait for the node to be Ready
+make doctor        # resources, K3s service state, node status
+make kubeconfig    # host kubectl context + tunnel (see §8)
+make vm-stop       # stop the VM
+make vm-start      # start it again
 ```
 
 `make vm-delete CONFIRM=yes` is destructive: it deletes the VM and its local data. Stop tasks, save
@@ -282,12 +238,40 @@ limactl shell forgefleet sudo k3s kubectl get nodes -o wide
 limactl shell forgefleet sudo journalctl -u k3s -n 100 --no-pager
 ```
 
-For K9s, Headlamp, or a Mac-side kubectl, set up a separate SSH local-forward from a Mac port to the
-VM API (guest `6443`). Use the SSH configuration printed by `limactl show-ssh forgefleet`, forward
-for example `16443 → 127.0.0.1:6443`, and point a separate local kubeconfig at `https://127.0.0.1:16443`;
-verify TLS and never disable certificate checking. Keep the K3s administrative kubeconfig at mode
-`0600` outside Git, prefer limited credentials for daily work, and never hand it to an agent. For
-the MVP, kubectl through `limactl shell` is enough — the tunnel is optional.
+### Host kubectl and UI tools
+
+The VM publishes no ports on purpose (§6), so a host `kubectl` reaches the API through an SSH
+local-forward. Two targets do this without any per-command environment variable:
+
+```bash
+make kubeconfig   # install the `forgefleet` context and open the tunnel it needs
+make tunnel       # re-open only the tunnel, after a VM restart
+```
+
+`make kubeconfig` writes `~/.kube/forgefleet.yaml` and merges a `forgefleet` context into
+`~/.kube/config`, so a bare `kubectl` targets the VM while other contexts (microk8s, etc.) are
+preserved:
+
+```bash
+kubectl get pods -A
+make kubectl ARGS='get nodes -o wide'   # against the VM whatever context is active
+make context                            # which context is selected
+```
+
+The forward is `127.0.0.1:16443 → guest 6443`. It listens on loopback only, and the guest API
+certificate already lists `127.0.0.1`, so TLS is verified — never pass
+`--insecure-skip-tls-verify`.
+
+**After `make vm-stop` and `make vm-start`, run `make tunnel`.** The SSH port changes on restart, so
+the old forward is dead; `kubectl` then fails with `connection refused` until the forward is
+re-opened. `make kubeconfig` also works and rewrites the same files.
+
+A terminal or desktop UI (`k9s`, `Headlamp`) uses the same kubeconfig and adds no new port. Do not
+install Rancher Desktop or a Rancher server: the former replaces the Lima instance this guide
+manages, and the latter needs an ingress and a ServiceLB this VM deliberately does not run.
+
+The kubeconfig carries the cluster-admin client certificate. Keep it at mode `0600` outside Git,
+prefer limited credentials for daily work, and never copy it into an agent workspace.
 
 ## 9. Security gate — required before running agents
 

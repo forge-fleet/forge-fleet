@@ -5,13 +5,35 @@
 
 VM_NAME ?= forgefleet
 VM_CONFIG ?= infrastructure/local/lima.yaml
+LOCAL_PORT ?= 16443
 K := limactl shell $(VM_NAME) sudo k3s kubectl
 
 .PHONY: vm-create vm-start vm-stop vm-status vm-shell vm-delete \
-        k8s-status k8s-pods k8s-events k8s-ready doctor
+        k8s-status k8s-pods k8s-events k8s-ready doctor \
+        tunnel kubeconfig context kubectl
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
+
+# Install (or refresh) the `forgefleet` kubectl context and open the tunnel it
+# needs. After this a bare `kubectl` targets the VM; no per-command KUBECONFIG.
+# Safe to re-run; it does not disturb other contexts.
+kubeconfig:
+	./scripts/local/kubeconfig.sh
+
+# Re-open only the SSH forward (127.0.0.1:LOCAL_PORT -> guest API). Use after a
+# VM restart: the SSH port changes, so the old forward is dead but the installed
+# kubeconfig still points at LOCAL_PORT and works again once this runs.
+tunnel:
+	./scripts/local/tunnel.sh
+
+# Show or switch the active kubectl context.
+context:
+	kubectl config current-context
+
+# kubectl against the VM regardless of the active context.
+kubectl:
+	kubectl --context forgefleet $(ARGS)
 
 vm-start:
 	limactl start $(VM_NAME)
