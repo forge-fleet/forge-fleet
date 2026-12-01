@@ -45,9 +45,10 @@ public interface IGrantStore
     Task<bool> RenewRequestAsync(string tokenHash, string claimId, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Releases a claim's concurrency slot and returns the budget it still held, if any. A claim
-    /// already settled or already gone is a no-op, so this is safe on every path including a
-    /// cancelled request. Never lowers the request count. SPEC §15.2, ADR-0015.
+    /// Releases a claim's concurrency slot and returns the budget it still held, if any. This is the
+    /// <em>unused</em> outcome: it is correct only when the request provably never reached the
+    /// provider. A claim that already settled, was charged, or is gone is a no-op, so the call is
+    /// safe on every path. Never lowers the request count. SPEC §15.2, ADR-0015.
     /// </summary>
     Task EndRequestAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
 
@@ -64,6 +65,17 @@ public interface IGrantStore
         long? actualInputTokens,
         long? actualOutputTokens,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Charges the reservation recorded on the claim as spent and releases the claim, for a request
+    /// the provider was already handed but whose outcome is not a normal settlement — a client
+    /// disconnect or a transport failure. The reserved amounts come from the claim row and are
+    /// charged as actual, because the reservation is the only evidence of what the provider may have
+    /// billed; it is not returned as unused, and it is not recorded as unknown, because the worst
+    /// case is known. Settlement, cancellation, and expiry are three different outcomes and only
+    /// expiry returns budget. SPEC §15.2, LLM-03, LLM-04, ADR-0016.
+    /// </summary>
+    Task ChargeReservedAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Withdraws every live grant for an attempt and reports whether one was still usable.

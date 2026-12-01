@@ -262,6 +262,38 @@ public sealed class PostgresGrantStore(
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task ChargeReservedAsync(
+        string tokenHash,
+        string claimId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await db.Database
+            .BeginTransactionAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var claim = record is null
+            ? null
+            : await FindClaimAsync(db, tokenHash, claimId, cancellationToken).ConfigureAwait(false);
+
+        // The provider was handed this request, so the reservation it held is the conservative
+        // estimate of what was billed and is charged rather than returned. A missing row means the
+        // claim was already settled, charged, or pruned as expired, so there is nothing left to
+        // charge. SPEC §15.2, LLM-03, LLM-04, ADR-0016.
+        if (record is not null && claim is not null)
+        {
+            record.Apply(record.ToBudget().ChargeReserved(
+                claim.ReservedInput,
+                claim.ReservedOutput,
+                claim.ReservedRequests));
+            db.Claims.Remove(claim);
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<bool> RevokeAsync(
         string attemptId,
         DateTimeOffset revokedAt,

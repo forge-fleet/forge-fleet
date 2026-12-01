@@ -151,8 +151,10 @@ public sealed class GatewayService(
                 requestId));
         }
 
-        // The scope owns the claim from here, so disposal releases the slot and returns any
-        // reservation that was never settled. No provider call has happened yet.
+        // The scope owns the claim from here. Until the provider is called, disposal is the unused
+        // path: it releases the slot and returns the reservation. Once forwarded, the outcome is one
+        // of settle, charge, or (if the process is lost) expiry — never a silent return.
+        // SPEC §15.2, ADR-0015, ADR-0016.
         var scope = new RequestScope(
             grants,
             usage,
@@ -170,9 +172,10 @@ public sealed class GatewayService(
     }
 
     /// <summary>
-    /// Forwards an admitted request and reconciles the outcome. A cancelled call keeps its hold and
-    /// is re-thrown; a transport failure is held as unknown; success settles against the provider's
-    /// reported usage or the reserved amount. SPEC LLM-02, LLM-03, LLM-04.
+    /// Forwards an admitted request and reconciles the outcome. A cancelled call or a transport
+    /// failure has already been handed to the provider, so its reservation is charged as spent
+    /// rather than returned; success settles against the provider's reported usage or the reserved
+    /// amount. SPEC LLM-02, LLM-03, LLM-04, ADR-0016.
     /// </summary>
     private async Task<GatewayOutcome> ForwardAsync(
         RequestScope scope,
@@ -180,6 +183,10 @@ public sealed class GatewayService(
         CancellationToken cancellationToken)
     {
         ProviderResponse response;
+        // From here the provider has been handed the request, so the reservation must never be
+        // returned as unused. Marking it before the call also covers an exception the switch below
+        // does not name: disposal charges rather than releases. SPEC LLM-04, ADR-0016.
+        scope.MarkForwarded();
         try
         {
             response = await provider
@@ -188,12 +195,12 @@ public sealed class GatewayService(
         }
         catch (OperationCanceledException)
         {
-            await scope.HoldUnreconciledChargeAsync(ModelRequestStatus.Cancelled, Now()).ConfigureAwait(false);
+            await scope.ChargeReservedAsync(ModelRequestStatus.Cancelled, Now()).ConfigureAwait(false);
             throw;
         }
         catch (HttpRequestException)
         {
-            await scope.HoldUnreconciledChargeAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
+            await scope.ChargeReservedAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
             return GatewayOutcome.Refused(
                 StatusCodes.Status502BadGateway,
                 "The model provider could not be reached.",
@@ -210,6 +217,7 @@ public sealed class GatewayService(
             response.Usage?.PromptTokens,
             response.Usage?.CompletionTokens,
             cancellationToken).ConfigureAwait(false);
+        scope.MarkOutcomeRecorded();
 
         await RecordAsync(
             scope.Request.Context,

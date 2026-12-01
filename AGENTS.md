@@ -133,14 +133,20 @@ re-deriving them:
 - **Unknown usage is never treated as free.** It is held at the reserved amount and
   surfaced through `UnknownInputTokens` / `UnknownOutputTokens`.
 - **Budget arithmetic is a pure function over an immutable snapshot.** `RunBudgetState`
-  returns a new state from `TryReserve`, `ReleaseReservation`, `RecordUsage`, and `Settle`;
-  the store persists it. Do not add mutable accounting back onto a long-lived object — that
-  is how two instances end up disagreeing.
-- **A reservation lives on the claim that holds it and is released by its expiry.** The
+  returns a new state from `TryReserve`, `ReleaseReservation`, `RecordUsage`,
+  `ChargeReserved`, and `Settle`; the store persists it. Do not add mutable accounting back
+  onto a long-lived object — that is how two instances end up disagreeing.
+- **A reservation lives on the claim that holds it, and the outcome decides its fate.** The
   amounts a request reserved are recorded on `llm_grant_claims`, so a crash between reserve
   and settle returns the budget when the claim's lease passes, exactly as the concurrency
   slot already does (ADR-0012, ADR-0015). `TryBeginRequestAsync` reserves and claims in one
   transaction; do not reintroduce a separate reserve call whose hold nothing can release.
+- **Settle, charge, and release are three different outcomes.** Settling reconciles a claim
+  against usage the provider reported. Charging spends the reservation as actual for a call
+  the provider was handed but did not answer — a client cancel or a transport failure — because
+  the reservation is the only evidence of cost (ADR-0016). Only a request that never reached
+  the provider is released as unused. Never `Settle(null, null)` a forwarded request: that is
+  the cancellation under-count issue #12 fixed.
 - **A store operation that reads then writes is one atomic call.** `IGrantStore` exposes
   `TryBeginRequestAsync` rather than a getter and a setter, because a caller composing two
   calls cannot be atomic across processes.

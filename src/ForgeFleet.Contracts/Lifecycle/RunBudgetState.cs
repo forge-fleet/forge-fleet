@@ -149,6 +149,16 @@ public sealed record RunBudgetState
     }
 
     /// <summary>
+    /// Spends a reservation the provider may already have billed for, instead of returning it as
+    /// unused. A cancelled or failed call leaves the reservation as the only evidence of cost, so it
+    /// is charged as actual usage rather than released. It is deliberately not charged as
+    /// <em>unknown</em>: the worst case is known, whereas <see cref="UnknownInputTokens"/> means the
+    /// provider said nothing. SPEC §15.2, LLM-03, LLM-04, ADR-0016.
+    /// </summary>
+    public RunBudgetState ChargeReserved(long inputTokens, long outputTokens, int requests) =>
+        Settle(inputTokens, outputTokens, requests, inputTokens, outputTokens);
+
+    /// <summary>
     /// Reconciles a reservation against observed usage. A null observation means the provider said
     /// nothing, so the reserved amount is charged and recorded as unknown rather than treated as
     /// free. Releasing and recording are separate pure steps so expiry, which releases without
