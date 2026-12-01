@@ -237,8 +237,10 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         // The bug this exists for: a request reserved budget, then its process died before it could
         // settle. The reservation lived on the grant row with no expiry, so it silently shrank the
         // attempt's usable budget for the rest of its TTL. Now the reservation lives on the claim
-        // row and is returned by the same prune that reclaims the concurrency slot.
-        var grant = Grant(requestLimit: 2, maxConcurrent: 1);
+        // row and is returned by the prune — but only once the claim is genuinely abandoned, which
+        // is a second deadline past its lease. See ALapsedClaim_KeepsItsReservation_SoALateSettle
+        // Charged below for the case where the request was still running.
+        var grant = Grant(requestLimit: 5, maxConcurrent: 1);
         await fixture.CreateStore().RegisterAsync(grant, Budget(inputLimit: 10_000), CancellationToken.None);
         var lease = new GrantLeaseOptions();
 
@@ -253,14 +255,26 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         Assert.Equal(4_000, before.Budget.OutstandingInputReservations);
         Assert.Equal(1, before.Budget.OutstandingRequestReservations);
 
-        // Once its lease passes, a later claim returns the reservation before counting, so the
-        // leaked budget is usable again and the request slot is not permanently consumed.
-        var after = await fixture.CreateStore().TryBeginRequestAsync(
-            grant.TokenHash,
-            Now + lease.LeaseDuration,
-            4_000,
-            1_000,
-            CancellationToken.None);
+        // Its lease passes: the concurrency slot is reclaimed immediately, because a lapsed claim
+        // cannot be renewed and no longer counts. The reservation is not returned yet — the request
+        // may still be running and may still settle — which is the fix for issue #15.
+        var atLeaseExpiry = Now + lease.LeaseDuration;
+        var reclaimedSlot = await fixture.CreateStore()
+            .TryBeginRequestAsync(grant.TokenHash, atLeaseExpiry, 4_000, 1_000, CancellationToken.None);
+        Assert.True(reclaimedSlot.IsAllowed);
+        await fixture.CreateStore()
+            .EndRequestAsync(grant.TokenHash, reclaimedSlot.ClaimId!, CancellationToken.None);
+
+        var stillHeld = await fixture.CreateStore().FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(stillHeld);
+        Assert.Equal(4_000, stillHeld.Budget.OutstandingInputReservations);
+        Assert.Equal(1, stillHeld.Budget.OutstandingRequestReservations);
+
+        // Only after the longer hold passes is it presumed abandoned and returned, so a same-size
+        // request fits again and the request slot is not permanently consumed.
+        var atHoldExpiry = atLeaseExpiry + lease.LapsedHoldDuration;
+        var after = await fixture.CreateStore()
+            .TryBeginRequestAsync(grant.TokenHash, atHoldExpiry, 4_000, 1_000, CancellationToken.None);
         Assert.True(after.IsAllowed);
 
         var snapshot = await fixture.CreateStore().FindAsync(grant.TokenHash, CancellationToken.None);
@@ -269,6 +283,67 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         Assert.Equal(4_000, snapshot.Budget.OutstandingInputReservations);
         Assert.Equal(1_000, snapshot.Budget.OutstandingOutputReservations);
         Assert.Equal(1, snapshot.Budget.OutstandingRequestReservations);
+    }
+
+    [Fact]
+    public async Task ALapsedClaim_KeepsItsReservation_SoALateSettleCharges()
+    {
+        // Issue #15. The heartbeat stopped while the provider call was still running, so the lease
+        // passed and a later claim pruned the row. That prune used to return the reservation, and
+        // the eventual settle then found nothing and dropped the provider's reported usage — an
+        // under-count. The reservation now outlives the lease, so the settle finds a row and charges.
+        var grant = Grant(requestLimit: 5, maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var store = fixture.CreateStore();
+        var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, 4_000, 1_000, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+
+        // The lease lapses and a second claim prunes: the slot is free, the reservation is not.
+        var second = await store.TryBeginRequestAsync(
+            grant.TokenHash, Now + lease.LeaseDuration, 0, 0, CancellationToken.None);
+        Assert.True(second.IsAllowed);
+        await store.EndRequestAsync(grant.TokenHash, second.ClaimId!, CancellationToken.None);
+
+        // The still-running request finally answers; its usage must be charged, not discarded.
+        await store.SettleAsync(
+            grant.TokenHash, claim.ClaimId!, actualInputTokens: 900, actualOutputTokens: 100, CancellationToken.None);
+
+        var snapshot = await store.FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(900, snapshot.Budget.ActualInputTokens);
+        Assert.Equal(100, snapshot.Budget.ActualOutputTokens);
+        Assert.Equal(1, snapshot.Budget.ActualRequests);
+        Assert.Equal(0, snapshot.Budget.OutstandingInputReservations);
+        Assert.False(snapshot.Budget.HasUnknownUsage);
+    }
+
+    [Fact]
+    public async Task ALapsedClaim_KeepsItsReservation_SoALateChargeIsNotANoOp()
+    {
+        // The same window reached by a cancel or a transport failure rather than a settle: the
+        // reservation is the only evidence of cost, so a charge that arrives after the lease lapsed
+        // must still land. Charging is the conservative direction; dropping it is the bug.
+        var grant = Grant(requestLimit: 5, maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var store = fixture.CreateStore();
+        var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, 4_000, 1_000, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+
+        await store.TryBeginRequestAsync(
+            grant.TokenHash, Now + lease.LeaseDuration, 0, 0, CancellationToken.None);
+
+        await store.ChargeReservedAsync(grant.TokenHash, claim.ClaimId!, CancellationToken.None);
+
+        var snapshot = await store.FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(4_000, snapshot.Budget.ActualInputTokens);
+        Assert.Equal(1_000, snapshot.Budget.ActualOutputTokens);
+        Assert.Equal(1, snapshot.Budget.ActualRequests);
+        Assert.Equal(0, snapshot.Budget.OutstandingInputReservations);
     }
 
     [Fact]
@@ -360,11 +435,13 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
     }
 
     [Fact]
-    public async Task AChargeAfterTheClaimExpired_DoesNotDoubleCharge()
+    public async Task AChargeAfterTheReservationWasAbandoned_DoesNotDoubleCharge()
     {
-        // If the process was slow enough that a later claim pruned the row before it charged, the
-        // charge finds nothing and is a no-op: the expiry already returned the budget, and charging
-        // again would count the same reservation twice.
+        // The genuinely-abandoned case: the claim lapsed and then outlived its hold, so the prune
+        // returned the budget. A charge arriving after that finds nothing and is a no-op — returning
+        // the budget and charging it are exclusive, and doing both would count the same reservation
+        // twice. The window before the hold passes is covered by
+        // ALapsedClaim_KeepsItsReservation_SoALateChargeIsNotANoOp.
         var grant = Grant(maxConcurrent: 1, requestLimit: 5);
         await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
         var lease = new GrantLeaseOptions();
@@ -373,8 +450,9 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, 4_000, 1_000, CancellationToken.None);
         Assert.True(claim.IsAllowed);
 
-        // Someone else claims after the lease passes, pruning and releasing the abandoned row.
-        await store.TryBeginRequestAsync(grant.TokenHash, Now + lease.LeaseDuration, 0, 0, CancellationToken.None);
+        // Someone else claims after the lease and its hold have passed, releasing the row.
+        await store.TryBeginRequestAsync(
+            grant.TokenHash, Now + lease.LeaseDuration + lease.LapsedHoldDuration, 0, 0, CancellationToken.None);
 
         await store.ChargeReservedAsync(grant.TokenHash, claim.ClaimId!, CancellationToken.None);
 

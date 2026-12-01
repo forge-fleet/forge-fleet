@@ -1,13 +1,13 @@
 # ADR-0015: Claim-scoped budget reservations, released when the claim expires
 
-|                  |                                                                                                                                                                                                                                                                                               |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                          |
-| **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                    |
-| **Gap closed**   | Closes the budget-reservation half of the crash-fragility [ADR-0012](0012-crash-safe-in-flight-request-accounting.md) fixed for the concurrency slot, and the reservation gap noted in [ADR-0011](0011-stateless-services-and-grant-persistence.md).                                          |
-| **Spec**         | [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [LLM-01, LLM-02, LLM-03](../../SPEC.md#151-functional-requirements)                                                                                                                                             |
-| **Related**      | [ADR index](README.md) · [ADR-0011 stateless services](0011-stateless-services-and-grant-persistence.md) · [ADR-0012 in-flight leases](0012-crash-safe-in-flight-request-accounting.md) · [M0 evidence](../m0-poc.md)                                                                         |
-| **Verification** | [PostgresGrantStoreTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/PostgresGrantStoreTests.cs) · [GatewayMeteringTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/GatewayMeteringTests.cs) · [RunBudgetStateTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunBudgetStateTests.cs) |
+|                  |                                                                                                                                                                                                                                                                                                                   |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**       | Accepted (PoC scope; the expiry-releases-always consequence is superseded by [ADR-0017](0017-lapsed-lease-holds-the-reservation.md))                                                                                                                                                                              |
+| **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                                        |
+| **Gap closed**   | Closes the budget-reservation half of the crash-fragility [ADR-0012](0012-crash-safe-in-flight-request-accounting.md) fixed for the concurrency slot, and the reservation gap noted in [ADR-0011](0011-stateless-services-and-grant-persistence.md).                                                              |
+| **Spec**         | [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [LLM-01, LLM-02, LLM-03](../../SPEC.md#151-functional-requirements)                                                                                                                                                                 |
+| **Related**      | [ADR index](README.md) · [ADR-0011 stateless services](0011-stateless-services-and-grant-persistence.md) · [ADR-0012 in-flight leases](0012-crash-safe-in-flight-request-accounting.md) · [ADR-0017 lapsed lease holds the reservation](0017-lapsed-lease-holds-the-reservation.md) · [M0 evidence](../m0-poc.md) |
+| **Verification** | [PostgresGrantStoreTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/PostgresGrantStoreTests.cs) · [GatewayMeteringTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/GatewayMeteringTests.cs) · [RunBudgetStateTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunBudgetStateTests.cs)                     |
 
 ## Context
 
@@ -97,13 +97,12 @@ same grant while that grant is already locked.
 - Revocation still does not delete claims; a revoked grant refuses new claims and its remaining claim
   rows are pruned by the next claim (which a revoked grant no longer admits) or expire inert. That is
   unchanged from ADR-0012 and bounded by the attempt's request cap.
-- **A request whose lease lapsed before it settled is accounted like a lapsed slot, not like a settled
-  one.** If a heartbeat stops and the lease passes while the provider call is still running, a later
-  claim prunes the row and releases the reservation; the eventual settle then finds no row and is a
-  no-op. The budget is not charged for that request on the grant, but its metered record is still
-  written through `IUsageRecorder`, so the spend is visible even though the enforcement ledger missed
-  it. This is the same condition under which ADR-0012 already lets a second request into a cap of one,
-  and it is why the lease is short and renewed on a heartbeat; it is recorded rather than hidden.
+- **A request whose lease lapsed before it settled was accounted like a lapsed slot, not like a settled
+  one.** If a heartbeat stopped and the lease passed while the provider call was still running, a later
+  claim pruned the row and released the reservation; the eventual settle then found no row and was a
+  no-op. *Superseded by [ADR-0017](0017-lapsed-lease-holds-the-reservation.md):* a lapsed lease now
+  reclaims the concurrency slot but holds the reservation until a longer deadline, so the settle
+  charges it.
 
 ## Verification
 
@@ -111,18 +110,20 @@ same grant while that grant is already locked.
 Testcontainers:
 
 - `PostgresGrantStoreTests.AnAbandonedReservation_IsReleasedWhenItsClaimExpires` — a claim is taken
-  and its reservation recorded, then neither settled nor ended (the process died). While the lease is
-  live the reservation still counts; once it passes, a later claim releases it, so the same reservation
-  fits again and only one request reservation remains. **Removing the release from the prune makes this
-  fail** (`Expected: 4000, Actual: 8000` — the abandoned reservation stays folded in).
+  and its reservation recorded, then neither settled nor ended (the process died). While the claim is
+  live the reservation still counts; once a whole hold past its lease has passed, a later claim
+  releases it, so the same reservation fits again and only one request reservation remains. The
+  deadline is a hold past the lease rather than the lease itself after
+  [ADR-0017](0017-lapsed-lease-holds-the-reservation.md); **removing the release from the prune makes
+  this fail**, because the abandoned reservation stays folded in.
 - `PostgresGrantStoreTests.ASettledRequest_IsNotReturnedToTheBudgetByExpiry` — the conservative
   direction: a settled request charges its actual usage, and the later prune finds no row to release,
   so the usage stays charged and is not returned as free budget.
 - `PostgresGrantStoreTests.EndingARequestReleasesItsReservation_WithoutRecordingUsage` — an early
   `EndRequestAsync` returns the reservation and does not count as a completed request.
-- `GatewayMeteringTests.ABudgetReservationFromACrashedRequest_IsReleasedWhenItsLeaseExpires` — the
+- `GatewayMeteringTests.ABudgetReservationFromACrashedRequest_IsReleasedOnceItsHoldExpires` — the
   same window driven through the booted pipeline: a claim and reservation left unsolved are released
-  when a later claim's lease has passed the abandoned one.
+  once a later claim is past the abandoned claim's hold.
 
 `RunBudgetStateTests` cover the pure arithmetic: `ReleaseReservation` returns the held amounts without
 recording usage, an expired reservation is usable again after release, and `Settle` still holds

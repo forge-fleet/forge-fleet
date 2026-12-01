@@ -54,9 +54,19 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
                 ["LlmGateway:Provider:DefaultMaxOutputTokens"] = "1024",
                 ["LlmGateway:Provider:MaxOutputTokensPerRequest"] = "2048",
 
+                // The fake provider never uses the HTTP timeout, so the only reason to set it is the
+                // startup rule that the reservation hold must cover the longest possible call. Keep
+                // it below the hold below, or the Gateway refuses to start.
+                ["LlmGateway:Provider:TimeoutSeconds"] = "3",
+
                 // A short lease so the crash-recovery and long-request tests do not wait minutes.
                 ["LlmGateway:Lease:LeaseDuration"] = "00:00:02",
                 ["LlmGateway:Lease:HeartbeatInterval"] = "00:00:00.500",
+
+                // Short too, so the "genuinely abandoned" test reaches the hold deadline quickly.
+                // Must stay at least the lease duration and the provider timeout (validated at
+                // startup).
+                ["LlmGateway:Lease:LapsedHoldDuration"] = "00:00:05",
             }));
 
         builder.ConfigureServices(services =>

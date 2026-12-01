@@ -259,11 +259,13 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
     }
 
     [Fact]
-    public async Task ABudgetReservationFromACrashedRequest_IsReleasedWhenItsLeaseExpires()
+    public async Task ABudgetReservationFromACrashedRequest_IsReleasedOnceItsHoldExpires()
     {
         // A request whose process died after reserving but before settling used to leak its budget
         // forever, shrinking the attempt's usable input for the rest of its TTL. Reserving now lives
-        // on the claim, so the reservation is returned once the lease passes. This drives the store
+        // on the claim, so the reservation is returned once the claim is genuinely abandoned — a
+        // whole hold past its lease, not at the lease itself, because until then the request may
+        // still be running and may still settle. See issue #15 and ADR-0017. This drives the store
         // the way the Gateway does around a crash: claim and reserve happen, neither settle nor end.
         using var factory = new GatewayFactory(fixture);
         var grant = await factory.MintAsync(attemptId: "attempt-crash", inputTokenLimit: 5_000);
@@ -281,9 +283,9 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         Assert.NotNull(whileHeld);
         Assert.Equal(3_000, whileHeld.Budget.OutstandingInputReservations);
 
-        // A second request, after the abandoned lease has passed, prunes and releases it, so a
-        // reservation of the same size now fits and the leaked request slot is reclaimed too.
-        var later = now + lease.LeaseDuration;
+        // Past the hold, a second request prunes and releases it, so a reservation of the same size
+        // now fits and the leaked request slot is reclaimed too.
+        var later = now + lease.LeaseDuration + lease.LapsedHoldDuration;
         var second = await store.TryBeginRequestAsync(hash, later, 3_000, 500, CancellationToken.None);
         Assert.True(second.IsAllowed);
 
@@ -434,6 +436,84 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         Assert.True(
             charged.CommittedOutputTokens >= settled.Budget.CommittedOutputTokens,
             "A cancelled request must not be charged less output than a settled one against the same body.");
+    }
+
+    [Fact]
+    public async Task ARequestWhoseLeaseLapsesMidFlight_IsStillChargedWhenItSettles()
+    {
+        // Issue #15, driven through the booted pipeline. The provider is blocked, so the request is
+        // genuinely still running. The clock is then advanced past the request's lease, so the
+        // heartbeat's next beat finds the claim dead and stops renewing it. A second claim prunes the
+        // lapsed row, and only then does the provider answer. Before the fix the prune returned the
+        // reservation and the settle found no row, so the reported usage was dropped and the ledger
+        // showed zero. The invariant this asserts: the ledger shows the reported usage or the
+        // reservation — never nothing.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-lapsed-lease");
+        factory.Provider.RespondSuccess(promptTokens: 1_234, completionTokens: 56);
+        factory.Provider.BlockUntilReleased();
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        var hash = AttemptToken.Hash(grant.Token);
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var lease = factory.Services.GetRequiredService<IOptions<GrantLeaseOptions>>().Value;
+
+        var forwarded = agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        await factory.Provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+
+        // Let the reservation exist before the clock moves, so the second claim below prunes a row
+        // that really holds budget.
+        await WaitForOutstandingReservationAsync(store, hash);
+
+        // Jump a whole lease plus a beat, so the request's claim expires and the next beat cannot
+        // renew it. A second claim from another holder — here the same store, standing in for a
+        // retry, a tool-call loop, or the finalization request — then prunes the lapsed row.
+        factory.Clock.Advance(lease.LeaseDuration + lease.HeartbeatInterval);
+        var second = await store.TryBeginRequestAsync(
+            hash, factory.Clock.GetUtcNow(), 0, 0, CancellationToken.None);
+        Assert.True(second.IsAllowed);
+        await store.EndRequestAsync(hash, second.ClaimId!, CancellationToken.None);
+
+        // The reservation survived the prune: it is held, not returned, because the request may
+        // still report usage. That is the fix; releasing it here is the bug.
+        var held = await store.FindAsync(hash, CancellationToken.None);
+        Assert.NotNull(held);
+        Assert.True(
+            held.Budget.OutstandingInputReservations > 0,
+            "The lapsed claim's reservation was returned before its request could settle.");
+
+        factory.Provider.Release();
+        using var response = await forwarded;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // The settle now finds the row the prune kept and charges the provider's usage.
+        var charged = await WaitForActualUsageAsync(store, hash);
+        Assert.Equal(1_234, charged.ActualInputTokens);
+        Assert.Equal(56, charged.ActualOutputTokens);
+        Assert.Equal(1, charged.ActualRequests);
+        Assert.Equal(0, charged.OutstandingInputReservations);
+        Assert.False(charged.HasUnknownUsage);
+    }
+
+    /// <summary>
+    /// Waits until a reservation is visible in the ledger, so a test can advance the clock knowing
+    /// the claim row exists rather than racing the request thread.
+    /// </summary>
+    private static async Task WaitForOutstandingReservationAsync(IGrantStore store, string hash)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            var snapshot = await store.FindAsync(hash, CancellationToken.None);
+            if (snapshot is not null && snapshot.Budget.OutstandingInputReservations > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+
+        throw new InvalidOperationException("The request never reserved budget.");
     }
 
     /// <summary>

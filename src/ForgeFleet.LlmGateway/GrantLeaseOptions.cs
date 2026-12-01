@@ -1,9 +1,11 @@
 namespace ForgeFleet.LlmGateway;
 
 /// <summary>
-/// How a claimed request slot is kept alive and how quickly an abandoned one is recovered. The
-/// lease is short so a crashed process frees its slot quickly, and the heartbeat renews it while a
-/// request is genuinely running so an honest long request is never killed. See ADR-0012.
+/// How a claimed request slot is kept alive, how quickly a slot lost to a crashed process is
+/// recovered, and how long a lapsed slot's budget reservation is held before it is presumed
+/// abandoned. The lease is short so a crashed process frees its concurrency slot quickly; the
+/// reservation is kept longer, because a request whose lease lapsed may still be running and may
+/// still report usage. See ADR-0012, ADR-0017.
 /// </summary>
 public sealed class GrantLeaseOptions
 {
@@ -17,4 +19,14 @@ public sealed class GrantLeaseOptions
 
     /// <summary>How often a live request renews its lease. Must leave room for missed beats before <see cref="LeaseDuration"/> elapses.</summary>
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a claim's budget reservation is held after its lease has passed, before the next
+    /// claim on the grant releases it as genuinely abandoned. A lapsed lease stops counting against
+    /// the concurrency cap immediately, but the reservation outlives it so a request that was still
+    /// running can still charge it when it settles. Must be at least <see cref="LeaseDuration"/> and
+    /// at least <see cref="ProviderOptions.TimeoutSeconds"/>, so it covers the longest call that
+    /// could still report usage. SPEC §15.2, ADR-0017.
+    /// </summary>
+    public TimeSpan LapsedHoldDuration { get; set; } = TimeSpan.FromMinutes(15);
 }

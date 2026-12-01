@@ -20,8 +20,16 @@ namespace ForgeFleet.LlmGateway.Persistence;
 /// <para>
 /// The same row also records the budget the request reserved, so a reservation has the lifetime of
 /// the slot that holds it instead of living on the grant row with no expiry. Every path that frees
-/// a slot — settle, end, or prune of an expired claim — releases exactly the amount the row still
+/// a slot — settle, end, or prune of an abandoned claim — releases exactly the amount the row still
 /// records, in the transaction that already holds the grant lock. ADR-0015.
+/// </para>
+/// <para>
+/// The two lifetimes are not the same length. A lapsed lease frees the concurrency slot at once,
+/// because no renewal can revive it, but the reservation is held until <c>LapsedHoldDuration</c>
+/// past that expiry: the request behind a lapsed lease may still be running and may still settle,
+/// and returning its budget at the lease deadline would drop spend the provider reports. Only a
+/// claim that no one settled, charged, or renewed for the whole hold is presumed abandoned and
+/// released. ADR-0017.
 /// </para>
 /// </remarks>
 public sealed class PostgresGrantStore(
@@ -117,12 +125,14 @@ public sealed class PostgresGrantStore(
             return RequestClaim.Deny(ModelAccessDenial.TokenUnknown);
         }
 
-        // Prune expired claims, returning any budget they still held, in the same locked
-        // transaction that takes the slot. A claim whose process died therefore stops counting the
-        // moment its lease passes, and the reservation it leaked is released with it, with no
-        // separate reaper. The grant row is already locked, so this is one atomic read-modify-write
-        // rather than a read here and a write elsewhere. SPEC §15.2, ADR-0012, ADR-0015.
-        await PruneExpiredClaimsAsync(db, record, tokenHash, now, cancellationToken).ConfigureAwait(false);
+        // Prune abandoned claims, in the same locked transaction that takes the slot. A claim stops
+        // counting against the concurrency cap the moment its lease passes; its reservation is
+        // returned only once the longer hold past that lease has passed, so a request that is still
+        // running can still settle what it reserved. The grant row is already locked, so this is a
+        // single atomic read-modify-write rather than a read here and a write elsewhere, with no
+        // separate reaper. SPEC §15.2, ADR-0012, ADR-0015, ADR-0017.
+        await PruneAbandonedClaimsAsync(
+            db, record, tokenHash, now, leaseOptions.LapsedHoldDuration, cancellationToken).ConfigureAwait(false);
 
         var live = await db.Claims
             .AsNoTracking()
@@ -137,8 +147,8 @@ public sealed class PostgresGrantStore(
 
         if (!decision.IsAllowed)
         {
-            // Persist the prune even though this claim is refused: otherwise an expired claim's
-            // released slot and budget would be rolled back with the refusal, and the attempt would
+            // Persist the prune even though this claim is refused: otherwise an abandoned claim's
+            // released reservation would be rolled back with the refusal, and the attempt would
             // stay starved until some later claim happened to succeed. SPEC §15.2, ADR-0015.
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -348,37 +358,51 @@ public sealed class PostgresGrantStore(
             .ConfigureAwait(false);
 
     /// <summary>
-    /// Deletes claims whose lease has passed and returns the budget they still held to the grant
-    /// row. Called only while the grant row is already locked, so the release and the delete are
-    /// one atomic step. A claim that settled or was ended removed its own row and is therefore never
-    /// released twice here. SPEC §15.2, ADR-0012, ADR-0015.
+    /// Deletes claims whose lease lapsed more than the abandonment hold ago and returns the budget
+    /// they still held to the grant row. Called only while the grant row is already locked, so the
+    /// release and the delete are one atomic step. A claim that settled, was charged, or was ended
+    /// removed its own row and is therefore never released twice here.
     /// </summary>
-    private static async Task PruneExpiredClaimsAsync(
+    /// <remarks>
+    /// A lapsed lease is deliberately not enough to release a reservation. A claim stops counting
+    /// against the concurrency cap the moment <see cref="GrantClaimRecord.ExpiresAt"/> passes, and a
+    /// renewal after that point is refused, so the slot is already reclaimed without the row being
+    /// deleted — <see cref="InFlightLeaseSet"/> derives liveness from the expiry. But the request
+    /// behind a lapsed lease may still be running: a beat can be missed or throw while the provider
+    /// is still generating. Its eventual settle or charge must find the reservation before it can be
+    /// spent, so the row is left in place, inert, until a second and longer deadline — the lease
+    /// expiry plus <see cref="GrantLeaseOptions.LapsedHoldDuration"/>. Only then is it presumed
+    /// abandoned and returned. The invariant is that a reservation is released only when nothing can
+    /// later report usage for it. SPEC §15.2, ADR-0012, ADR-0015, ADR-0017.
+    /// </remarks>
+    private static async Task PruneAbandonedClaimsAsync(
         GrantDbContext db,
         GrantRecord record,
         string tokenHash,
         DateTimeOffset now,
+        TimeSpan lapsedHold,
         CancellationToken cancellationToken)
     {
-        var expired = await db.Claims
-            .Where(c => c.TokenHash == tokenHash && c.ExpiresAt <= now)
+        // The hold deadline is computed here rather than in the query: `ExpiresAt.Add(...)` has no
+        // SQL translation, and the cutoff is a single instant the row's expiry is compared against.
+        var cutoff = now - lapsedHold;
+        var abandoned = await db.Claims
+            .Where(c => c.TokenHash == tokenHash && c.ExpiresAt <= cutoff)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (expired.Count == 0)
+        if (abandoned.Count == 0)
         {
             return;
         }
 
-        var budget = expired.Aggregate(
+        record.Apply(abandoned.Aggregate(
             record.ToBudget(),
             (state, claim) => state.ReleaseReservation(
                 claim.ReservedInput,
                 claim.ReservedOutput,
-                claim.ReservedRequests));
-
-        record.Apply(budget);
-        db.Claims.RemoveRange(expired);
+                claim.ReservedRequests)));
+        db.Claims.RemoveRange(abandoned);
     }
 
     private static GrantSnapshot Snapshot(GrantRecord record, IEnumerable<GrantClaimRecord> claims) => new()

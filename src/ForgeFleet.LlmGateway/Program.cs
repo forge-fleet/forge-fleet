@@ -72,6 +72,25 @@ builder.Services.AddSingleton<IGrantStore>(services =>
             "LlmGateway:Lease:HeartbeatInterval must be shorter than LlmGateway:Lease:LeaseDuration, or a live request could lose its slot between beats.");
     }
 
+    // The reservation must outlive the lease it is held under, or a request still running when its
+    // lease lapses would have its budget released before it can settle, which is the under-count in
+    // issue #15. It must also outlive the longest call the Gateway will make, so that a request
+    // which outlives its lease by the full provider timeout still finds its row to settle against.
+    // Fail closed rather than run with a hold narrower than the window it protects.
+    // SPEC §15.2, ADR-0017.
+    if (lease.LapsedHoldDuration < lease.LeaseDuration)
+    {
+        throw new InvalidOperationException(
+            "LlmGateway:Lease:LapsedHoldDuration must be at least LlmGateway:Lease:LeaseDuration, or a reservation could be released before its request can settle.");
+    }
+
+    var provider = services.GetRequiredService<IOptions<ProviderOptions>>().Value;
+    if (lease.LapsedHoldDuration < TimeSpan.FromSeconds(provider.TimeoutSeconds))
+    {
+        throw new InvalidOperationException(
+            "LlmGateway:Lease:LapsedHoldDuration must be at least LlmGateway:Provider:TimeoutSeconds, or a request that outlives its lease by the full provider timeout could have its reservation released before its usage is reported.");
+    }
+
     return new PostgresGrantStore(factory, lease);
 });
 // Usage is metering evidence, queried on whichever instance answers. An in-process recorder would
