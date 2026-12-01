@@ -354,20 +354,30 @@ Messages between agents flow through the orchestrator as typed events, never as 
 ### 12.1. Agent definition (proposed CRD / JSON)
 
 ```yaml
-role: developer
-runtime: copilot-cli
-image: agent-dotnet@sha256:<digest>
-workerPool: local-linux
-egressProfile: dotnet-dev
-modelProfile: ollama-coding
-resources: { cpu: "2", memory: 4Gi }
-limits: { durationMinutes: 90, maxBuilds: 10 }
-permissions: [repo.read, branch.write, pr.create, workspace.use]
+apiVersion: forgefleet.io/v1alpha1
+kind: AgentDefinition
+metadata:
+  name: dotnet-developer
+spec:
+  role: developer
+  runtime: copilot-cli
+  image: agent-dotnet@sha256:<digest>
+  workerPool: local-linux
+  network:
+    egressProfiles: [dotnet-developer]
+    allowTemporaryAccessRequests: true
+    requireHumanApproval: true
+  modelProfile: ollama-coding
+  resources: { cpu: "2", memory: 4Gi }
+  limits: { durationMinutes: 90, maxBuilds: 10 }
+  permissions: [repo.read, branch.write, pr.create, workspace.use]
 ```
 
-The `AgentDefinition`, `EgressProfile`, and `ServiceTemplate` CRDs are our own schemas, not Kubernetes standards. The cloud holds desired state and revision; the worker applies a controlled copy.
+The `AgentDefinition`, `EgressProfile`, and `ServiceTemplate` CRDs are our own schemas, not Kubernetes standards, and every Forge Fleet resource uses the `forgefleet.io` API group so there is one group rather than one per subsystem. The cloud holds desired state and revision; the worker applies a controlled copy.
 
-For the MVP, JSON configuration plus REST is acceptable. Add CRDs only once a GitOps need is demonstrated. There is one source of truth; conflicting manual edits are rejected or explicitly imported.
+**CRDs are adopted.** Earlier revisions deferred them until a GitOps need was demonstrated; the need is now demonstrated by the Argo CD decision ([ADR-0013](docs/adr/0013-argocd-gitops.md)). The profile catalogue is declared as `EgressProfile` objects under `deploy/policies/egress/`, and their schema is `deploy/crds/egressprofile.yaml`. Profile *assignments* remain Control Plane state, never catalogued in Git: a running agent's grant must change without a commit. See [egress profiles](docs/egress-profiles.md) for the model and [§18](#18-egress-profiles-and-credentials) for the enforcement summary.
+
+There is one source of truth; conflicting manual edits are rejected or explicitly imported.
 
 ### 12.2. Workspace API v1
 
@@ -712,7 +722,7 @@ To be verified on pinned versions: SDK + CLI through the Gateway with a cloud an
 Proposed CRD. Percentages are integers, durations in seconds. The source of truth is the versioned Control Plane policy, replicated into K3s. Changes via Kubernetes are allowed only for an authorized operator under a defined reconciliation process.
 
 ```yaml
-apiVersion: agents.platform.io/v1alpha1
+apiVersion: forgefleet.io/v1alpha1
 kind: AgentLifecyclePolicy
 metadata:
   name: default-developer
@@ -807,19 +817,19 @@ Allowed sites can themselves become an exfiltration channel. HTTPS CONNECT does 
 ## 18. Egress profiles and credentials
 
 ```yaml
+apiVersion: forgefleet.io/v1alpha1
 kind: EgressProfile
-metadata: { name: dotnet-dev }
+metadata: { name: dotnet-developer }
 spec:
-  defaultAction: Deny
-  domains: [github.com, api.github.com, api.nuget.org,
-            learn.microsoft.com]
-  ports: [443]
-  denyPrivateNetworks: true
-  denyIpLiterals: true
-  audit: true
+  inherits: [github, docs-common, docs-dotnet, packages-nuget]
+  allowedDomains: [docs.automapper.org, www.npgsql.org]
+  deniedDomains: []
+  allowedPorts: [443]
 ```
 
-The list is illustrative and incomplete for NuGet/GitHub CDN. The reconciler validates configuration and applies it atomically. Each workspace is assigned an identity that the proxy does not trust from an arbitrary HTTP header — for example, scoped proxy credentials plus source restrictions and separate profiles. Removing a domain requires closing live tunnels or terminating the workspace under strict revocation.
+Private-network and IP-literal denials are **global and non-overridable**, so they are not profile fields: the reconciler applies them to every workload and profile data cannot widen them. The full model, including inheritance, wildcard semantics, and temporary grants, is [docs/egress-profiles.md](docs/egress-profiles.md).
+
+The reconciler validates configuration and applies it atomically. Each workspace is assigned an identity that the proxy does not trust from an arbitrary HTTP header — for example, scoped proxy credentials plus source restrictions and separate profiles. Removing a domain requires closing live tunnels or terminating the workspace under strict revocation.
 
 | Source           | Default access                                                                                  |
 | ---------------- | ----------------------------------------------------------------------------------------------- |
@@ -1053,7 +1063,7 @@ Status values: `Designed` (specified, not built) · `PoC` (prototype exists, sem
 | Run state machine and command semantics                                                                                                                               | [§11.2](#112-agentrun), [§16.2](#162-commands)–[§16.4](#164-delivery-and-reconciliation)                                                                                                                    | Implemented in Contracts — no run can be created yet, so it is not exercised end to end                               |
 | Event names (`RunStarted`, `BudgetHardLimitReached`, …)                                                                                                               | [§16.11](#1611-events-and-observability)                                                                                                                                                                    | Designed                                                                                                              |
 | `IAgentRuntime` adapter interface                                                                                                                                     | [§16.7](#167-agent-supervisor-and-runtime-adapter-net)                                                                                                                                                      | Designed                                                                                                              |
-| `AgentLifecyclePolicy` CRD (`agents.platform.io/v1alpha1`)                                                                                                            | [§16.9](#169-declarative-policy)                                                                                                                                                                            | Designed                                                                                                              |
+| `AgentLifecyclePolicy` CRD (`forgefleet.io/v1alpha1`)                                                                                                                 | [§16.9](#169-declarative-policy)                                                                                                                                                                            | Designed                                                                                                              |
 | Attempt-scoped gateway token: allowlist, TTL, request/concurrency caps, crash-safe in-flight leases with heartbeat, budget reservation and reconcile, key confinement | [§15](#15-llm-gateway-and-budget-accounting), [§15.2](#152-gateway-musts-lifecycle-accounting)                                                                                                              | PoC                                                                                                                   |
 | Gateway wire API (`POST /v1/chat/completions`, non-streaming) — streaming stays `PoC required` below                                                                  | [§15](#15-llm-gateway-and-budget-accounting)                                                                                                                                                                | PoC                                                                                                                   |
 | Gateway usage records (`/v1/usage/{attemptId}`), attributed per attempt and shared across instances                                                                   | [LLM-05](#151-functional-requirements)                                                                                                                                                                      | PoC — persisted in PostgreSQL; no retention or export                                                                 |

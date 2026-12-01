@@ -1,0 +1,20 @@
+# Frontend documentation. docs/egress-profiles.md §4.3.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: docs-frontend
+spec:
+  allowedDomains:
+    - developer.mozilla.org
+    - typescriptlang.org
+    - www.typescriptlang.org
+    - react.dev
+    - angular.dev
+    - vuejs.org
+    - nodejs.org
+    - nextjs.org
+    - vite.dev
+    - tailwindcss.com
+    - playwright.dev
+  deniedDomains: []
+  allowedPorts: [443]
