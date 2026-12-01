@@ -3,17 +3,18 @@ using ForgeFleet.Contracts.Llm;
 namespace ForgeFleet.LlmGateway;
 
 /// <summary>
-/// One admitted request: the claim that holds its concurrency slot, the budget it reserved, and the
-/// heartbeat that keeps the claim alive. It owns the slot rather than borrowing the service, so the
-/// release and the unsettled-reservation release run on every exit path through
-/// <see cref="DisposeAsync"/> instead of a <c>finally</c> a reader has to hold in their head while
-/// following the happy path. SPEC §15.2, ADR-0012.
+/// One admitted request: the claim that holds its concurrency slot and recorded its reservation,
+/// and the heartbeat that keeps the claim alive. It owns the claim rather than borrowing the
+/// service, so releasing the slot and returning an unsettled reservation happen on every exit path
+/// through <see cref="DisposeAsync"/> instead of a <c>finally</c> a reader has to hold in their head
+/// while following the happy path. SPEC §15.2, ADR-0012, ADR-0015.
 /// </summary>
 /// <remarks>
-/// Disposal order matches the rules: stop renewing, release the claim, then return any reservation
-/// that was never settled, so an unexpected failure cannot leave budget stuck as spent. A charge the
-/// provider did not reconcile is held and recorded as unknown before disposal — dropping a
-/// connection does not prove the provider stopped billing. SPEC LLM-03, LLM-04.
+/// Disposal order matches the rules: stop renewing, then release the claim. A claim that already
+/// settled removed its own row, so releasing it here is a no-op and the reservation cannot be
+/// returned twice. A charge the provider did not reconcile is held and recorded as unknown before
+/// disposal — dropping a connection does not prove the provider stopped billing.
+/// SPEC LLM-03, LLM-04.
 /// </remarks>
 internal sealed class RequestScope : IAsyncDisposable
 {
@@ -40,11 +41,6 @@ internal sealed class RequestScope : IAsyncDisposable
     /// <summary>The admitted request whose claim and reservation this scope owns.</summary>
     public ScopedRequest Request { get; }
 
-    /// <summary>True once actual or unknown usage has been reconciled against the reservation.</summary>
-    public bool Settled { get; private set; }
-
-    public void MarkSettled() => Settled = true;
-
     /// <summary>
     /// Holds the full reservation and records the charge as unknown. Used when the provider outcome
     /// is unknown — a dropped connection or a transport failure — so external spend is never assumed
@@ -60,13 +56,11 @@ internal sealed class RequestScope : IAsyncDisposable
         await _grants
             .SettleAsync(
                 Request.TokenHash,
-                Request.ReservedInputTokens,
-                Request.ReservedOutputTokens,
+                Request.ClaimId,
                 null,
                 null,
                 CancellationToken.None)
             .ConfigureAwait(false);
-        MarkSettled();
 
         await _usage
             .RecordAsync(
@@ -87,22 +81,13 @@ internal sealed class RequestScope : IAsyncDisposable
         await _heartbeatCancellation.CancelAsync().ConfigureAwait(false);
         await _heartbeat.ConfigureAwait(false);
 
+        // Ending the claim releases its slot and returns any reservation it still holds, in one
+        // transaction. When the request already settled, its claim row is gone and this finds
+        // nothing to release, so a settled request is never returned to the budget twice.
+        // SPEC §15.2, ADR-0015.
         await _grants
             .EndRequestAsync(Request.TokenHash, Request.ClaimId, CancellationToken.None)
             .ConfigureAwait(false);
-
-        if (!Settled)
-        {
-            await _grants
-                .SettleAsync(
-                    Request.TokenHash,
-                    Request.ReservedInputTokens,
-                    Request.ReservedOutputTokens,
-                    0,
-                    0,
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-        }
 
         _heartbeatCancellation.Dispose();
     }

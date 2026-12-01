@@ -258,6 +258,41 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task ABudgetReservationFromACrashedRequest_IsReleasedWhenItsLeaseExpires()
+    {
+        // A request whose process died after reserving but before settling used to leak its budget
+        // forever, shrinking the attempt's usable input for the rest of its TTL. Reserving now lives
+        // on the claim, so the reservation is returned once the lease passes. This drives the store
+        // the way the Gateway does around a crash: claim and reserve happen, neither settle nor end.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-crash", inputTokenLimit: 5_000);
+        var hash = AttemptToken.Hash(grant.Token);
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var lease = factory.Services.GetRequiredService<IOptions<GrantLeaseOptions>>().Value;
+        var now = factory.Clock.GetUtcNow();
+
+        // The abandoned request's reservation. It is well inside the limit on its own, but a second
+        // request of the same size would not fit alongside it.
+        var abandoned = await store.TryBeginRequestAsync(hash, now, 3_000, 500, CancellationToken.None);
+        Assert.True(abandoned.IsAllowed);
+
+        var whileHeld = await store.FindAsync(hash, CancellationToken.None);
+        Assert.NotNull(whileHeld);
+        Assert.Equal(3_000, whileHeld.Budget.OutstandingInputReservations);
+
+        // A second request, after the abandoned lease has passed, prunes and releases it, so a
+        // reservation of the same size now fits and the leaked request slot is reclaimed too.
+        var later = now + lease.LeaseDuration;
+        var second = await store.TryBeginRequestAsync(hash, later, 3_000, 500, CancellationToken.None);
+        Assert.True(second.IsAllowed);
+
+        var afterRecovery = await store.FindAsync(hash, CancellationToken.None);
+        Assert.NotNull(afterRecovery);
+        Assert.Equal(3_000, afterRecovery.Budget.OutstandingInputReservations);
+        Assert.Equal(1, afterRecovery.Budget.OutstandingRequestReservations);
+    }
+
+    [Fact]
     public async Task ReportedUsage_IsSettledAgainstTheBudget()
     {
         using var factory = new GatewayFactory(fixture);
@@ -345,14 +380,14 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         var hash = AttemptToken.Hash(grant.Token);
         var now = factory.Clock.GetUtcNow();
 
-        var first = await store.TryBeginRequestAsync(hash, now, CancellationToken.None);
-        var second = await store.TryBeginRequestAsync(hash, now, CancellationToken.None);
+        var first = await store.TryBeginRequestAsync(hash, now, 0, 0, CancellationToken.None);
+        var second = await store.TryBeginRequestAsync(hash, now, 0, 0, CancellationToken.None);
 
         Assert.True(first.IsAllowed);
         Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, second.Denial);
 
         await store.EndRequestAsync(hash, first.ClaimId!, CancellationToken.None);
-        Assert.True((await store.TryBeginRequestAsync(hash, now, CancellationToken.None)).IsAllowed);
+        Assert.True((await store.TryBeginRequestAsync(hash, now, 0, 0, CancellationToken.None)).IsAllowed);
     }
 
     [Fact]
@@ -389,7 +424,7 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         // More than a whole lease window has now passed since the claim, but the heartbeat kept it
         // alive, so a second request is still refused. Without the heartbeat the lease would have
         // lapsed here and this would be allowed.
-        var whileRunning = await store.TryBeginRequestAsync(hash, factory.Clock.GetUtcNow(), CancellationToken.None);
+        var whileRunning = await store.TryBeginRequestAsync(hash, factory.Clock.GetUtcNow(), 0, 0, CancellationToken.None);
         Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, whileRunning.Denial);
 
         factory.Provider.Release();
@@ -397,7 +432,7 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         // Released in the finally, so the slot is free again.
-        Assert.True((await store.TryBeginRequestAsync(hash, factory.Clock.GetUtcNow(), CancellationToken.None)).IsAllowed);
+        Assert.True((await store.TryBeginRequestAsync(hash, factory.Clock.GetUtcNow(), 0, 0, CancellationToken.None)).IsAllowed);
     }
 
     private static async Task<DateTimeOffset> LiveExpiryAsync(IGrantStore store, string hash)

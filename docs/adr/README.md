@@ -24,6 +24,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0012](0012-crash-safe-in-flight-request-accounting.md)  | Crash-safe in-flight request accounting: leases with heartbeat and expiry      | Accepted (PoC)  |
 | [0013](0013-argocd-gitops.md)                            | Argo CD as the reference GitOps controller; controller-independent charts      | Proposed        |
 | [0014](0014-bounded-research-gateway.md)                 | Bounded research gateway; untrusted content fetched without agent credentials  | Proposed        |
+| [0015](0015-claim-scoped-budget-reservations.md)         | Claim-scoped budget reservations; released when the claim expires              | Accepted (PoC)  |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -35,7 +36,9 @@ fixes the credential model the checkpoint-publication item depends on. Their gat
 not run are recorded in [M0 evidence](../m0-poc.md). [ADR-0012](0012-crash-safe-in-flight-request-accounting.md)
 closes the in-flight leak [ADR-0011](0011-stateless-services-and-grant-persistence.md) recorded as a
 gap: a concurrency slot is now a lease with an expiry, so a crashed process stops blocking the
-attempt instead of holding `InFlight` inflated forever.
+attempt instead of holding `InFlight` inflated forever. [ADR-0015](0015-claim-scoped-budget-reservations.md)
+extends that lease to the budget reservation: the amounts are recorded on the claim and returned when
+it expires, so a crash between reserve and settle no longer shrinks the attempt's usable budget.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

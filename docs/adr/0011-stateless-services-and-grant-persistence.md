@@ -1,13 +1,13 @@
 # ADR-0011: Stateless services; grant and budget state in PostgreSQL
 
-|                  |                                                                                                                                                                                                                                                                                     |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted                                                                                                                                                                                                                                                                            |
-| **Date**         | 2026-12-01                                                                                                                                                                                                                                                                          |
-| **Gap closed**   | The `InFlight` counter gap noted below is closed by [ADR-0012](0012-crash-safe-in-flight-request-accounting.md), which replaces the counter with per-claim leases.                                                                                                                  |
-| **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [§3 Required properties](../../SPEC.md#3-required-properties) · [§19.1 targets](../../SPEC.md#191-non-functional-targets-mvp-goals)                   |
-| **Related**      | [ADR index](README.md) · [ADR-0004 storage](0004-postgresql-storage.md) · [ADR-0008 gateway tokens](0008-attempt-scoped-llm-tokens.md) · [M0 evidence](../m0-poc.md)                                                                                                                |
-| **Verification** | [PostgresGrantStoreTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/PostgresGrantStoreTests.cs) · [RunBudgetTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunBudgetTests.cs) · [GatewayMeteringTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/GatewayMeteringTests.cs) |
+|                  |                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Status**       | Accepted                                                                                                                                                                                                                                                                                                                                         |
+| **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                                                                       |
+| **Gap closed**   | The `InFlight` counter gap noted below is closed by [ADR-0012](0012-crash-safe-in-flight-request-accounting.md), which replaces the counter with per-claim leases. The budget-reservation gap it records is closed by [ADR-0015](0015-claim-scoped-budget-reservations.md), which scopes the reservation to the claim and releases it on expiry. |
+| **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [§3 Required properties](../../SPEC.md#3-required-properties) · [§19.1 targets](../../SPEC.md#191-non-functional-targets-mvp-goals)                                                                                |
+| **Related**      | [ADR index](README.md) · [ADR-0004 storage](0004-postgresql-storage.md) · [ADR-0008 gateway tokens](0008-attempt-scoped-llm-tokens.md) · [M0 evidence](../m0-poc.md)                                                                                                                                                                             |
+| **Verification** | [PostgresGrantStoreTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/PostgresGrantStoreTests.cs) · [RunBudgetTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunBudgetTests.cs) · [GatewayMeteringTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/GatewayMeteringTests.cs)                                                              |
 
 ## Context
 
@@ -37,9 +37,10 @@ else. Registration is a single `INSERT … ON CONFLICT DO UPDATE`: a retried min
 the upsert cannot race itself.
 
 **The store interface is asynchronous and operation-shaped.** `IGrantStore` exposes
-`TryBeginRequestAsync`, `TryReserveAsync`, `SettleAsync`, and `RevokeAsync` — never a getter
+`TryBeginRequestAsync`, `SettleAsync`, `EndRequestAsync`, and `RevokeAsync` — never a getter
 followed by a setter, because a caller composing two calls cannot make them atomic across
-processes. This is also why the interface exists here and not for the Control Plane's run store: the
+processes. (Later revisions fold the reservation into `TryBeginRequestAsync`; see
+[ADR-0015](0015-claim-scoped-budget-reservations.md).) This is also why the interface exists here and not for the Control Plane's run store: the
 atomicity boundary is the store's to define, so it cannot be a property of a caller-held object.
 
 **The arithmetic lives in `Contracts` as an immutable snapshot.** `RunBudgetState.TryReserve` and

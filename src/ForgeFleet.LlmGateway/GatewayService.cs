@@ -116,12 +116,29 @@ public sealed class GatewayService(
         var context = new RequestContext(snapshot.Grant.AttemptId, requestId, model, started);
         var now = Now();
 
-        // The model allowlist is a policy question the store cannot answer, so it is checked first
+        // The model allowlist is a policy question the store cannot answer, so it is checked here
         // and never consumes a request slot. SPEC §16.3.
         var policy = snapshot.Grant.Evaluate(model, now, snapshot.RequestsUsed, snapshot.InFlight.LiveCountAt(now));
-        var claim = policy.IsAllowed
-            ? await grants.TryBeginRequestAsync(tokenHash, now, cancellationToken).ConfigureAwait(false)
-            : RequestClaim.Deny(policy.Denial);
+        if (!policy.IsAllowed)
+        {
+            await RecordAsync(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now, cancellationToken)
+                .ConfigureAwait(false);
+            return new Admission.Refused(GatewayOutcome.Refused(
+                StatusFor(policy.Denial),
+                DetailFor(policy.Denial),
+                policy.Denial,
+                requestId));
+        }
+
+        // Claiming takes the request, concurrency and budget caps in one transaction, so the claim
+        // owns both its slot and the reservation it recorded. That is what lets a crashed request's
+        // budget be returned when its lease expires, exactly as its concurrency slot already is.
+        // SPEC §15.2, ADR-0012, ADR-0015.
+        var reservedInput = TokenEstimator.EstimateInputTokens(requestBody);
+        var reservedOutput = maxOutputTokens;
+        var claim = await grants
+            .TryBeginRequestAsync(tokenHash, now, reservedInput, reservedOutput, cancellationToken)
+            .ConfigureAwait(false);
 
         if (!claim.IsAllowed)
         {
@@ -134,11 +151,8 @@ public sealed class GatewayService(
                 requestId));
         }
 
-        // The scope is created before the reserve attempt so a refusal can release the slot through
-        // disposal rather than a hand-written rollback on one error path. No provider call has
-        // happened yet, so disposal only stops the heartbeat and frees the claim.
-        var reservedInput = TokenEstimator.EstimateInputTokens(requestBody);
-        var reservedOutput = maxOutputTokens;
+        // The scope owns the claim from here, so disposal releases the slot and returns any
+        // reservation that was never settled. No provider call has happened yet.
         var scope = new RequestScope(
             grants,
             usage,
@@ -152,23 +166,7 @@ public sealed class GatewayService(
                 reservedInput,
                 reservedOutput));
 
-        var reservation = await grants
-            .TryReserveAsync(tokenHash, reservedInput, reservedOutput, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (!reservation.IsAllowed)
-        {
-            await scope.DisposeAsync().ConfigureAwait(false);
-            await RecordAsync(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now, cancellationToken)
-                .ConfigureAwait(false);
-            return new Admission.Refused(GatewayOutcome.Refused(
-                StatusCodes.Status429TooManyRequests,
-                "The run budget cannot absorb this request.",
-                ModelAccessDenial.BudgetExhausted,
-                requestId));
-        }
-
-        return new Admission.Admitted(scope, reservation.Next);
+        return new Admission.Admitted(scope, claim.ReservedState);
     }
 
     /// <summary>
@@ -208,12 +206,10 @@ public sealed class GatewayService(
 
         await SettleAsync(
             scope.Request.TokenHash,
-            scope.Request.ReservedInputTokens,
-            scope.Request.ReservedOutputTokens,
+            scope.Request.ClaimId,
             response.Usage?.PromptTokens,
             response.Usage?.CompletionTokens,
             cancellationToken).ConfigureAwait(false);
-        scope.MarkSettled();
 
         await RecordAsync(
             scope.Request.Context,
@@ -293,19 +289,18 @@ public sealed class GatewayService(
             : null;
 
     /// <summary>
-    /// Reconciles a reservation through the store so the accounting is visible to every instance.
+    /// Reconciles a claim's recorded reservation through the store so the accounting is visible to
+    /// every instance. The reserved amounts come from the claim row, not from here. SPEC §15.2.
     /// </summary>
     private Task SettleAsync(
         string tokenHash,
-        long reservedInputTokens,
-        long reservedOutputTokens,
+        string claimId,
         long? actualInputTokens,
         long? actualOutputTokens,
         CancellationToken cancellationToken) =>
         grants.SettleAsync(
             tokenHash,
-            reservedInputTokens,
-            reservedOutputTokens,
+            claimId,
             actualInputTokens,
             actualOutputTokens,
             cancellationToken);

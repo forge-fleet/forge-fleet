@@ -105,30 +105,67 @@ public sealed record RunBudgetState
     }
 
     /// <summary>
+    /// Returns a held reservation to the budget without recording usage. Used when the claim that
+    /// owns the reservation expires: the request is presumed never to have completed, so the amount
+    /// it held stops counting. Passing zeroes is a no-op, which is what keeps a settled claim from
+    /// releasing a second time. SPEC §15.2, ADR-0015.
+    /// </summary>
+    public RunBudgetState ReleaseReservation(long inputTokens, long outputTokens, int requests)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(inputTokens);
+        ArgumentOutOfRangeException.ThrowIfNegative(outputTokens);
+        ArgumentOutOfRangeException.ThrowIfNegative(requests);
+
+        return this with
+        {
+            OutstandingInputReservations = OutstandingInputReservations - inputTokens,
+            OutstandingOutputReservations = OutstandingOutputReservations - outputTokens,
+            OutstandingRequestReservations = OutstandingRequestReservations - requests,
+        };
+    }
+
+    /// <summary>
+    /// Records one completed request and the usage it is charged. Null observations are charged at
+    /// <paramref name="inputTokens"/> / <paramref name="outputTokens"/> and surfaced as unknown, so
+    /// spend the provider did not report is never treated as free. SPEC §15.2, LLM-03.
+    /// </summary>
+    public RunBudgetState RecordUsage(
+        long inputTokens,
+        long outputTokens,
+        bool inputUnknown,
+        bool outputUnknown)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(inputTokens);
+        ArgumentOutOfRangeException.ThrowIfNegative(outputTokens);
+
+        return this with
+        {
+            ActualRequests = ActualRequests + 1,
+            ActualInputTokens = ActualInputTokens + inputTokens,
+            ActualOutputTokens = ActualOutputTokens + outputTokens,
+            UnknownInputTokens = UnknownInputTokens + (inputUnknown ? inputTokens : 0),
+            UnknownOutputTokens = UnknownOutputTokens + (outputUnknown ? outputTokens : 0),
+        };
+    }
+
+    /// <summary>
     /// Reconciles a reservation against observed usage. A null observation means the provider said
     /// nothing, so the reserved amount is charged and recorded as unknown rather than treated as
-    /// free. SPEC §15.2, LLM-03.
+    /// free. Releasing and recording are separate pure steps so expiry, which releases without
+    /// usage, shares the same arithmetic. SPEC §15.2, LLM-03, ADR-0015.
     /// </summary>
     public RunBudgetState Settle(
         long reservedInputTokens,
         long reservedOutputTokens,
+        int reservedRequests,
         long? actualInputTokens,
         long? actualOutputTokens)
     {
         var input = actualInputTokens ?? reservedInputTokens;
         var output = actualOutputTokens ?? reservedOutputTokens;
 
-        return this with
-        {
-            OutstandingInputReservations = OutstandingInputReservations - reservedInputTokens,
-            OutstandingOutputReservations = OutstandingOutputReservations - reservedOutputTokens,
-            OutstandingRequestReservations = OutstandingRequestReservations - 1,
-            ActualRequests = ActualRequests + 1,
-            ActualInputTokens = ActualInputTokens + input,
-            ActualOutputTokens = ActualOutputTokens + output,
-            UnknownInputTokens = UnknownInputTokens + (actualInputTokens is null ? input : 0),
-            UnknownOutputTokens = UnknownOutputTokens + (actualOutputTokens is null ? output : 0),
-        };
+        return ReleaseReservation(reservedInputTokens, reservedOutputTokens, reservedRequests)
+            .RecordUsage(input, output, actualInputTokens is null, actualOutputTokens is null);
     }
 
     private static double PercentUsed(long committed, long limit) =>
