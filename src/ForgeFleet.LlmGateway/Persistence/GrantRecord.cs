@@ -5,9 +5,14 @@ namespace ForgeFleet.LlmGateway.Persistence;
 
 /// <summary>
 /// One issued grant and its running budget, as a database row. The row is the unit of atomicity:
-/// every operation that changes <c>RequestsUsed</c>, <c>InFlight</c>, or the budget counters takes
-/// a row lock in the same transaction that reads them. SPEC §15.2.
+/// every operation that changes <c>RequestsUsed</c> or the budget counters takes a row lock in the
+/// same transaction that reads them. SPEC §15.2.
 /// </summary>
+/// <remarks>
+/// In-flight requests are deliberately not stored here. A counter on this row can only be released
+/// by the process that incremented it, so a crash leaks the slot; live requests are rows in
+/// <see cref="GrantClaimRecord"/> with their own expiry instead. ADR-0012.
+/// </remarks>
 public sealed class GrantRecord
 {
     public required string TokenHash { get; set; }
@@ -26,8 +31,6 @@ public sealed class GrantRecord
     public required int MaxConcurrentRequests { get; set; }
 
     public int RequestsUsed { get; set; }
-
-    public int InFlight { get; set; }
 
     public long InputLimit { get; set; }
 

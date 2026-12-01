@@ -11,7 +11,27 @@ public sealed class FakeProviderClient : IProviderClient
 {
     private readonly Queue<Func<ProviderRequest, ProviderResponse>> _responses = new();
 
+    private TaskCompletionSource _gate = Completed();
+
     public List<ProviderRequest> Calls { get; } = [];
+
+    /// <summary>Signals when the provider has been entered, so a test can act while a call is blocked.</summary>
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static TaskCompletionSource Completed()
+    {
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.SetResult();
+        return source;
+    }
+
+    /// <summary>Holds the next provider call until <see cref="Release"/> is called, simulating a long request.</summary>
+    public void BlockUntilReleased()
+    {
+        _gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public void Release() => _gate.TrySetResult();
 
     /// <summary>The JSON body the fake provider answers with when usage is reported.</summary>
     public static string SuccessBody(int promptTokens = 11, int completionTokens = 7) =>
@@ -63,18 +83,21 @@ public sealed class FakeProviderClient : IProviderClient
         return this;
     }
 
-    public Task<ProviderResponse> CompleteAsync(
+    public async Task<ProviderResponse> CompleteAsync(
         ProviderRequest request,
         CancellationToken cancellationToken)
     {
         Calls.Add(request);
+        Entered.TrySetResult();
+
+        await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         if (_responses.Count == 0)
         {
             throw new InvalidOperationException("The fake provider was called more often than expected.");
         }
 
-        return Task.FromResult(_responses.Dequeue()(request));
+        return _responses.Dequeue()(request);
     }
 
     /// <summary>Reads the model the Gateway actually sent upstream, from the forwarded body.</summary>

@@ -23,13 +23,26 @@ public interface IGrantStore
     Task<GrantSnapshot?> FindAsync(string tokenHash, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Claims one request against the grant's request and concurrency caps, atomically. Two
-    /// instances calling with the same hash cannot both be allowed past the cap.
+    /// Claims one request against the grant's request and concurrency caps, atomically. The
+    /// returned handle is a lease with an expiry, so a process that dies without releasing it does
+    /// not hold the slot forever: the lease simply stops counting. Two instances calling with the
+    /// same hash cannot both be allowed past the cap. SPEC §15.2, ADR-0012.
     /// </summary>
-    Task<ModelAccessDecision> TryBeginRequestAsync(string tokenHash, DateTimeOffset now, CancellationToken cancellationToken);
+    Task<RequestClaim> TryBeginRequestAsync(string tokenHash, DateTimeOffset now, CancellationToken cancellationToken);
 
-    /// <summary>Releases a concurrency slot claimed by <see cref="TryBeginRequestAsync"/>. Never lowers the request count.</summary>
-    Task EndRequestAsync(string tokenHash, CancellationToken cancellationToken);
+    /// <summary>
+    /// Extends a live claim's lease and reports whether it was still live. A claim that has already
+    /// expired cannot be renewed, because its slot may belong to another request by now.
+    /// SPEC §15.2, ADR-0012.
+    /// </summary>
+    Task<bool> RenewRequestAsync(string tokenHash, string claimId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Releases the concurrency slot held by <paramref name="claimId"/>. A claim already expired or
+    /// released is a no-op, so this is safe on every path including a cancelled request. Never
+    /// lowers the request count. SPEC §15.2.
+    /// </summary>
+    Task EndRequestAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Reserves budget before forwarding. The decision is computed from the stored snapshot and,

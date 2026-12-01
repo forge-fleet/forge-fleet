@@ -16,6 +16,7 @@
     "exfiltration",
     "ForgeFleet",
     "healthz",
+    "heartbeating",
     "hostnames",
     "isready",
     "jwts",

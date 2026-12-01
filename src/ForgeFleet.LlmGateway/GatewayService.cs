@@ -16,7 +16,8 @@ public sealed class GatewayService(
     IProviderClient provider,
     IUsageRecorder usage,
     IOptions<ProviderOptions> providerOptions,
-    TimeProvider time)
+    TimeProvider time,
+    IOptions<GrantLeaseOptions> leaseOptions)
 {
     private ProviderOptions Policy => providerOptions.Value;
 
@@ -67,29 +68,32 @@ public sealed class GatewayService(
 
         // The model allowlist is a policy question the store cannot answer, so it is checked first
         // and never consumes a request slot. SPEC §16.3.
-        var policy = snapshot.Grant.Evaluate(model, now, snapshot.RequestsUsed, snapshot.InFlight);
-        if (policy.IsAllowed)
-        {
-            // The store re-checks expiry and both caps atomically; a concurrent instance may have
-            // claimed the slot in between, which is exactly what must not be assumed away.
-            policy = await grants
-                .TryBeginRequestAsync(tokenHash, now, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        var policy = snapshot.Grant.Evaluate(model, now, snapshot.RequestsUsed, snapshot.InFlight.LiveCountAt(now));
+        var claim = policy.IsAllowed
+            ? await grants.TryBeginRequestAsync(tokenHash, now, cancellationToken).ConfigureAwait(false)
+            : RequestClaim.Deny(policy.Denial);
 
-        if (!policy.IsAllowed)
+        if (!claim.IsAllowed)
         {
             Record(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now);
             return GatewayOutcome.Refused(
-                StatusFor(policy.Denial),
-                DetailFor(policy.Denial),
-                policy.Denial,
+                StatusFor(claim.Denial),
+                DetailFor(claim.Denial),
+                claim.Denial,
                 requestId);
         }
+
+        var claimId = claim.ClaimId!;
 
         var reservedInput = TokenEstimator.EstimateInputTokens(requestBody);
         var reservedOutput = maxOutputTokens;
         var settled = false;
+
+        // Keep the claim's lease alive for as long as the request actually runs, so a provider call
+        // that takes longer than one lease window is not treated as abandoned. The heartbeat is
+        // cancelled before the release in the finally below. SPEC §15.2, ADR-0012.
+        using var heartbeatCancellation = new CancellationTokenSource();
+        var heartbeat = RunHeartbeatAsync(tokenHash, claimId, heartbeatCancellation.Token);
 
         try
         {
@@ -192,15 +196,54 @@ public sealed class GatewayService(
         }
         finally
         {
+            // Stop renewing before releasing: a beat that lands after the delete would be a
+            // no-op anyway, but cancelling first keeps the two from interleaving needlessly.
+            await heartbeatCancellation.CancelAsync().ConfigureAwait(false);
+            await heartbeat.ConfigureAwait(false);
+
             // The slot is released whatever happened. A reservation that was never settled above
             // returns its hold, so an unexpected failure cannot leave budget stuck as spent.
-            await grants.EndRequestAsync(tokenHash, CancellationToken.None).ConfigureAwait(false);
+            await grants.EndRequestAsync(tokenHash, claimId, CancellationToken.None).ConfigureAwait(false);
 
             if (!settled)
             {
                 await SettleAsync(tokenHash, reservedInput, reservedOutput, 0, 0, CancellationToken.None)
                     .ConfigureAwait(false);
             }
+        }
+    }
+
+    /// <summary>
+    /// Renews the claim's lease until cancelled. It is a heartbeat, not a reaper: the claim is
+    /// already live because the caller holds it, and this only extends it so a request that
+    /// outlives one lease window is not mistaken for an abandoned one. SPEC §15.2, ADR-0012.
+    /// </summary>
+    private async Task RunHeartbeatAsync(string tokenHash, string claimId, CancellationToken cancellationToken)
+    {
+        var interval = leaseOptions.Value.HeartbeatInterval;
+        using var timer = new PeriodicTimer(interval, time);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var renewed = await grants
+                    .RenewRequestAsync(tokenHash, claimId, time.GetUtcNow(), cancellationToken)
+                    .ConfigureAwait(false);
+
+                // A claim that can no longer be renewed has been expired and possibly re-used, so
+                // there is nothing left to extend. Stopping is the conservative choice: the
+                // request itself still runs and its result is still metered, but it must not keep
+                // renewing a slot it no longer owns.
+                if (!renewed)
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown of the heartbeat when the request finishes or fails.
         }
     }
 

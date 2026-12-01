@@ -16,7 +16,7 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201122447_InitialLlmGatewaySchema";
+    public override string LastMigrationId => "20261201140348_GrantLeaseClaims";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -27,6 +27,27 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantClaimRecord", b =>
+            {
+                b.Property<string>("ClaimId")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTimeOffset>("ExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("TokenHash")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.HasKey("ClaimId");
+
+                b.HasIndex("TokenHash", "ExpiresAt");
+
+                b.ToTable("llm_grant_claims", "llm_gateway");
+            });
 
         modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantRecord", b =>
             {
@@ -55,9 +76,6 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset>("ExpiresAt")
                     .HasColumnType("timestamp with time zone");
-
-                b.Property<int>("InFlight")
-                    .HasColumnType("integer");
 
                 b.Property<long>("InputLimit")
                     .HasColumnType("bigint");
@@ -103,6 +121,15 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("AttemptId");
 
                 b.ToTable("llm_grants", "llm_gateway");
+            });
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantClaimRecord", b =>
+            {
+                b.HasOne("ForgeFleet.LlmGateway.Persistence.GrantRecord", null)
+                    .WithMany()
+                    .HasForeignKey("TokenHash")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
             });
 #pragma warning restore 612, 618
     }
