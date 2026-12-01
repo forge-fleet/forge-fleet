@@ -13,18 +13,18 @@ conflicts with an accepted ADR, the ADR wins and this file is wrong.
 The repository is a **skeleton plus the M0 PoC**. Do not assume a feature exists because
 the spec describes it.
 
-| Area                           | Actual state                                                                                                                                                                                                                        |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                                                                                                                           |
-| `src/ForgeFleet.ControlPlane`  | Command submission (`POST /v1/agent-runs/{id}/commands`) persisted in PostgreSQL with a transactional outbox. Development-only JWT authentication; no production issuer/authorization, scheduler, run creation, or outbox consumer. |
-| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants and usage in PostgreSQL (`docs/adr/0011`, `docs/adr/0012`). No streaming, no project attribution.  |
-| `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                                                                                                                      |
-| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                                                                                                             |
-| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                                                                                                                  |
-| `src/ForgeFleet.Integrations`  | **PoC.** GitHub App installation tokens: RS256 App JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                 |
-| `images/gateway`               | **PoC.** Digest-pinned multi-arch (amd64/arm64) gateway image, non-root. Verified by `scripts/m0/verify-multiarch.sh`. Pins are digest-only; run `scripts/m0/check-base-images.sh` to see whether a tag has moved since the pin.    |
-| `images/buildkit-sandbox`      | **PoC.** Rootless BuildKit profile + isolation assertions. Verified by `scripts/m0/verify-buildkit-sandbox.sh`.                                                                                                                     |
-| Deployment                     | **None.** No Helm chart, no manifests, no K3s wiring; design in `docs/architecture/infrastructure-management.md`, guide in `docs/guides/local-macos-k3s.md`.                                                                        |
+| Area                           | Actual state                                                                                                                                                                                                                                                                           |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                                                                                                                                                                              |
+| `src/ForgeFleet.ControlPlane`  | Command submission (`POST /v1/agent-runs/{id}/commands`) persisted in PostgreSQL with a transactional outbox. Development-only JWT authentication; no production issuer/authorization, scheduler, run creation, or outbox consumer.                                                    |
+| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants, usage, and claim-scoped budget reservations in PostgreSQL (`docs/adr/0011`, `docs/adr/0012`, `docs/adr/0015`). No streaming, no project attribution. |
+| `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                                                                                                                                                                         |
+| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                                                                                                                                                                |
+| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                                                                                                                                                                     |
+| `src/ForgeFleet.Integrations`  | **PoC.** GitHub App installation tokens: RS256 App JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                                                                    |
+| `images/gateway`               | **PoC.** Digest-pinned multi-arch (amd64/arm64) gateway image, non-root. Verified by `scripts/m0/verify-multiarch.sh`. Pins are digest-only; run `scripts/m0/check-base-images.sh` to see whether a tag has moved since the pin.                                                       |
+| `images/buildkit-sandbox`      | **PoC.** Rootless BuildKit profile + isolation assertions. Verified by `scripts/m0/verify-buildkit-sandbox.sh`.                                                                                                                                                                        |
+| Deployment                     | **None.** No Helm chart, no manifests, no K3s wiring; design in `docs/architecture/infrastructure-management.md`, guide in `docs/guides/local-macos-k3s.md`.                                                                                                                           |
 
 SPEC §27 tracks contract status. Keep it honest: **do not claim a capability works in
 documentation, comments, or commit messages unless something tests it.**
@@ -129,12 +129,17 @@ re-deriving them:
 - **Unknown usage is never treated as free.** It is held at the reserved amount and
   surfaced through `UnknownInputTokens` / `UnknownOutputTokens`.
 - **Budget arithmetic is a pure function over an immutable snapshot.** `RunBudgetState`
-  returns a new state from `TryReserve` and `Settle`; the store persists it. Do not add
-  mutable accounting back onto a long-lived object — that is how two instances end up
-  disagreeing.
+  returns a new state from `TryReserve`, `ReleaseReservation`, `RecordUsage`, and `Settle`;
+  the store persists it. Do not add mutable accounting back onto a long-lived object — that
+  is how two instances end up disagreeing.
+- **A reservation lives on the claim that holds it and is released by its expiry.** The
+  amounts a request reserved are recorded on `llm_grant_claims`, so a crash between reserve
+  and settle returns the budget when the claim's lease passes, exactly as the concurrency
+  slot already does (ADR-0012, ADR-0015). `TryBeginRequestAsync` reserves and claims in one
+  transaction; do not reintroduce a separate reserve call whose hold nothing can release.
 - **A store operation that reads then writes is one atomic call.** `IGrantStore` exposes
-  `TryReserveAsync` rather than a getter and a setter, because a caller composing two calls
-  cannot be atomic across processes.
+  `TryBeginRequestAsync` rather than a getter and a setter, because a caller composing two
+  calls cannot be atomic across processes.
 - **`Accepted` means persisted, not executed.** `Applied` means the adapter applied the
   instruction, not that the agent complied.
 

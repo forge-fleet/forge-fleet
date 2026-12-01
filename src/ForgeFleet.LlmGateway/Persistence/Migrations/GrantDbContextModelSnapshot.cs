@@ -16,7 +16,7 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201145307_PersistedUsageRecords";
+    public override string LastMigrationId => "20261201170346_ClaimReservationRelease";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -36,6 +36,15 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset>("ExpiresAt")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<long>("ReservedInput")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("ReservedOutput")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("ReservedRequests")
+                    .HasColumnType("integer");
 
                 b.Property<string>("TokenHash")
                     .IsRequired()

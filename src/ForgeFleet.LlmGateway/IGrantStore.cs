@@ -23,12 +23,19 @@ public interface IGrantStore
     Task<GrantSnapshot?> FindAsync(string tokenHash, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Claims one request against the grant's request and concurrency caps, atomically. The
+    /// Claims one request against the grant's request, concurrency and budget caps, atomically. The
     /// returned handle is a lease with an expiry, so a process that dies without releasing it does
-    /// not hold the slot forever: the lease simply stops counting. Two instances calling with the
-    /// same hash cannot both be allowed past the cap. SPEC §15.2, ADR-0012.
+    /// not hold the slot forever: the lease simply stops counting. The claim also records the
+    /// <paramref name="inputTokens"/> / <paramref name="outputTokens"/> it reserved, so an abandoned
+    /// reservation is returned when its lease expires instead of being lost. Two instances calling
+    /// with the same hash cannot both be allowed past the cap. SPEC §15.2, ADR-0012, ADR-0015.
     /// </summary>
-    Task<RequestClaim> TryBeginRequestAsync(string tokenHash, DateTimeOffset now, CancellationToken cancellationToken);
+    Task<RequestClaim> TryBeginRequestAsync(
+        string tokenHash,
+        DateTimeOffset now,
+        long inputTokens,
+        long outputTokens,
+        CancellationToken cancellationToken);
 
     /// <summary>
     /// Extends a live claim's lease and reports whether it was still live. A claim that has already
@@ -38,30 +45,22 @@ public interface IGrantStore
     Task<bool> RenewRequestAsync(string tokenHash, string claimId, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Releases the concurrency slot held by <paramref name="claimId"/>. A claim already expired or
-    /// released is a no-op, so this is safe on every path including a cancelled request. Never
-    /// lowers the request count. SPEC §15.2.
+    /// Releases a claim's concurrency slot and returns the budget it still held, if any. A claim
+    /// already settled or already gone is a no-op, so this is safe on every path including a
+    /// cancelled request. Never lowers the request count. SPEC §15.2, ADR-0015.
     /// </summary>
     Task EndRequestAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Reserves budget before forwarding. The decision is computed from the stored snapshot and,
-    /// when allowed, persisted in the same transaction so an in-flight request cannot overspend.
-    /// </summary>
-    Task<BudgetDecision> TryReserveAsync(
-        string tokenHash,
-        long inputTokens,
-        long outputTokens,
-        CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Reconciles a reservation with what the provider reported. A null observation is recorded as
-    /// unknown spend, which is why this takes nullable values rather than a bool.
+    /// Reconciles the reservation recorded on the claim with what the provider reported, and
+    /// releases the claim. The reserved amounts come from the claim row, never from the caller, so a
+    /// settled request can never be released a second time by expiry. A null observation is
+    /// recorded as unknown spend, which is why this takes nullable values rather than a bool.
+    /// SPEC §15.2, LLM-03, ADR-0015.
     /// </summary>
     Task SettleAsync(
         string tokenHash,
-        long reservedInputTokens,
-        long reservedOutputTokens,
+        string claimId,
         long? actualInputTokens,
         long? actualOutputTokens,
         CancellationToken cancellationToken);

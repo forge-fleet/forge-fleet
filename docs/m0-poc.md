@@ -77,6 +77,17 @@ lease windows and is not killed, and an endpoint test that blocks the provider, 
 and shows the slot is still held while the request runs. All use a fake provider and a manual clock;
 a real multi-minute provider call and a real network partition are not exercised.
 
+**Budget reservations, revised.** The reservation had the same crash-fragility the concurrency slot
+did: the amounts lived on the grant row with no expiry, so a process that died between reserve and
+settle consumed the attempt's budget for the rest of its TTL — conservatively, never overspending, but
+refusing work that would have fit and, for a request-capped grant, permanently consuming a request
+slot. The reservation is now recorded on the claim row and returned by the same in-transaction prune
+that reclaims the expired claim. See
+[ADR-0015](adr/0015-claim-scoped-budget-reservations.md). Verified against real PostgreSQL with a test
+that abandons a reservation and recovers it once its lease passes, a test that a settled request is
+not returned to the budget by expiry, and an endpoint test that drives the same window through the
+booted pipeline. A real process kill is not exercised.
+
 **Not run here.** A request to a real provider. To run it:
 
 ```bash

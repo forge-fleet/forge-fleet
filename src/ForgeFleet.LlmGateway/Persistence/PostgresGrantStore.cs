@@ -17,6 +17,12 @@ namespace ForgeFleet.LlmGateway.Persistence;
 /// before it counts, so recovery needs no separate reaper. A live request renews its lease on a
 /// heartbeat so an honest long request is never killed. The rule for "how many are live" is
 /// <see cref="InFlightLeaseSet"/>, so it is unit-tested without a database. ADR-0012.
+/// <para>
+/// The same row also records the budget the request reserved, so a reservation has the lifetime of
+/// the slot that holds it instead of living on the grant row with no expiry. Every path that frees
+/// a slot — settle, end, or prune of an expired claim — releases exactly the amount the row still
+/// records, in the transaction that already holds the grant lock. ADR-0015.
+/// </para>
 /// </remarks>
 public sealed class PostgresGrantStore(
     IDbContextFactory<GrantDbContext> contextFactory,
@@ -96,6 +102,8 @@ public sealed class PostgresGrantStore(
     public async Task<RequestClaim> TryBeginRequestAsync(
         string tokenHash,
         DateTimeOffset now,
+        long inputTokens,
+        long outputTokens,
         CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -109,13 +117,12 @@ public sealed class PostgresGrantStore(
             return RequestClaim.Deny(ModelAccessDenial.TokenUnknown);
         }
 
-        // Prune expired claims and count the rest in the same locked transaction that takes the
-        // slot. A claim whose process died therefore stops counting the moment its lease passes,
-        // with no separate reaper. SPEC §15.2, ADR-0012.
-        await db.Claims
-            .Where(c => c.TokenHash == tokenHash && c.ExpiresAt <= now)
-            .ExecuteDeleteAsync(cancellationToken)
-            .ConfigureAwait(false);
+        // Prune expired claims, returning any budget they still held, in the same locked
+        // transaction that takes the slot. A claim whose process died therefore stops counting the
+        // moment its lease passes, and the reservation it leaked is released with it, with no
+        // separate reaper. The grant row is already locked, so this is one atomic read-modify-write
+        // rather than a read here and a write elsewhere. SPEC §15.2, ADR-0012, ADR-0015.
+        await PruneExpiredClaimsAsync(db, record, tokenHash, now, cancellationToken).ConfigureAwait(false);
 
         var live = await db.Claims
             .AsNoTracking()
@@ -130,23 +137,43 @@ public sealed class PostgresGrantStore(
 
         if (!decision.IsAllowed)
         {
+            // Persist the prune even though this claim is refused: otherwise an expired claim's
+            // released slot and budget would be rolled back with the refusal, and the attempt would
+            // stay starved until some later claim happened to succeed. SPEC §15.2, ADR-0015.
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return RequestClaim.Deny(decision.Denial);
         }
 
         var claimId = Guid.NewGuid().ToString("n");
+
+        // Reserve in the claiming transaction, not in a separate call afterwards: the claim then
+        // owns the reservation from the start and its expiry can return it. A refusal here leaves
+        // no claim and no counter behind, so a request that cannot fit costs nothing. SPEC §15.2.
+        var budget = record.ToBudget().TryReserve(inputTokens, outputTokens);
+        if (!budget.IsAllowed)
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return RequestClaim.Deny(ModelAccessDenial.BudgetExhausted);
+        }
+
+        record.Apply(budget.Next);
+        record.RequestsUsed++;
         db.Claims.Add(new GrantClaimRecord
         {
             ClaimId = claimId,
             TokenHash = tokenHash,
             ExpiresAt = now.Add(leaseOptions.LeaseDuration),
+            ReservedInput = inputTokens,
+            ReservedOutput = outputTokens,
+            ReservedRequests = 1,
         });
-        record.RequestsUsed++;
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
-        return RequestClaim.Allow(claimId);
+        return RequestClaim.Allow(claimId, budget.Next);
     }
 
     public async Task<bool> RenewRequestAsync(
@@ -172,47 +199,35 @@ public sealed class PostgresGrantStore(
     public async Task EndRequestAsync(string tokenHash, string claimId, CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-
-        // Deleting a claim that is already gone is a no-op, which is what makes release safe on
-        // every path, including a cancelled request and a repeated delivery. SPEC §15.2.
-        await db.Claims
-            .Where(c => c.ClaimId == claimId && c.TokenHash == tokenHash)
-            .ExecuteDeleteAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<BudgetDecision> TryReserveAsync(
-        string tokenHash,
-        long inputTokens,
-        long outputTokens,
-        CancellationToken cancellationToken)
-    {
-        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await db.Database
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
         var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
-        if (record is null)
-        {
-            return new BudgetDecision(false, new RunBudgetState());
-        }
+        var claim = record is null
+            ? null
+            : await FindClaimAsync(db, tokenHash, claimId, cancellationToken).ConfigureAwait(false);
 
-        var decision = record.ToBudget().TryReserve(inputTokens, outputTokens);
-        if (decision.IsAllowed)
+        // Releasing a claim that is already gone is a no-op, which is what makes this safe on every
+        // path, including a cancelled request, a repeated delivery, and after a settle that already
+        // consumed the row. When the row is still there it holds a reservation that was never
+        // settled, so ending it returns that budget as well as the slot. SPEC §15.2, ADR-0015.
+        if (record is not null && claim is not null)
         {
-            record.Apply(decision.Next);
+            record.Apply(record.ToBudget().ReleaseReservation(
+                claim.ReservedInput,
+                claim.ReservedOutput,
+                claim.ReservedRequests));
+            db.Claims.Remove(claim);
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return decision;
     }
 
     public async Task SettleAsync(
         string tokenHash,
-        long reservedInputTokens,
-        long reservedOutputTokens,
+        string claimId,
         long? actualInputTokens,
         long? actualOutputTokens,
         CancellationToken cancellationToken)
@@ -223,13 +238,24 @@ public sealed class PostgresGrantStore(
             .ConfigureAwait(false);
 
         var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
-        if (record is not null)
+        var claim = record is null
+            ? null
+            : await FindClaimAsync(db, tokenHash, claimId, cancellationToken).ConfigureAwait(false);
+
+        // The amounts reconciled are the ones the claim row recorded, never caller-supplied ones, so
+        // settle and expiry release exactly what was reserved. Removing the row here is what stops a
+        // later prune from returning budget for a request that really did run. A missing row means
+        // the reservation was already returned and there is nothing left to reconcile.
+        // SPEC §15.2, LLM-03, ADR-0015.
+        if (record is not null && claim is not null)
         {
             record.Apply(record.ToBudget().Settle(
-                reservedInputTokens,
-                reservedOutputTokens,
+                claim.ReservedInput,
+                claim.ReservedOutput,
+                claim.ReservedRequests,
                 actualInputTokens,
                 actualOutputTokens));
+            db.Claims.Remove(claim);
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -279,6 +305,49 @@ public sealed class PostgresGrantStore(
             .FromSql($"""SELECT * FROM llm_gateway.llm_grants WHERE "TokenHash" = {tokenHash} FOR UPDATE""")
             .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
+
+    private static async Task<GrantClaimRecord?> FindClaimAsync(
+        GrantDbContext db,
+        string tokenHash,
+        string claimId,
+        CancellationToken cancellationToken) =>
+        await db.Claims
+            .SingleOrDefaultAsync(c => c.TokenHash == tokenHash && c.ClaimId == claimId, cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <summary>
+    /// Deletes claims whose lease has passed and returns the budget they still held to the grant
+    /// row. Called only while the grant row is already locked, so the release and the delete are
+    /// one atomic step. A claim that settled or was ended removed its own row and is therefore never
+    /// released twice here. SPEC §15.2, ADR-0012, ADR-0015.
+    /// </summary>
+    private static async Task PruneExpiredClaimsAsync(
+        GrantDbContext db,
+        GrantRecord record,
+        string tokenHash,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var expired = await db.Claims
+            .Where(c => c.TokenHash == tokenHash && c.ExpiresAt <= now)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (expired.Count == 0)
+        {
+            return;
+        }
+
+        var budget = expired.Aggregate(
+            record.ToBudget(),
+            (state, claim) => state.ReleaseReservation(
+                claim.ReservedInput,
+                claim.ReservedOutput,
+                claim.ReservedRequests));
+
+        record.Apply(budget);
+        db.Claims.RemoveRange(expired);
+    }
 
     private static GrantSnapshot Snapshot(GrantRecord record, IEnumerable<GrantClaimRecord> claims) => new()
     {
