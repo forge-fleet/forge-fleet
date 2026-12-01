@@ -369,7 +369,8 @@ Never give agents the right to change policy or create arbitrary PodSpecs.
 
 NetworkPolicy limits network endpoints, not URL/domain allowlists. Forge Fleet needs an egress proxy
 (for example Squid) with default deny, destination checks, and managed profiles
-([SPEC §18](../../SPEC.md#18-egress-profiles-and-credentials)). An agent must not bypass the proxy
+([SPEC §18](../../SPEC.md#18-egress-profiles-and-credentials),
+[egress profiles](../egress-profiles.md)). An agent must not bypass the proxy
 through direct connections, DNS tunnels, or node-local services. `HTTP_PROXY` / `HTTPS_PROXY` are
 convenience, not a security boundary. Registry pulls are performed by containerd on the node and
 therefore need a separate policy.

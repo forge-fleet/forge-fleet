@@ -1,0 +1,14 @@
+# Bounded research. Disabled by default: assign only for an approved task or workload.
+# docs/egress-profiles.md §4.6.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: research
+spec:
+  allowedDomains:
+    - stackoverflow.com
+    - serverfault.com
+    - softwareengineering.stackexchange.com
+    - dev.to
+  deniedDomains: []
+  allowedPorts: [443]

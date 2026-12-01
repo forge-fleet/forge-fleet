@@ -255,6 +255,7 @@ privileged daemon container. What these prove, and what they do not, is in
   cluster
 - [Threat model](security/threat-model.md) — assets, trust boundaries, and which controls actually
   exist
+- [Egress profiles](egress-profiles.md) — the destination allowlist model, catalogue, and compiler
 - [SPEC.md](../SPEC.md) — the requirements this repository implements
 
 When editing a document, check by hand that every relative link resolves from that file's

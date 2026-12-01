@@ -1,0 +1,14 @@
+# Testing documentation. docs/egress-profiles.md §4.2.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: docs-testing
+spec:
+  allowedDomains:
+    - playwright.dev
+    - docs.pytest.org
+    - junit.org
+    - xunit.net
+    - docs.cypress.io
+  deniedDomains: []
+  allowedPorts: [443]

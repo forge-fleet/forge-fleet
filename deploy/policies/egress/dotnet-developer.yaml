@@ -1,0 +1,17 @@
+# Composite developer profile. docs/egress-profiles.md §3.2, §6.
+#
+# This is a catalogue entry, not an assignment. Which workload receives it is decided by the
+# Control Plane, never by this file.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: dotnet-developer
+spec:
+  inherits:
+    - github
+    - docs-common
+    - docs-dotnet
+    - packages-nuget
+  allowedDomains: []
+  deniedDomains: []
+  allowedPorts: [443]

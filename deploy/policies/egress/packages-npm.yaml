@@ -1,0 +1,10 @@
+# npm package download. docs/egress-profiles.md §4.4.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: packages-npm
+spec:
+  allowedDomains:
+    - registry.npmjs.org
+  deniedDomains: []
+  allowedPorts: [443]

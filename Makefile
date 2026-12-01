@@ -8,9 +8,9 @@ VM_CONFIG ?= infrastructure/local/lima.yaml
 LOCAL_PORT ?= 16443
 K := limactl shell $(VM_NAME) sudo k3s kubectl
 
-.PHONY: vm-create vm-start vm-stop vm-status vm-shell vm-delete \
+.PHONY: crds vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
-        tunnel kubeconfig context kubectl egress egress-check
+        tunnel kubeconfig context kubectl egress egress-check catalog-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -35,6 +35,17 @@ egress: kubeconfig
 # Prove the allowlist discriminates: internet and LAN must time out, DNS must work.
 egress-check:
 	./scripts/local/egress-check.sh
+
+# Validate the egress profile catalogue against its CRD schema, server-side. The
+# CRD must be installed first: catalog-check installs it, then dry-runs every
+# profile. Cheap enough to run before every commit that touches deploy/policies.
+catalog-check: crds
+	kubectl apply --dry-run=server -f deploy/crds/egressprofile.yaml
+	kubectl apply --dry-run=server -f deploy/policies/egress/
+
+# Install the Forge Fleet CRDs.
+crds:
+	kubectl apply -f deploy/crds/
 
 # Show or switch the active kubectl context.
 context:

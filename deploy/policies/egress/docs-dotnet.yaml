@@ -1,0 +1,13 @@
+# .NET and framework documentation. docs/egress-profiles.md §4.3.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: docs-dotnet
+spec:
+  allowedDomains:
+    - learn.microsoft.com
+    - dotnet.microsoft.com
+    - devblogs.microsoft.com
+    - www.nuget.org
+  deniedDomains: []
+  allowedPorts: [443]

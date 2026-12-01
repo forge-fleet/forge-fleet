@@ -1,0 +1,11 @@
+# NuGet package download. docs/egress-profiles.md §4.4.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: packages-nuget
+spec:
+  allowedDomains:
+    - api.nuget.org
+    - globalcdn.nuget.org
+  deniedDomains: []
+  allowedPorts: [443]

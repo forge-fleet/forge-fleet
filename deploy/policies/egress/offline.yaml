@@ -1,0 +1,10 @@
+# No external destinations. The sole profile for test browsers and applications under test.
+# docs/egress-profiles.md §4.6.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: offline
+spec:
+  allowedDomains: []
+  deniedDomains: []
+  allowedPorts: []

@@ -373,7 +373,11 @@ scheduled before the required policy objects and checks exist.
 ```
 
 The Control Plane authorizes an administrator change, validates it, and stores the revision and an
-audit event. The Worker fetches desired state over the authenticated channel. The policy reconciler
+audit event. The full profile model — inheritance, wildcard semantics, temporary grants, and the
+starter catalogue — is [egress profiles](../egress-profiles.md); the effective policy and the Squid
+ACL are produced by
+`EgressProfileSet` and `SquidAclCompiler` in
+[src/ForgeFleet.Contracts/Egress](../../src/ForgeFleet.Contracts/Egress). The Worker fetches desired state over the authenticated channel. The policy reconciler
 compiles deterministic ACLs, validates the Squid config, stages the update, reloads, runs allow/deny
 probes, and only then reports `appliedRevision`. There is no applied acknowledgement before
 verification. A failed expansion keeps the last known-good restrictive config; a failed restrictive
@@ -415,13 +419,13 @@ to be written.
 
 `charts/forgefleet` is the first chart: it installs the platform foundation and nothing else.
 
-| File                          | What it creates                                                                     |
-| ----------------------------- | ----------------------------------------------------------------------------------- |
-| `templates/namespaces.yaml`   | The long-lived namespaces with Pod Security Admission `enforce`/`audit`/`warn` labels |
-| `templates/resourcequota.yaml`| A CPU/memory/pod quota on the platform namespace                                    |
-| `templates/limitrange.yaml`   | Per-container default requests and limits, so a container without limits is bounded  |
-| `templates/networkpolicy.yaml`| `default-deny` for the platform namespace                                           |
-| `templates/_helpers.tpl`      | Shared labels and the Pod Security label block                                      |
+| File                           | What it creates                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------- |
+| `templates/namespaces.yaml`    | The long-lived namespaces with Pod Security Admission `enforce`/`audit`/`warn` labels |
+| `templates/resourcequota.yaml` | A CPU/memory/pod quota on the platform namespace                                      |
+| `templates/limitrange.yaml`    | Per-container default requests and limits, so a container without limits is bounded   |
+| `templates/networkpolicy.yaml` | `default-deny` for the platform namespace                                             |
+| `templates/_helpers.tpl`       | Shared labels and the Pod Security label block                                        |
 
 Run it with `helm install forgefleet charts/forgefleet`, or let Argo CD render it (P2). It is
 deliberately **not** an Argo `Application` and carries no sync-wave annotation: the workload

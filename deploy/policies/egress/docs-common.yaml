@@ -1,0 +1,14 @@
+# General documentation. docs/egress-profiles.md §4.2.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: docs-common
+spec:
+  allowedDomains:
+    - docs.github.com
+    - git-scm.com
+    - www.gnu.org
+    - man7.org
+    - www.rfc-editor.org
+  deniedDomains: []
+  allowedPorts: [443]

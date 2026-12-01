@@ -1,0 +1,14 @@
+# Source control. docs/egress-profiles.md §4.1.
+#
+# raw/codeload/release hosts are listed as optional in the catalog and are NOT enabled here:
+# enable them per installation when a workflow actually needs archives or release assets.
+apiVersion: forgefleet.io/v1alpha1
+kind: EgressProfile
+metadata:
+  name: github
+spec:
+  allowedDomains:
+    - github.com
+    - api.github.com
+  deniedDomains: []
+  allowedPorts: [443]
