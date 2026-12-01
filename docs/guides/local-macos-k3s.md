@@ -2,9 +2,9 @@
 
 |              |                                                                                                                                                                                                                                                                                           |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**   | Design specification and installation instructions, v0.1 — not executed on a real Mac                                                                                                                                                                                                     |
+| **Status**   | Installation instructions, v0.2 — the VM was created and the checks in §12 were run once on the author's Mac                                                                                                                                                                    |
 | **Platform** | MacBook M3, 36 GiB RAM, Apple Silicon; Linux ARM64                                                                                                                                                                                                                                        |
-| **Checked**  | Documentation reviewed 2026-12-01; no run on a real Mac was performed                                                                                                                                                                                                                     |
+| **Checked**  | 2026-12-01 on a MacBook Pro M3 (36 GiB), Lima 2.3.0, K3s v1.37.2+k3s1. ARM64 only; AMD64 and egress/registry/build checks remain unverified                                                                                                                                               |
 | **Spec**     | [§7 Topology](../../SPEC.md#7-deployment-topology-and-sizing) · [§17 Security](../../SPEC.md#17-security-and-managed-egress) · [§20.1 AC](../../SPEC.md#201-platform-ac)                                                                                                                  |
 | **Related**  | [Infrastructure management and GitOps](../architecture/infrastructure-management.md) · [SPEC §18 egress profiles](../../SPEC.md#18-egress-profiles-and-credentials) · [ADR-0009 BuildKit profile](../adr/0009-buildkit-sandbox-profile.md) · [ADR-0002 sandbox runtime](../adr/README.md) |
 
@@ -62,7 +62,7 @@ required.
 | ------------ | ---------------------------------------------------- |
 | Architecture | aarch64 / linux/arm64                                |
 | CPU          | 8 vCPU (check the Mac's physical/logical core count) |
-| RAM          | 24 GiB, leaving about 12 GiB for macOS               |
+| RAM          | 16 GiB, leaving about 20 GiB for macOS               |
 | Disk         | 150 GiB virtual capacity, if the SSD has room        |
 | OS           | Ubuntu Server 24.04 LTS ARM64                        |
 | Kubernetes   | K3s single node                                      |
@@ -74,8 +74,8 @@ disk does not replace monitoring real free space on macOS.
 **Sizing caveat.** [SPEC §7](../../SPEC.md#7-deployment-topology-and-sizing) calls 32 GB RAM, 8
 vCPU, and 100 GB disk the smallest configuration expected to meet the
 [§19.1](../../SPEC.md#191-non-functional-targets-mvp-goals) target of two concurrent Dev attempts
-plus one PM/QA attempt. The 24 GiB above is a compromise that reserves macOS headroom; it is not
-validated against that target. Measure before relying on it.
+plus one PM/QA attempt. The 16 GiB above is a compromise that reserves macOS headroom on a 36 GiB
+machine; it is not validated against that target. Measure before relying on it.
 
 ## 3. Repository structure
 
@@ -134,7 +134,7 @@ Save the following block as `infrastructure/local/lima.yaml`.
 vmType: vz
 arch: aarch64
 cpus: 8
-memory: "24GiB"
+memory: "16GiB"
 disk: "150GiB"
 
 images:
@@ -412,7 +412,29 @@ guide. They are later repository artifacts.
 - Do not treat the local registry as long-term storage for release images; publish release
   artifacts separately when needed.
 
-## 12. Infrastructure milestone exit criterion
+## 12. Results observed when the guide was run
+
+The VM was created from `infrastructure/local/lima.yaml` with `make vm-create` on a 14-core MacBook
+Pro M3 with 36 GiB RAM. What was confirmed on that run, and what was not:
+
+| Check (from §9.4)                                   | Result                                                                              |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| RAM is 16 GiB, CPU 8, disk 150 GiB                  | Confirmed via `limactl list --json` and `free -h` / `df -h`                         |
+| No host mounts, no SSH agent forwarding             | Confirmed; `limactl start` reported "TCP and UDP port forwarding is disabled"       |
+| No application or Kubernetes API port on the host   | Confirmed; nothing listening on 6443/6444/10010                                     |
+| K3s node Ready on ARM64                             | Confirmed; `v1.37.2+k3s1`, Ubuntu 24.04.5, containerd 2.3.7                         |
+| `traefik` and `servicelb` disabled                  | Confirmed; no such pods in `kube-system`                                            |
+| Secrets encryption at rest                          | Confirmed; `k3s secrets-encrypt status` reports Enabled                             |
+| Privileged and `hostPath` Pods rejected             | Confirmed; PodSecurity `restricted` refused both in a labelled namespace            |
+| Default-deny egress works (K3s NetworkPolicy)       | Confirmed; a pod under a default-deny policy could not reach `1.1.1.1`              |
+| Egress is closed **by default**, before policy      | **No — it is open.** An unconfined pod reached the internet. See the warning below. |
+| Egress proxy, registry, BuildKit, browser isolation | **Not run.** None of these are deployed; §10 lists them as later stages.            |
+
+The egress result is the expected one and the reason §9.1 exists: a fresh VM has outbound internet
+and no egress proxy, so agents must not run on it until the proxy and host firewall are in place.
+Closing it is a host-firewall task, not something this YAML does.
+
+## 13. Infrastructure milestone exit criterion
 
 A new developer can start from a clean checkout, create an ARM64 VM, get a Ready node, confirm the
 absence of host mounts, pass the network and admission tests, and stop and start the VM without
@@ -420,7 +442,7 @@ losing the expected state. Only after that does the execution pool accept untrus
 with temporary credentials. This is the local half of
 [AC-10 Install](../../SPEC.md#201-platform-ac).
 
-## 13. Official sources
+## 14. Official sources
 
 - [Lima configuration](https://lima-vm.io/docs/config/)
 - [Lima templates](https://lima-vm.io/docs/templates/)

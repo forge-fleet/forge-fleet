@@ -1,0 +1,57 @@
+# Lima definition for the Forge Fleet execution cluster.
+#
+# This is the Worker's VM, not a throwaway: it is declared here so the cluster is
+# reproducible from Git rather than from a sequence of manual commands. See
+# docs/guides/local-macos-k3s.md and docs/architecture/infrastructure-management.md.
+#
+# Security-relevant choices are deliberate and explained in the guide (§6): no host
+# mounts, no SSH agent forwarding, no automatic application port forwarding (the
+# catch-all rule needs guestIPMustBeZero: false to also cover 127.0.0.1/::1 bindings),
+# and only SSH into the guest. This file is a baseline, not a certified sandbox.
+vmType: vz
+arch: aarch64
+cpus: 8
+memory: "16GiB"
+disk: "150GiB"
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+
+mounts: []
+containerd:
+  system: false
+  user: false
+
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+
+portForwards:
+  - guestIP: "0.0.0.0"
+    guestIPMustBeZero: false
+    proto: any
+    ignore: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      apt-get update
+      apt-get install -y curl ca-certificates jq
+      install -d -m 0755 /etc/rancher/k3s
+      cat > /etc/rancher/k3s/config.yaml <<'CONFIG'
+      write-kubeconfig-mode: "0600"
+      disable:
+        - traefik
+        - servicelb
+      secrets-encryption: true
+      CONFIG
+      if ! command -v k3s >/dev/null 2>&1; then
+        installer=$(mktemp)
+        trap 'rm -f "$installer"' EXIT
+        curl --fail --silent --show-error --location https://get.k3s.io -o "$installer"
+        INSTALL_K3S_CHANNEL=stable sh "$installer"
+      fi
+      systemctl enable --now k3s
