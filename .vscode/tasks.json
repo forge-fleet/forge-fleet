@@ -1,0 +1,84 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build",
+      "detail": "Build the whole solution, warnings as errors (matches CI gate)",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/ForgeFleet.sln",
+        "-warnaserror",
+        "/property:GenerateFullPaths=true",
+        "/consoleloggerparameters:NoSummary"
+      ],
+      "problemMatcher": "$msCompile",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "label": "build:fast",
+      "detail": "Build without treating warnings as errors, for inner-loop editing",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/ForgeFleet.sln"
+      ],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "test",
+      "detail": "Run all unit tests",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "test",
+        "${workspaceFolder}/ForgeFleet.sln",
+        "--nologo"
+      ],
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "format:verify",
+      "detail": "Fail if formatting does not match .editorconfig",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "format",
+        "${workspaceFolder}/ForgeFleet.sln",
+        "--verify-no-changes"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "format:fix",
+      "detail": "Apply .editorconfig formatting",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "format",
+        "${workspaceFolder}/ForgeFleet.sln"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "clean",
+      "detail": "Remove build artifacts (artifacts/ and all obj/)",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "-c",
+        "dotnet clean \"${workspaceFolder}/ForgeFleet.sln\" >/dev/null 2>&1; rm -rf \"${workspaceFolder}/artifacts\"; find \"${workspaceFolder}/src\" \"${workspaceFolder}/tests\" -type d \\( -name obj -o -name bin \\) -prune -exec rm -rf {} +"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}

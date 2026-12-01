@@ -1,0 +1,47 @@
+{
+  "cSpell.words": [
+    "buildctl",
+    "BYOK",
+    "Checkpointing",
+    "CKPT",
+    "daemonless",
+    "daemonset",
+    "Dockerfiles",
+    "exfiltration",
+    "ForgeFleet",
+    "healthz",
+    "hostnames",
+    "kubeconfig",
+    "kubelet",
+    "LLMG",
+    "Npgsql",
+    "pentest",
+    "QUIC",
+    "seccomp",
+    "slnx",
+    "WAPI",
+    "warnaserror",
+    "xunit"
+  ],
+  "files.eol": "\n",
+  "files.insertFinalNewline": true,
+  "files.trimTrailingWhitespace": true,
+  "dotnet.defaultSolution": "ForgeFleet.sln",
+  "dotnet.server.useOmnisharp": false,
+  "editor.formatOnSave": false,
+  "search.exclude": {
+    "**/artifacts": true,
+    "**/obj": true,
+    "**/bin": true
+  },
+  "files.watcherExclude": {
+    "**/artifacts/**": true,
+    "**/obj/**": true
+  },
+  "[csharp]": {
+    "editor.formatOnSave": true,
+    "editor.codeActionsOnSave": {
+      "source.organizeImports": "explicit"
+    }
+  }
+}

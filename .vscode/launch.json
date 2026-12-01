@@ -1,0 +1,93 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "ControlPlane",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.ControlPlane/debug/ForgeFleet.ControlPlane.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}/src/ForgeFleet.ControlPlane",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "\\bNow listening on:\\s+(https?://\\S+)"
+      }
+    },
+    {
+      "name": "LlmGateway",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.LlmGateway/debug/ForgeFleet.LlmGateway.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}/src/ForgeFleet.LlmGateway",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "\\bNow listening on:\\s+(https?://\\S+)"
+      }
+    },
+    {
+      "name": "Workspace.Api",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.Workspace.Api/debug/ForgeFleet.Workspace.Api.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}/src/ForgeFleet.Workspace.Api",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "serverReadyAction": {
+        "action": "openExternally",
+        "pattern": "\\bNow listening on:\\s+(https?://\\S+)"
+      }
+    },
+    {
+      "name": "Worker",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.Worker/debug/ForgeFleet.Worker.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}/src/ForgeFleet.Worker",
+      "env": {
+        "DOTNET_ENVIRONMENT": "Development"
+      },
+      "console": "internalConsole"
+    },
+    {
+      "name": "Workspace.Cli",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.Workspace.Cli/debug/workspace.dll",
+      "args": [
+        "--help"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Integrations",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.Integrations/debug/ForgeFleet.Integrations.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}/src/ForgeFleet.Integrations",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Attach to process",
+      "type": "coreclr",
+      "request": "attach"
+    }
+  ]
+}

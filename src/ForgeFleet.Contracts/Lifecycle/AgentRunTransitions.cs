@@ -1,0 +1,70 @@
+using System.Collections.Frozen;
+
+namespace ForgeFleet.Contracts.Lifecycle;
+
+/// <summary>
+/// The permitted edges of the AgentRun state machine (SPEC §11.2) and the state
+/// predicates the rest of the platform depends on. Kept in Contracts so the
+/// Control Plane and the Worker cannot disagree about what is legal.
+/// </summary>
+public static class AgentRunTransitions
+{
+    private static readonly FrozenDictionary<AgentRunState, FrozenSet<AgentRunState>> Allowed =
+        new Dictionary<AgentRunState, AgentRunState[]>
+        {
+            [AgentRunState.Pending] = [AgentRunState.Starting],
+            [AgentRunState.Starting] = [AgentRunState.Running, AgentRunState.Terminating],
+            [AgentRunState.Running] =
+            [
+                AgentRunState.Pausing,
+                AgentRunState.Finalizing,
+                AgentRunState.Terminating,
+            ],
+            [AgentRunState.Pausing] = [AgentRunState.Paused, AgentRunState.Terminating],
+            [AgentRunState.Paused] =
+            [
+                AgentRunState.Running,
+                AgentRunState.Finalizing,
+                AgentRunState.Terminating,
+            ],
+            [AgentRunState.Finalizing] = [AgentRunState.Terminating],
+            [AgentRunState.Terminating] =
+            [
+                AgentRunState.Checkpointing,
+                AgentRunState.Finished,
+            ],
+            [AgentRunState.Checkpointing] = [AgentRunState.Finished],
+            [AgentRunState.Finished] = [],
+        }.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.ToFrozenSet());
+
+    public static bool CanTransition(AgentRunState from, AgentRunState to) =>
+        Allowed.TryGetValue(from, out var targets) && targets.Contains(to);
+
+    public static IReadOnlySet<AgentRunState> AllowedFrom(AgentRunState from) =>
+        Allowed.TryGetValue(from, out var targets) ? targets : FrozenSet<AgentRunState>.Empty;
+
+    public static bool IsTerminal(this AgentRunState state) => state is AgentRunState.Finished;
+
+    /// <summary>
+    /// States in which ordinary work may still happen, so the Gateway must keep
+    /// enforcing the ordinary budget rather than the finalization reserve. SPEC §16.5.
+    /// A paused run has confirmed cessation of new LLM turns, so it is not included.
+    /// </summary>
+    public static bool AcceptsOrdinaryLlmWork(this AgentRunState state) =>
+        state is AgentRunState.Starting or AgentRunState.Running;
+
+    /// <summary>
+    /// States in which the hard limit, revocation, and forced termination take effect
+    /// without waiting for graceful finalization. SPEC §16.5, §9.1.
+    /// </summary>
+    public static bool RequiresImmediateAccessRevocation(this AgentRunState state) =>
+        state is AgentRunState.Terminating
+            or AgentRunState.Checkpointing
+            or AgentRunState.Finished;
+
+    /// <summary>
+    /// Once a run enters Finalizing, ordinary steering is rejected. SPEC §9.1.
+    /// </summary>
+    public static bool AcceptsOrdinarySteering(this AgentRunState state) =>
+        state is AgentRunState.Running or AgentRunState.Paused;
+}

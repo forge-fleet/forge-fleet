@@ -1,0 +1,10 @@
+# Normalize every text file to LF in the repository and the working tree.
+# This matches .editorconfig (`end_of_line = lf`) so a CRLF checkout on
+# another platform cannot produce whitespace-only diffs.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.pdf binary
+*.nupkg binary

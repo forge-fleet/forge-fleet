@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <UserSecretsId>dotnet-ForgeFleet.Worker-c8120469-10b7-457d-bc0e-7dc4756c095b</UserSecretsId>
+  </PropertyGroup>
+
+    <ItemGroup>
+    <Compile Include="$(RepositoryRoot)src/Shared/LocalSettingsFileExtensions.cs" Link="Shared/LocalSettingsFileExtensions.cs" />
+  </ItemGroup>
+
+<ItemGroup>
+    <ProjectReference Include="../ForgeFleet.Contracts/ForgeFleet.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+</Project>

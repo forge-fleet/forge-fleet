@@ -1,0 +1,147 @@
+using ForgeFleet.Contracts.Lifecycle;
+
+namespace ForgeFleet.Contracts.Tests;
+
+public sealed class AgentRunTransitionTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static AgentRun CreateRun() => new()
+    {
+        RunId = "run-1",
+        TaskId = "task-1",
+        AgentId = "developer",
+        AttemptId = "attempt-1",
+        LeaseEpoch = 1,
+        Deadline = Now.AddMinutes(90),
+        CreatedAt = Now,
+    };
+
+    [Fact]
+    public void NewRun_StartsPending()
+    {
+        var run = CreateRun();
+
+        Assert.Equal(AgentRunState.Pending, run.State);
+        Assert.Equal(0, run.Version);
+        Assert.Null(run.Outcome);
+        Assert.Equal(CleanupStatus.Pending, run.CleanupStatus);
+    }
+
+    [Theory]
+    [InlineData(AgentRunState.Pending, AgentRunState.Starting)]
+    [InlineData(AgentRunState.Starting, AgentRunState.Running)]
+    [InlineData(AgentRunState.Starting, AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Running, AgentRunState.Pausing)]
+    [InlineData(AgentRunState.Running, AgentRunState.Finalizing)]
+    [InlineData(AgentRunState.Running, AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Pausing, AgentRunState.Paused)]
+    [InlineData(AgentRunState.Pausing, AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Paused, AgentRunState.Running)]
+    [InlineData(AgentRunState.Paused, AgentRunState.Finalizing)]
+    [InlineData(AgentRunState.Finalizing, AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Terminating, AgentRunState.Checkpointing)]
+    [InlineData(AgentRunState.Terminating, AgentRunState.Finished)]
+    [InlineData(AgentRunState.Checkpointing, AgentRunState.Finished)]
+    public void PermittedEdges_AreAccepted(AgentRunState from, AgentRunState to)
+    {
+        Assert.True(AgentRunTransitions.CanTransition(from, to));
+    }
+
+    [Theory]
+    [InlineData(AgentRunState.Finished, AgentRunState.Running)]
+    [InlineData(AgentRunState.Finished, AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Running, AgentRunState.Pending)]
+    [InlineData(AgentRunState.Finalizing, AgentRunState.Running)]
+    [InlineData(AgentRunState.Checkpointing, AgentRunState.Running)]
+    [InlineData(AgentRunState.Pending, AgentRunState.Running)]
+    public void ForbiddenEdges_AreRejected(AgentRunState from, AgentRunState to)
+    {
+        Assert.False(AgentRunTransitions.CanTransition(from, to));
+    }
+
+    [Fact]
+    public void TryTransition_RejectsIllegalEdge_WithoutChangingStateOrVersion()
+    {
+        var run = CreateRun();
+
+        var changed = run.TryTransition(AgentRunState.Running, Now);
+
+        Assert.False(changed);
+        Assert.Equal(AgentRunState.Pending, run.State);
+        Assert.Equal(0, run.Version);
+    }
+
+    [Fact]
+    public void TryTransition_IncrementsVersion_SoStaleCommandsConflict()
+    {
+        var run = CreateRun();
+
+        run.TryTransition(AgentRunState.Starting, Now);
+        run.TryTransition(AgentRunState.Running, Now);
+
+        Assert.Equal(2, run.Version);
+        Assert.Equal(Now, run.StartedAt);
+    }
+
+    [Fact]
+    public void Finished_IsTerminal_AndStampsFinishedAt()
+    {
+        var run = CreateRun();
+        run.TryTransition(AgentRunState.Starting, Now);
+        run.TryTransition(AgentRunState.Terminating, Now);
+        run.TryTransition(AgentRunState.Finished, Now.AddMinutes(5));
+
+        Assert.True(run.State.IsTerminal());
+        Assert.Empty(AgentRunTransitions.AllowedFrom(run.State));
+        Assert.Equal(Now.AddMinutes(5), run.FinishedAt);
+    }
+
+    [Fact]
+    public void Outcome_IsStoredSeparately_FromState()
+    {
+        var run = CreateRun();
+        run.TryTransition(AgentRunState.Starting, Now);
+        run.TryTransition(AgentRunState.Terminating, Now);
+        run.TryTransition(AgentRunState.Finished, Now);
+        run.CleanupStatus = CleanupStatus.Failed;
+
+        run.SetOutcome(AgentRunOutcome.BudgetExceeded, Now);
+
+        Assert.Equal(AgentRunState.Finished, run.State);
+        Assert.Equal(AgentRunOutcome.BudgetExceeded, run.Outcome);
+        Assert.Equal(CleanupStatus.Failed, run.CleanupStatus);
+    }
+
+    [Theory]
+    [InlineData(AgentRunState.Running, true)]
+    [InlineData(AgentRunState.Paused, true)]
+    [InlineData(AgentRunState.Finalizing, false)]
+    [InlineData(AgentRunState.Terminating, false)]
+    [InlineData(AgentRunState.Checkpointing, false)]
+    [InlineData(AgentRunState.Finished, false)]
+    public void SteeringIsRejected_OnceFinalizingBegins(AgentRunState state, bool expected)
+    {
+        Assert.Equal(expected, state.AcceptsOrdinarySteering());
+    }
+
+    [Theory]
+    [InlineData(AgentRunState.Starting, true)]
+    [InlineData(AgentRunState.Running, true)]
+    [InlineData(AgentRunState.Paused, false)]
+    [InlineData(AgentRunState.Finalizing, false)]
+    [InlineData(AgentRunState.Terminating, false)]
+    public void OrdinaryLlmWork_IsOnlyAllowedWhileTheRunIsActuallyWorking(AgentRunState state, bool expected)
+    {
+        Assert.Equal(expected, state.AcceptsOrdinaryLlmWork());
+    }
+
+    [Fact]
+    public void IsPastDeadline_IsInclusiveAtTheDeadline()
+    {
+        var run = CreateRun();
+
+        Assert.False(run.IsPastDeadline(Now.AddMinutes(89)));
+        Assert.True(run.IsPastDeadline(run.Deadline));
+    }
+}

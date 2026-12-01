@@ -1,0 +1,9 @@
+{
+  // Copy to appsettings.local.json (gitignored) and fill in the key.
+  // Never commit this file with a real value. See docs/dev-setup.md.
+  "LlmGateway": {
+    "Provider": {
+      "ApiKey": "<your-ollama-api-key>"
+    }
+  }
+}
