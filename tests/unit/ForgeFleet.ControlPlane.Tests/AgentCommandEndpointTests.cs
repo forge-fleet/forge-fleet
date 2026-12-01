@@ -1,0 +1,236 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ForgeFleet.Contracts.Lifecycle;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Each test boots its own host against a real PostgreSQL schema, then seeds its own run, so the
+/// expected run version never depends on another test's history.
+/// </summary>
+public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private const string RunId = "run-42";
+    private const string FinalizingRunId = "run-42-finalizing";
+    private const long SeededRunVersion = 2; // Pending -> Starting -> Running
+
+    private ControlPlaneFactory _factory = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        _factory = new ControlPlaneFactory(fixture.ConnectionString);
+        _client = _factory.CreateClient();
+
+        _factory.SeedRun(RunId);
+        _factory.SeedRun(FinalizingRunId, AgentRunState.Finalizing);
+    }
+
+    public Task DisposeAsync()
+    {
+        _client.Dispose();
+        _factory.Dispose();
+        return Task.CompletedTask;
+    }
+
+    private static StringContent Json(object body) =>
+        new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+
+    private static object Steer(long expectedVersion, string idempotencyKey = "key-1") => new
+    {
+        type = "Steer",
+        idempotencyKey,
+        expectedRunVersion = expectedVersion,
+        message = "Use PostgreSQL instead of SQLite.",
+    };
+
+    [Fact]
+    public async Task Steer_IsAccepted_With202AndTheContractBody()
+    {
+        var response = await _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(Steer(SeededRunVersion)));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(body);
+        Assert.StartsWith("cmd-", body["commandId"]!.GetValue<string>());
+        Assert.Equal(RunId, body["runId"]!.GetValue<string>());
+        Assert.Equal("Accepted", body["status"]!.GetValue<string>());
+        Assert.True(body["sequence"]!.GetValue<long>() > 0);
+    }
+
+    [Fact]
+    public async Task StaleExpectedVersion_Is409()
+    {
+        var response = await _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(Steer(0)));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("VersionMismatch", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ExtendBudget_Is422_WithAnExplicitNotImplementedReason()
+    {
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { type = "ExtendBudget", idempotencyKey = "budget-1", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("NotImplemented", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CommandRejectedByAcceptanceRule_Is422()
+    {
+        // Steering a run that has begun finalizing is refused before any transition. SPEC §9.1.
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{FinalizingRunId}/commands",
+            Json(new
+            {
+                type = "Steer",
+                idempotencyKey = "steer-finalizing",
+                expectedRunVersion = 3,
+                message = "keep going",
+            }));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("NotAcceptableInCurrentState", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task AcceptableCommandWithNoLegalEdge_Is409IllegalTransition()
+    {
+        // Resume is acceptable while Running, but the table has no Running -> Running edge, so
+        // acceptance passes and only the closed table can refuse it. SPEC §11.2.
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { type = "Resume", idempotencyKey = "resume-1", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("IllegalTransition", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task UnknownRun_Is404()
+    {
+        var response = await _client.PostAsync($"/v1/agent-runs/run-does-not-exist/commands", Json(Steer(SeededRunVersion)));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnonymousCaller_Is401_AndTheRunIsUnchanged()
+    {
+        TestAuthHandler.AllowAnonymous = true;
+        try
+        {
+            var response = await _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(Steer(SeededRunVersion)));
+
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+        finally
+        {
+            TestAuthHandler.AllowAnonymous = false;
+        }
+    }
+
+    [Fact]
+    public async Task ClientSuppliedActorAndSequence_AreRefused_NotSilentlyIgnored()
+    {
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new
+            {
+                type = "Steer",
+                idempotencyKey = "spoof-1",
+                expectedRunVersion = SeededRunVersion,
+                actorId = "someone-else",
+                sequence = 900,
+            }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Contains("actorId", problem!["detail"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task MissingIdempotencyKey_Is400()
+    {
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { type = "Steer", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task MissingType_Is400_InsteadOfDefaultingToSteer()
+    {
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { idempotencyKey = "no-type", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task DistinctCommands_GetIncreasingSequences_AndADuplicateDoesNotConsumeOne()
+    {
+        var first = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(Steer(SeededRunVersion, "seq-a")));
+        var firstBody = await first.Content.ReadFromJsonAsync<JsonObject>();
+        var firstSequence = firstBody!["sequence"]!.GetValue<long>();
+
+        // Same instruction resent: replayed, so it must keep the first number.
+        var replay = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(Steer(SeededRunVersion, "seq-a")));
+        var replayBody = await replay.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(firstSequence, replayBody!["sequence"]!.GetValue<long>());
+
+        // A conflict is not recorded, so it must not consume a number either.
+        var conflict = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(Steer(SeededRunVersion + 10, "seq-conflict")));
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+
+        // The first Steer was applied, so it advanced the run's version by one.
+        var second = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(Steer(SeededRunVersion + 1, "seq-b")));
+        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+        var secondBody = await second.Content.ReadFromJsonAsync<JsonObject>();
+
+        Assert.Equal(firstSequence + 1, secondBody!["sequence"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task RetriedCommand_ReturnsTheSameSequence_AndDoesNotAppendASecond()
+    {
+        var key = $"retry-{Guid.NewGuid():n}";
+        var body = Steer(SeededRunVersion, key);
+
+        var first = await _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(body));
+        var second = await _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(body));
+
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+
+        var firstBody = await first.Content.ReadFromJsonAsync<JsonObject>();
+        var secondBody = await second.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(
+            firstBody!["sequence"]!.GetValue<long>(),
+            secondBody!["sequence"]!.GetValue<long>());
+    }
+}

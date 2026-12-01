@@ -28,6 +28,28 @@ public sealed class AgentCommand
     public bool IsExpired(DateTimeOffset now) => now >= ExpiresAt;
 
     /// <summary>
+    /// The same instruction with the sequence the Control Plane assigned when it accepted the
+    /// command. A client never chooses its own position in a run's command stream, so the value
+    /// supplied in a request body is replaced rather than trusted. SPEC §9.1, §12.3.
+    /// </summary>
+    public AgentCommand WithSequence(long sequence) => new()
+    {
+        CommandId = CommandId,
+        RunId = RunId,
+        Sequence = sequence,
+        Type = Type,
+        ActorId = ActorId,
+        IdempotencyKey = IdempotencyKey,
+        ExpectedRunVersion = ExpectedRunVersion,
+        Mode = Mode,
+        Message = Message,
+        GracePeriod = GracePeriod,
+        FinalizationActions = FinalizationActions,
+        CreatedAt = CreatedAt,
+        ExpiresAt = ExpiresAt,
+    };
+
+    /// <summary>
     /// Whether the command may be accepted for a run in the given state. A rejected
     /// command is never silently downgraded to another mode or type. SPEC §9.1, §16.3.
     /// </summary>

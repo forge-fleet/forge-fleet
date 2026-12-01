@@ -32,9 +32,39 @@ public sealed class AgentRun
     public RunBudget Budget { get; init; } = RunBudget.Unlimited;
 
     /// <summary>
+    /// Rebuilds a run from persisted state. Used by a store when loading a row; every other
+    /// caller should let <see cref="TryTransition"/> move the run, so the fields with private
+    /// setters stay writable only through the state machine.
+    /// </summary>
+    public static AgentRun Restore(AgentRunSnapshot snapshot, RunBudget? budget = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        return new AgentRun
+        {
+            RunId = snapshot.RunId,
+            TaskId = snapshot.TaskId,
+            AgentId = snapshot.AgentId,
+            AttemptId = snapshot.AttemptId,
+            WorkspaceId = snapshot.WorkspaceId,
+            RuntimeSessionId = snapshot.RuntimeSessionId,
+            State = snapshot.State,
+            Outcome = snapshot.Outcome,
+            CleanupStatus = snapshot.CleanupStatus,
+            Version = snapshot.Version,
+            LeaseEpoch = snapshot.LeaseEpoch,
+            Deadline = snapshot.Deadline,
+            CreatedAt = snapshot.CreatedAt,
+            StartedAt = snapshot.StartedAt,
+            FinishedAt = snapshot.FinishedAt,
+            Budget = budget ?? RunBudget.Unlimited,
+        };
+    }
+
+    /// <summary>
     /// Applies a transition, rejecting edges that the state machine does not permit.
-    /// Returns false instead of throwing so callers running under at-least-once
-    /// delivery can treat a duplicate as a no-op. SPEC §11.2, §16.4.
+    /// Returns false instead of throwing so callers running under at-least-once delivery can
+    /// treat a duplicate as a no-op. SPEC §11.2, §16.4.
     /// </summary>
     public bool TryTransition(AgentRunState to, DateTimeOffset now)
     {
@@ -57,6 +87,14 @@ public sealed class AgentRun
         Version++;
         return true;
     }
+
+    /// <summary>
+    /// Advances the concurrency token for an accepted command that records an instruction
+    /// without moving the run to another state, such as a steer. A command written against the
+    /// pre-acceptance view then conflicts instead of being applied on a stale one.
+    /// SPEC §12.3, §16.4.
+    /// </summary>
+    internal void AdvanceVersion() => Version++;
 
     public void SetOutcome(AgentRunOutcome outcome, DateTimeOffset now)
     {

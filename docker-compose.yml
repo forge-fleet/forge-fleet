@@ -1,0 +1,31 @@
+# Local dependencies for development and integration tests.
+# Nothing here is used in a deployment: SPEC §13 puts the real topology in K3s.
+#
+#   docker compose up -d
+#   dotnet run --project src/ForgeFleet.ControlPlane
+#
+# The Control Plane reads ConnectionStrings:ControlPlane (see appsettings.Development.json).
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: forge-fleet-postgres
+    environment:
+      POSTGRES_USER: forgefleet
+      POSTGRES_PASSWORD: forgefleet
+      POSTGRES_DB: forgefleet
+    ports:
+      # 54318 avoids colliding with a Postgres already listening on 5432 on a dev machine.
+      - "54318:5432"
+    volumes:
+      # PostgreSQL 18 moved its data directory; mounting /var/lib/postgresql (not .../data)
+      # is the documented layout for the 18+ image and keeps pg_upgrade workable.
+      - forge-fleet-pgdata:/var/lib/postgresql
+    healthcheck:
+      # The Control Plane waits for this before running migrations.
+      test: ["CMD-SHELL", "pg_isready -U forgefleet -d forgefleet"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  forge-fleet-pgdata:

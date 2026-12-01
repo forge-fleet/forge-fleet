@@ -1,0 +1,32 @@
+namespace ForgeFleet.Contracts.Lifecycle;
+
+/// <summary>
+/// The persisted facts of a run, as a value. <see cref="AgentRun"/> holds the same data but hides
+/// its setters so the state machine is the only way to move a run; a store needs a way to put the
+/// data back without that being a second, unchecked mutation path. Bundling the fields here keeps
+/// that reconstruction to one parameter instead of fifteen.
+/// </summary>
+/// <remarks>
+/// Deliberately not the persistence row. A store maps its own row to this snapshot, so
+/// `Contracts` stays free of any schema concern (ADR-0001, ADR-0004).
+/// </remarks>
+public sealed record AgentRunSnapshot
+{
+    public required string RunId { get; init; }
+    public required string TaskId { get; init; }
+    public required string AgentId { get; init; }
+    public required string AttemptId { get; init; }
+    public string? WorkspaceId { get; init; }
+    public string? RuntimeSessionId { get; init; }
+
+    public AgentRunState State { get; init; } = AgentRunState.Pending;
+    public AgentRunOutcome? Outcome { get; init; }
+    public CleanupStatus CleanupStatus { get; init; } = CleanupStatus.Pending;
+
+    public long Version { get; init; }
+    public long LeaseEpoch { get; init; }
+    public DateTimeOffset Deadline { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+    public DateTimeOffset? StartedAt { get; init; }
+    public DateTimeOffset? FinishedAt { get; init; }
+}

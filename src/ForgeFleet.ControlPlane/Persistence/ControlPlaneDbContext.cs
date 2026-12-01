@@ -1,0 +1,57 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace ForgeFleet.ControlPlane.Persistence;
+
+/// <summary>
+/// PostgreSQL persistence for the Control Plane's run and command state. SPEC §10, §16.4.
+/// </summary>
+public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> options)
+    : DbContext(options)
+{
+    public DbSet<AgentRunRecord> AgentRuns => Set<AgentRunRecord>();
+    public DbSet<CommandRecord> Commands => Set<CommandRecord>();
+    public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AgentRunRecord>(run =>
+        {
+            run.ToTable("agent_runs");
+            run.HasKey(r => r.RunId);
+            run.Property(r => r.State).HasConversion<string>().HasMaxLength(32);
+            run.Property(r => r.Outcome).HasConversion<string>().HasMaxLength(32);
+            run.Property(r => r.CleanupStatus).HasConversion<string>().HasMaxLength(32);
+
+            // The concurrency token is a plain long the applier already treats as authoritative,
+            // so we guard writes explicitly rather than adding a second, invisible token.
+            run.Property(r => r.Version).IsConcurrencyToken();
+        });
+
+        modelBuilder.Entity<CommandRecord>(command =>
+        {
+            command.ToTable("commands");
+            command.HasKey(c => c.CommandId);
+            command.Property(c => c.Type).HasConversion<string>().HasMaxLength(32);
+            command.Property(c => c.Mode).HasConversion<string>().HasMaxLength(32);
+            command.Property(c => c.Status).HasConversion<string>().HasMaxLength(32);
+            command.Property(c => c.ConflictReason).HasConversion<string>().HasMaxLength(48);
+            command.Property(c => c.RejectionReason).HasConversion<string>().HasMaxLength(48);
+            command.Property(c => c.ResultingState).HasConversion<string>().HasMaxLength(32);
+
+            // The sequence is a per-run stream, so it is unique within a run, not globally.
+            command.HasIndex(c => new { c.RunId, c.Sequence }).IsUnique();
+
+            // This index is the concurrent-duplicate guard: two racing deliveries of one
+            // idempotency key cannot both insert. SPEC §16.4.
+            command.HasIndex(c => new { c.RunId, c.IdempotencyKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<OutboxMessage>(outbox =>
+        {
+            outbox.ToTable("outbox");
+            outbox.HasKey(o => o.Id);
+            outbox.Property(o => o.EventType).HasMaxLength(64);
+            outbox.HasIndex(o => o.DispatchedAt);
+        });
+    }
+}
