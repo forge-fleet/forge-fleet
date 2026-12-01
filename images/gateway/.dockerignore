@@ -1,0 +1,10 @@
+# Only the restore and publish inputs are needed; everything else bloats the context.
+**/bin
+**/obj
+artifacts
+.git
+.github
+.vscode
+docs
+tests
+images

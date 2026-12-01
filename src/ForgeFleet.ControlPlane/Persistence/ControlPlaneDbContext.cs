@@ -12,8 +12,19 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<CommandRecord> Commands => Set<CommandRecord>();
     public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
 
+    /// <summary>
+    /// Schema For this service's tables and its own migration history. Every service owns a
+    /// schema in one shared database, so two contexts never write the same history table — the
+    /// collision would otherwise let one service's rollback see another's rows. SPEC §10.
+    /// </summary>
+    public const string Schema = "control_plane";
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasDefaultSchema(Schema);
+        // Keep this service's migration history inside its own schema. Without this, two contexts
+        // in one database would share public."__EFMigrationsHistory" and each would see the
+        // other's rows — a rollback by one service would then reason about the other's history.
         modelBuilder.Entity<AgentRunRecord>(run =>
         {
             run.ToTable("agent_runs");

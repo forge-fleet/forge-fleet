@@ -8,18 +8,33 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 [SPEC.md](../../SPEC.md); the status of every contract is tracked in
 [§27](../../SPEC.md#27-contract-status).
 
-| ADR                                            | Title                                                                          | Status            |
-| ---------------------------------------------- | ------------------------------------------------------------------------------ | ----------------- |
-| [0001](0001-dotnet-modular-monolith.md)        | .NET modular monolith with Contracts as the shared boundary                    | Accepted          |
-| 0002                                           | Sandbox runtime (Kubernetes Job + namespace templates)                         | Pending           |
-| [0003](0003-development-jwt-authentication.md) | Development JWT authentication; production issuer deferred                     | Accepted          |
-| [0004](0004-postgresql-storage.md)             | PostgreSQL storage: schema, optimistic concurrency, transactional outbox       | Accepted          |
-| 0005                                           | Policy ownership (versioned Control Plane policy → K3s)                        | Pending           |
-| 0006                                           | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway | Blocked on M0 PoC |
-| [0007](0007-command-application-layer.md)      | Command application as one Contracts function                                  | Accepted          |
+| ADR                                                      | Title                                                                          | Status          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------- |
+| [0001](0001-dotnet-modular-monolith.md)                  | .NET modular monolith with Contracts as the shared boundary                    | Accepted        |
+| 0002                                                     | Sandbox runtime (Kubernetes Job + namespace templates)                         | Pending         |
+| [0003](0003-development-jwt-authentication.md)           | Development JWT authentication; production issuer deferred                     | Accepted        |
+| [0004](0004-postgresql-storage.md)                       | PostgreSQL storage: schema, optimistic concurrency, transactional outbox       | Accepted        |
+| 0005                                                     | Policy ownership (versioned Control Plane policy → K3s)                        | Pending         |
+| 0006                                                     | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway | Unblocked; open |
+| [0007](0007-command-application-layer.md)                | Command application as one Contracts function                                  | Accepted        |
+| [0008](0008-attempt-scoped-llm-tokens.md)                | Attempt-scoped LLM tokens; provider key confined to one client                 | Accepted (PoC)  |
+| [0009](0009-buildkit-sandbox-profile.md)                 | BuildKit sandbox profile for untrusted project builds                          | Accepted (PoC)  |
+| [0010](0010-github-app-installation-tokens.md)           | GitHub App installation tokens, minted outside the agent                       | Accepted (PoC)  |
+| [0011](0011-stateless-services-and-grant-persistence.md) | Stateless services; grant and budget state in PostgreSQL                       | Accepted        |
 
-The backlog these come from is SPEC §25; the ordering follows SPEC §22 ("Write ADRs for
-.NET, sandbox runtime, auth, storage, and policy ownership").
+The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
+ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
+ADRs for .NET, sandbox runtime, auth, storage, and policy ownership").
+
+ADR-0008, ADR-0009, and ADR-0010 record the M0 PoC decisions between the pending backlog items
+they touch: ADR-0008 narrows the gateway question, ADR-0009 constrains ADR-0002, and ADR-0010
+fixes the credential model the checkpoint-publication item depends on. Their gates and what was
+not run are recorded in [M0 evidence](../m0-poc.md).
+
+ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
+`POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK
+authentication flow, and adapter capabilities, all recorded in [M0 evidence](../m0-poc.md).
+It is still unwritten, so it stays open rather than accepted.
 
 ## Template
 

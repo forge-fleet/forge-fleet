@@ -2,6 +2,7 @@
 
     <ItemGroup>
     <Compile Include="$(RepositoryRoot)src/Shared/LocalSettingsFileExtensions.cs" Link="Shared/LocalSettingsFileExtensions.cs" />
+    <Compile Include="$(RepositoryRoot)src/Shared/EndpointUrl.cs" Link="Shared/EndpointUrl.cs" />
   </ItemGroup>
 
 <ItemGroup>
@@ -9,7 +10,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,21 @@
+# BuildKit daemon configuration for the M0 sandbox gate.
+#
+# Two properties matter and neither is BuildKit's default:
+#
+# 1. `noProcessSandbox` is needed when the daemon itself runs rootless inside a container
+#    whose seccomp profile blocks the nested mounts runc performs. It does not widen what
+#    the *build* can reach; Dockerfile.isolation asserts that separately.
+# 2. No `--allow-insecure-entitlement` flag is passed to buildkitd. buildx's
+#    docker-container driver adds `network.host` by default; a client could then ask for
+#    host networking. An absent flag means no per-build entitlement can be granted, which
+#    the verification script checks by trying `--allow network.host` and expecting a refusal.
+#
+# Rootless mode is what removes the daemon's own root access: the daemon, not the client,
+# decides whether a build can touch the host.
+
+[worker.oci]
+  enabled = true
+  # Required only for the containerized rootless daemon used by the verification script;
+  # a native rootless daemon does not need it. See the header.
+  noProcessSandbox = true
+  snapshotter = "overlayfs"

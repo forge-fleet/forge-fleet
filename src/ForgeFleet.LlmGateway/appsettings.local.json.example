@@ -1,9 +1,15 @@
 {
-  // Copy to appsettings.local.json (gitignored) and fill in the key.
+  // Copy to appsettings.local.json (gitignored) and fill in the values.
   // Never commit this file with a real value. See docs/dev-setup.md.
   "LlmGateway": {
+    "OperatorToken": "<generate with: openssl rand -hex 32>",
     "Provider": {
       "ApiKey": "<your-ollama-api-key>"
     }
+  },
+  "ConnectionStrings": {
+    // Required outside Development: grants and budgets live here, not in process memory.
+    // Matches docker-compose.yml (port 54318).
+    "LlmGateway": "Host=localhost;Port=54318;Database=forgefleet;Username=forgefleet;Password=forgefleet"
   }
 }

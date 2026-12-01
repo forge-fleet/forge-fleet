@@ -1,38 +1,107 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using ForgeFleet.LlmGateway;
+using ForgeFleet.LlmGateway.Persistence;
 using ForgeFleet.Shared;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddLocalSettingsFile();
 
 builder.Services.AddProblemDetails();
 
-// The provider key is read once at startup and never logged, echoed, or handed to an
-// agent. Agents will receive an opaque attempt-scoped token instead (SPEC LLM-01).
-var providerBaseUrl = builder.Configuration["LlmGateway:Provider:BaseUrl"];
-var providerKeyConfigured = !string.IsNullOrWhiteSpace(builder.Configuration["LlmGateway:Provider:ApiKey"]);
+builder.Services
+    .AddOptions<GatewayOptions>()
+    .Bind(builder.Configuration.GetSection(GatewayOptions.SectionName));
 
-builder.Services.AddHttpClient("provider");
+builder.Services
+    .AddOptions<ProviderOptions>()
+    .Bind(builder.Configuration.GetSection(ProviderOptions.SectionName));
+
+// One named client carries the upstream credential. Refusing redirects keeps a provider from
+// steering the Gateway to another host, and the fixed path in HttpProviderClient keeps
+// arbitrary upstream URLs unreachable. SPEC LLM-05.
+builder.Services.AddHttpClient<IProviderClient, HttpProviderClient>((services, http) =>
+{
+    var provider = services.GetRequiredService<IOptions<ProviderOptions>>().Value;
+    http.Timeout = TimeSpan.FromSeconds(provider.TimeoutSeconds);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+{
+    AllowAutoRedirect = false,
+});
+
+builder.Services.AddSingleton(TimeProvider.System);
+// The Gateway holds no request state: grants and their accounting live in PostgreSQL so any
+// instance behind the load balancer can serve the next call. There is no in-process store and no
+// switch to select one — a Gateway that kept the ledger locally would look healthy while each
+// instance enforced a different budget. Tests use PostgreSQL too. SPEC §15.2.
+var grantConnectionString = builder.Configuration.GetConnectionString("LlmGateway")
+    ?? throw new InvalidOperationException(
+        "ConnectionStrings:LlmGateway is required. Grant state must be shared between instances, not held in process.");
+
+builder.Services.AddDbContextFactory<GrantDbContext>(options =>
+    options.UseNpgsql(
+        grantConnectionString,
+        // One database holds a schema per service, and each schema owns its own migration
+        // history. Without this, EF keeps the history in public and two contexts share it.
+        npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", GrantDbContext.Schema)));
+builder.Services.AddSingleton<IGrantStore, PostgresGrantStore>();
+
+builder.Services.AddSingleton<IUsageRecorder, InMemoryUsageRecorder>();
+builder.Services.AddSingleton<GrantService>();
+builder.Services.AddSingleton<GatewayService>();
+
+// Enum values are part of the operator and metering wire shape, so they are written as names
+// rather than numbers — a numeric status is unreadable and silently changes meaning if an
+// enum member is reordered.
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+});
 
 var app = builder.Build();
 
-// Reports configuration presence, never the value.
-app.MapGet("/healthz", () => Results.Ok(new
+// Migration at startup keeps a fresh database usable without a manual step. It is switchable so an
+// integration test can create its own schema instead.
+if (app.Configuration.GetValue("LlmGateway:MigrateOnStartup", true))
+{
+    // The factory is registered unconditionally, so asking for it is what proves it. A null check
+    // would describe a configuration this host does not have.
+    var factory = app.Services.GetRequiredService<IDbContextFactory<GrantDbContext>>();
+    await using var db = await factory.CreateDbContextAsync();
+    await db.Database.MigrateAsync();
+}
+
+// Reports configuration presence, never the value. The key is probed here rather than read
+// once at startup so the answer reflects the configuration the host is actually running with.
+// SPEC LLM-01.
+app.MapGet("/healthz", (IConfiguration configuration) => Results.Ok(new
 {
     status = "ok",
     provider = new
     {
-        baseUrl = providerBaseUrl,
-        keyConfigured = providerKeyConfigured,
+        baseUrl = configuration[$"{ProviderOptions.SectionName}:BaseUrl"],
+        keyConfigured = !string.IsNullOrWhiteSpace(
+            configuration[$"{ProviderOptions.SectionName}:ApiKey"]),
     },
 }));
 
-// The vetted wire surface (SPEC §15) is added by the M0 BYOK spike. The Gateway is a
-// metering and policy layer: it never holds the upstream key anywhere the agent can
-// read it, and it never hosts a model itself.
+app.MapGatewayEndpoints();
+
 app.MapFallback(() => Results.Problem(
     title: "Not implemented",
-    detail: "The LLM Gateway wire API (SPEC §15) is designed but not implemented yet.",
+    detail: "Only the vetted BYOK wire surface (SPEC §15) is implemented: /v1/chat/completions and the operator grant endpoints.",
     statusCode: StatusCodes.Status501NotImplemented));
 
 await app.RunAsync();
 
-internal static partial class Program;
+/// <summary>Entry point type. Public so the test host can boot the real pipeline, as the Control Plane does.</summary>
+public partial class Program
+{
+    /// <summary>Explicit ctor so the type is a class rather than a utility bag (S1118).</summary>
+    protected Program()
+    {
+    }
+}

@@ -31,7 +31,9 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async Task<ControlPlaneDbContext> CreateDbContextAsync()
     {
         var options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
-            .UseNpgsql(ConnectionString)
+            .UseNpgsql(ConnectionString, npgsql => npgsql.MigrationsHistoryTable(
+                "__EFMigrationsHistory",
+                ControlPlaneDbContext.Schema))
             .Options;
 
         var db = new ControlPlaneDbContext(options);
@@ -44,6 +46,6 @@ public sealed class PostgresFixture : IAsyncLifetime
     {
         await using var db = await CreateDbContextAsync();
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE TABLE commands, outbox, agent_runs RESTART IDENTITY CASCADE;");
+            "TRUNCATE TABLE control_plane.commands, control_plane.outbox, control_plane.agent_runs RESTART IDENTITY CASCADE;");
     }
 }

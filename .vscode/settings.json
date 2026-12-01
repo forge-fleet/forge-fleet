@@ -1,11 +1,17 @@
 {
   "cSpell.words": [
     "buildctl",
+    "buildkit",
+    "BuildKit",
+    "buildkitd",
+    "buildx",
     "BYOK",
+    "chatcmpl",
     "Checkpointing",
     "CKPT",
     "daemonless",
     "daemonset",
+    "deepseek",
     "Dockerfiles",
     "exfiltration",
     "ForgeFleet",
@@ -16,15 +22,23 @@
     "kubeconfig",
     "kubelet",
     "LLMG",
+    "mknod",
+    "moby",
+    "multiarch",
     "NOLOGO",
     "Npgsql",
     "OPTOUT",
+    "overlayfs",
     "pentest",
     "pgdata",
     "QUIC",
     "reloadable",
+    "rootless",
+    "RSASSA",
     "seccomp",
     "slnx",
+    "sonarlint",
+    "tmpfs",
     "WAPI",
     "warnaserror",
     "xunit"
@@ -49,5 +63,6 @@
     "editor.codeActionsOnSave": {
       "source.organizeImports": "explicit"
     }
-  }
+  },
+  "sonarlint.analysisExcludesStandalone": "**/Migrations/*.cs"
 }

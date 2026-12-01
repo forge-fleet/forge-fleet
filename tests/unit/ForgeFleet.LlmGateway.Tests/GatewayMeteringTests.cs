@@ -1,0 +1,398 @@
+using System.Net;
+using System.Text.Json;
+using ForgeFleet.Contracts.Llm;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ForgeFleet.LlmGateway.Tests;
+
+/// <summary>
+/// Gate 1 of M0: Copilot BYOK through the Gateway. These tests use a fake provider, so they
+/// prove the Gateway's own behavior — token scoping, budget accounting, and key confinement —
+/// and say nothing about a real provider. A real-provider smoke test is described separately in
+/// [docs/m0-poc.md](../../../docs/m0-poc.md) and is not automated here.
+/// </summary>
+[Collection(PostgresGrantCollection.Name)]
+public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncLifetime
+{
+    public async Task InitializeAsync()
+    {
+        await fixture.InitializeSchemaAsync();
+        await fixture.ResetAsync();
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task AForwardedRequest_UsesTheAgentTokenAndReturnsTheProviderBody()
+    {
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync();
+        factory.Provider.RespondSuccess();
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("chatcmpl-fake", body, StringComparison.Ordinal);
+
+        var call = Assert.Single(factory.Provider.Calls);
+        Assert.Equal("deepseek-v4.1-flash:cloud", FakeProviderClient.ModelOf(call));
+    }
+
+    [Fact]
+    public async Task TheUpstreamKey_NeverAppearsInAResponse()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-01: the agent holds an attempt token, never the provider key.
+        var grant = await factory.MintAsync();
+        factory.Provider.RespondSuccess();
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain(GatewayFactory.ProviderApiKey, body, StringComparison.Ordinal);
+        Assert.DoesNotContain(GatewayFactory.ProviderApiKey, grant.Token, StringComparison.Ordinal);
+        Assert.False(response.Headers.Contains("X-Provider-Key"));
+    }
+
+    [Fact]
+    public async Task TheHealthEndpoint_ReportsPresenceOfTheKeyButNeverItsValue()
+    {
+        using var factory = new GatewayFactory(fixture);
+        using var client = factory.CreateClient();
+
+        var body = await client.GetStringAsync("/healthz");
+
+        Assert.Contains("\"keyConfigured\":true", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(GatewayFactory.ProviderApiKey, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NotConfiguredOperatorCredential_DisablesMintingRatherThanOpeningIt()
+    {
+        // SPEC §17 SEC-06: fail closed. An unset operator token must not mean "no auth needed".
+        using var factory = new GatewayFactory(fixture, operatorToken: string.Empty);
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/attempt-grants")
+        {
+            Content = JsonContent.Create(new MintGrantRequest { AttemptId = "attempt-no-auth" }),
+        };
+        // The credential that would be correct if the Gateway were configured. An unset operator
+        // token must refuse it, not treat "no expected value" as "any value passes".
+        request.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task MintingWithoutTheOperatorCredential_IsRefused()
+    {
+        using var factory = new GatewayFactory(fixture);
+        using var client = factory.CreateClient();
+
+        using var response = await client.PostAsync(
+            "/v1/attempt-grants",
+            JsonContent.Create(new MintGrantRequest { AttemptId = "attempt-no-header" }));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task TheRawAttemptToken_IsNotStoredByTheGateway()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-01: the Gateway keeps a hash, so a dump of its state cannot be replayed.
+        var grant = await factory.MintAsync(attemptId: "attempt-hash-check");
+
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var stored = await store.FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+
+        // Found by hash, so the lookup key is the hash and the raw value is not a key at all.
+        Assert.NotNull(stored);
+        Assert.Equal("attempt-hash-check", stored.Grant.AttemptId);
+        Assert.Null(await store.FindAsync(grant.Token, CancellationToken.None));
+        Assert.NotEqual(grant.Token, stored.Grant.TokenHash);
+    }
+
+    [Fact]
+    public async Task AnUnknownToken_IsRefusedWithoutCallingTheProvider()
+    {
+        using var factory = new GatewayFactory(fixture);
+        using var agent = factory.CreateAgentClient("not-a-real-token");
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Empty(factory.Provider.Calls);
+    }
+
+    [Fact]
+    public async Task AModelOutsideTheGrant_IsRefusedAndNotSubstituted()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC §16.3: an unsupported mode or capability is an explicit error, never a quiet swap.
+        var grant = await factory.MintAsync(allowedModels: ["deepseek-v4.1-flash:cloud"]);
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest(model: "other-model"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(factory.Provider.Calls);
+
+        var error = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(
+            nameof(ModelAccessDenial.ModelNotAllowed),
+            error.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task AnExpiredToken_IsRefused()
+    {
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync();
+        factory.Clock.Advance(TimeSpan.FromMinutes(61));
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Empty(factory.Provider.Calls);
+    }
+
+    [Fact]
+    public async Task ARevokedToken_IsRefusedEvenWhileItsRunIsAlive()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-04: revocation must not depend on agent state.
+        var grant = await factory.MintAsync(attemptId: "attempt-revoke");
+        using var operatorClient = factory.CreateClient();
+        using var revoke = new HttpRequestMessage(
+            HttpMethod.Delete,
+            "/v1/attempt-grants/attempt-revoke");
+        revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+        using var revokeResponse = await operatorClient.SendAsync(revoke);
+        Assert.Equal(HttpStatusCode.NoContent, revokeResponse.StatusCode);
+
+        using var agent = factory.CreateAgentClient(grant.Token);
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Empty(factory.Provider.Calls);
+    }
+
+    [Fact]
+    public async Task RevokingOneAttempt_LeavesAnotherAttemptsGrantUsable()
+    {
+        // Revocation is attempt-scoped. A shared registry makes it easy to revoke too much, which
+        // would kill a concurrently running attempt's token for no reason. SPEC LLM-04.
+        using var factory = new GatewayFactory(fixture);
+        var revoked = await factory.MintAsync(attemptId: "attempt-to-revoke");
+        var surviving = await factory.MintAsync(attemptId: "attempt-to-keep");
+
+        using var operatorClient = factory.CreateClient();
+        using var revoke = new HttpRequestMessage(
+            HttpMethod.Delete,
+            "/v1/attempt-grants/attempt-to-revoke");
+        revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+        using var revokeResponse = await operatorClient.SendAsync(revoke);
+        Assert.Equal(HttpStatusCode.NoContent, revokeResponse.StatusCode);
+
+        factory.Provider.RespondSuccess();
+
+        using var revokedAgent = factory.CreateAgentClient(revoked.Token);
+        using var revokedResponse = await revokedAgent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.Unauthorized, revokedResponse.StatusCode);
+
+        using var survivingAgent = factory.CreateAgentClient(surviving.Token);
+        using var survivingResponse = await survivingAgent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, survivingResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task TheRequestCap_StopsFurtherCalls()
+    {
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-cap", requestLimit: 2);
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        factory.Provider.RespondSuccess();
+        factory.Provider.RespondSuccess();
+        factory.Provider.RespondSuccess();
+
+        var first = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        var second = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        var third = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, third.StatusCode);
+        Assert.Equal(2, factory.Provider.Calls.Count);
+    }
+
+    [Fact]
+    public async Task ARequestLargerThanTheBudget_IsRefusedBeforeForwarding()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-02, §15.2: reserve before forwarding; a refused request costs nothing upstream.
+        var grant = await factory.MintAsync(attemptId: "attempt-small-budget", inputTokenLimit: 20);
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest(maxTokens: 2048));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
+        Assert.Empty(factory.Provider.Calls);
+    }
+
+    [Fact]
+    public async Task ReportedUsage_IsSettledAgainstTheBudget()
+    {
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-usage");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.RespondSuccess(promptTokens: 1_234, completionTokens: 56);
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var session = await store.FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(1_234, session.Budget.ActualInputTokens);
+        Assert.Equal(56, session.Budget.ActualOutputTokens);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+        Assert.False(session.Budget.HasUnknownUsage);
+    }
+
+    [Fact]
+    public async Task MissingUsage_IsHeldAtTheReservedAmount_AndSurfacedAsUnknown()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-03: unknown usage is never treated as free.
+        var grant = await factory.MintAsync(attemptId: "attempt-unknown-usage");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.RespondWithoutUsage();
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.True(session.Budget.HasUnknownUsage);
+        Assert.True(session.Budget.ActualInputTokens > 0);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    [Fact]
+    public async Task AProviderTransportFailure_HoldsTheReservationAsUnknown()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-04, LLM-03: a dropped connection does not prove the provider stopped billing.
+        var grant = await factory.MintAsync(attemptId: "attempt-provider-down");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.Throw(new HttpRequestException("connection reset"));
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.True(session.Budget.HasUnknownUsage);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    [Fact]
+    public async Task TheOutputCap_IsClampedToTheConfiguredMaximum()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-02: constrain maximum output where the provider supports it.
+        var grant = await factory.MintAsync(attemptId: "attempt-clamp");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.RespondSuccess();
+
+        using var response = await agent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest(maxTokens: 999_999));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var call = Assert.Single(factory.Provider.Calls);
+        Assert.Equal(2_048, FakeProviderClient.MaxOutputTokensOf(call));
+    }
+
+    [Fact]
+    public async Task OnlyOneRequestPerAttemptIsInFlightForThePoC()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-01: the concurrency cap is per attempt, not per connection.
+        var grant = await factory.MintAsync(attemptId: "attempt-concurrency");
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var hash = AttemptToken.Hash(grant.Token);
+        var now = factory.Clock.GetUtcNow();
+
+        var first = await store.TryBeginRequestAsync(hash, now, CancellationToken.None);
+        var second = await store.TryBeginRequestAsync(hash, now, CancellationToken.None);
+
+        Assert.True(first.IsAllowed);
+        Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, second.Denial);
+
+        await store.EndRequestAsync(hash, CancellationToken.None);
+        Assert.True((await store.TryBeginRequestAsync(hash, now, CancellationToken.None)).IsAllowed);
+    }
+
+    [Fact]
+    public async Task AForwardedResponse_ReportsTheRemainingBudgetWithoutIdentifyingTheProvider()
+    {
+        // SPEC LLM-03: a caller can slow down before it is refused; the header names no credential.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-headers");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.RespondSuccess(promptTokens: 100, completionTokens: 10);
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        Assert.True(response.Headers.Contains("X-ForgeFleet-Remaining-Input-Tokens"));
+        Assert.True(response.Headers.Contains("X-ForgeFleet-Remaining-Output-Tokens"));
+
+        var headers = string.Join("\n", response.Headers.Select(h => $"{h.Key}: {string.Join(",", h.Value)}"));
+        Assert.DoesNotContain(GatewayFactory.ProviderApiKey, headers, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UsageRecords_ExcludePromptAndResponseBodies()
+    {
+        using var factory = new GatewayFactory(fixture);
+        // SPEC LLM-05: record identity, model, usage, latency, status; not content.
+        var grant = await factory.MintAsync(attemptId: "attempt-records");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.RespondSuccess();
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        using var operatorClient = factory.CreateClient();
+        using var usage = new HttpRequestMessage(HttpMethod.Get, "/v1/usage/attempt-records");
+        usage.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+        using var usageResponse = await operatorClient.SendAsync(usage);
+        usageResponse.EnsureSuccessStatusCode();
+
+        var body = await usageResponse.Content.ReadAsStringAsync();
+        Assert.Contains("Succeeded", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\"ping\"", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("hello", body, StringComparison.Ordinal);
+    }
+}

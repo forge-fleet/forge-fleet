@@ -70,6 +70,26 @@
       "problemMatcher": []
     },
     {
+      "label": "m0:verify-multiarch",
+      "detail": "M0 gate 3: build the gateway image for amd64 + arm64 and inspect the manifest",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "${workspaceFolder}/scripts/m0/verify-multiarch.sh"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "m0:verify-sandbox",
+      "detail": "M0 gate 4: rootless BuildKit isolation assertions with negative controls",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "${workspaceFolder}/scripts/m0/verify-buildkit-sandbox.sh"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "clean",
       "detail": "Remove build artifacts (artifacts/ and all obj/)",
       "type": "process",
