@@ -206,7 +206,9 @@ consider it available without a heartbeat
 [§11.3](../../SPEC.md#113-leases-and-fencing)).
 
 The local-only subset of these targets is specified in
-[guide §7](../guides/local-macos-k3s.md#7-makefile); the rest are design.
+[guide §7](../guides/local-macos-k3s.md#7-makefile); the rest are design. Host access to the
+cluster API is `make kubeconfig` / `make tunnel`, described in
+[guide §8](../guides/local-macos-k3s.md#8-cluster-management).
 
 ## 5. Argo CD application layout
 
