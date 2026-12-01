@@ -28,7 +28,12 @@ else
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddDbContext<ControlPlaneDbContext>(options =>
-    options.UseNpgsql(builder.Configuration.GetConnectionString("ControlPlane")));
+    options
+        .UseNpgsql(
+            builder.Configuration.GetConnectionString("ControlPlane"),
+            // One database holds a schema per service, and each schema owns its own migration
+            // history. Without this, EF keeps the history in public and two contexts share it.
+            npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", ControlPlaneDbContext.Schema)));
 builder.Services.AddScoped<IAgentRunStore, PostgresAgentRunStore>();
 
 var app = builder.Build();

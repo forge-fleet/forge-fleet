@@ -1,0 +1,74 @@
+# Isolation assertions for an untrusted project build (SPEC §17 SEC-01, SEC-07).
+#
+# This is not the image the platform publishes. It is a build that *fails loudly* when a
+# sandbox guarantee does not hold, so a successful build is evidence rather than an
+# inference: if any check below is violated, the build exits non-zero.
+#
+# The Controller runs it through BuildKit with:
+#   --opt force-network-mode=none   no network at all, regardless of what the Dockerfile asks
+#   --allow <none>                  no insecure entitlements grantable per build
+# and inside a rootless BuildKit daemon that has no Docker socket and no host mounts.
+#
+# Anything under /run/host or a socket at /var/run/docker.sock would mean the build can reach
+# the host; host credential variables would mean the daemon inherited the platform's env.
+
+FROM alpine:3.20
+
+# Runs as root on purpose. The capability checks below assert that operations root would
+# otherwise be able to perform - mount, mknod - are refused by the sandbox. As a non-root user
+# those calls fail on ordinary file permissions instead, so the checks would pass even in a
+# privileged container and prove nothing. Adding `USER` here would silently disarm the test.
+#
+# Everything is one RUN: a failure names the check that failed, and Docker reports exit codes
+# rather than output from earlier layers.
+
+RUN set -eu; \
+    if [ "$(id -u)" -ne 0 ]; then \
+        echo "FAIL: must run as root for capability checks, got uid $(id -u)"; \
+        exit 1; \
+    fi; \
+    echo "ok: running as root, capability denials are meaningful"; \
+    if [ -S /var/run/docker.sock ]; then \
+        echo "FAIL: docker socket visible"; exit 1; \
+    fi; \
+    echo "ok: no docker socket"; \
+    if [ -e /run/host ] || [ -e /host ]; then \
+        echo "FAIL: host filesystem visible"; exit 1; \
+    fi; \
+    echo "ok: no host filesystem"; \
+    if [ -e /root/.ssh ] || [ -e /root/.aws ] || [ -e /root/.config ]; then \
+        echo "FAIL: host credential directory visible"; exit 1; \
+    fi; \
+    echo "ok: no host credential directories"; \
+    if env | grep -qiE '(TOKEN|API_KEY|SECRET|PASSWORD|CREDENTIAL)='; then \
+        echo "FAIL: host credential environment visible"; exit 1; \
+    fi; \
+    echo "ok: no credential environment"; \
+    for p in /etc/buildkit/buildkitd.toml /var/lib/buildkit /run/buildkit; do \
+        if [ -e "$p" ]; then \
+            echo "FAIL: buildkit daemon path visible: $p"; exit 1; \
+        fi; \
+    done; \
+    echo "ok: buildkit daemon filesystem not visible"; \
+    if wget -T3 -q -O- http://example.com >/dev/null 2>&1; then \
+        echo "FAIL: network reachable"; exit 1; \
+    fi; \
+    echo "ok: network blocked"; \
+    if mount -t tmpfs none /mnt >/dev/null 2>&1; then \
+        echo "FAIL: mount permitted"; exit 1; \
+    fi; \
+    echo "ok: mount refused"; \
+    if mknod /tmp/dev-check b 8 0 >/dev/null 2>&1; then \
+        echo "FAIL: device node creation permitted"; exit 1; \
+    fi; \
+    echo "ok: device node creation refused"; \
+    if [ -e /dev/vda ] || [ -e /dev/sda ] || [ -e /dev/nvme0 ]; then \
+        echo "FAIL: host block device visible"; exit 1; \
+    fi; \
+    echo "ok: no host block device"; \
+    echo "ISOLATION-OK"
+
+# The ISOLATION-OK line above is the positive sentinel: the verification script requires it from a
+# successful build, so a build that dies early cannot be mistaken for one that passed every check.
+# It is printed inside the same RUN because a later instruction could not distinguish "all checks
+# passed" from "the earlier layer succeeded" - Docker reports exit codes, not output, across layers.

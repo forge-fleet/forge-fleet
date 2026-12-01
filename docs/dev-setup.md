@@ -6,7 +6,8 @@
   forward within the feature band).
 - Docker, for PostgreSQL 18 and the integration tests.
 
-K3s is not required for the current skeleton.
+K3s is not required for the current skeleton or the M0 PoC. The PoC's image and sandbox checks
+need only Docker; see [M0 PoC checks](#m0-poc-checks).
 
 ## Database
 
@@ -73,6 +74,12 @@ need `docker compose up`. They do need a running Docker daemon.
 
 Build output goes to `artifacts/` (`Directory.Build.props`), which is gitignored.
 
+`tests/unit` holds four suites: `ForgeFleet.Contracts.Tests` (pure domain),
+`ForgeFleet.ControlPlane.Tests` (PostgreSQL integration, needs Docker),
+`ForgeFleet.LlmGateway.Tests` (the real gateway pipeline around a fake provider), and
+`ForgeFleet.Integrations.Tests` (the real token client around a fake GitHub handler). The last two
+need no external service and generate their own keys, so they run anywhere.
+
 ## Secrets
 
 Real credentials never enter the repository. `.gitignore` blocks `appsettings.local.json`
@@ -111,21 +118,137 @@ git status --short
 git diff --cached --name-only | grep -E 'appsettings\..*local' && echo 'STOP: secret staged'
 ```
 
+## LLM Gateway database
+
+The Gateway keeps issued grants and their budget ledger in PostgreSQL
+([ADR-0011](adr/0011-stateless-services-and-grant-persistence.md)), so it holds no request state
+and can run as several instances. It uses the same compose instance as the Control Plane, on port
+54318, under its own connection string:
+
+```json
+{
+  "ConnectionStrings": {
+    "LlmGateway": "Host=localhost;Port=54318;Database=forgefleet;Username=forgefleet;Password=forgefleet"
+  }
+}
+```
+
+The committed [appsettings.Development.json](../src/ForgeFleet.LlmGateway/appsettings.Development.json)
+already points at that database, so `dotnet run` works after `docker compose up -d`. The host
+applies migrations at startup (switch off with `LlmGateway:MigrateOnStartup=false`).
+
+**A missing connection string is an error in every environment, Development included.** There is no
+in-process store and no flag to enable one; the Gateway's endpoint tests run against PostgreSQL via
+Testcontainers for the same reason — see
+[ADR-0011](adr/0011-stateless-services-and-grant-persistence.md).
+
+## Database layout
+
+One PostgreSQL server holds **one database with one schema per service** (`control_plane`,
+`llm_gateway`). Each schema has its own `__EFMigrationsHistory`, so a migration or rollback in one
+service never reasons about another's history. This keeps a single container for local development
+without letting two contexts contend for the same table names. Migrations live in
+[src/ForgeFleet.LlmGateway/Persistence/Migrations](../src/ForgeFleet.LlmGateway/Persistence/Migrations):
+
+```bash
+ConnectionStrings__LlmGateway="Host=localhost;Port=54318;Database=forgefleet;Username=forgefleet;Password=forgefleet" \
+  dotnet ef migrations add <Name> --project src/ForgeFleet.LlmGateway --output-dir Persistence/Migrations
+```
+
 ## Provider
 
-The LLM Gateway is designed against an OpenAI-compatible wire API (SPEC §15). The
-reference provider in configuration is Ollama. Set `LlmGateway:Provider:BaseUrl` and
-`DefaultModel` in `src/ForgeFleet.LlmGateway/appsettings.json`; the key comes from one of the two
-options above.
+The LLM Gateway speaks an OpenAI-compatible wire API
+([SPEC §15](../SPEC.md#15-llm-gateway-and-budget-accounting)). The reference provider is Ollama
+Cloud; `LlmGateway:Provider:BaseUrl` and the model allowlist live in
+[appsettings.json](../src/ForgeFleet.LlmGateway/appsettings.json), and the key comes from one of the
+two options above.
 
-The upstream key is never exposed to an agent. Agents will receive an opaque,
-attempt-scoped token instead (SPEC LLM-01); that path is not implemented yet.
+The upstream key is never exposed to an agent. An agent presents an opaque, attempt-scoped token
+and the Gateway maps it to a grant ([ADR-0008](adr/0008-attempt-scoped-llm-tokens.md),
+[SPEC LLM-01](../SPEC.md#151-functional-requirements)). Minting needs the Gateway's own operator
+credential, so set it in the same local file:
+
+```json
+{
+  "LlmGateway": {
+    "OperatorToken": "<openssl rand -hex 32>",
+    "Provider": { "ApiKey": "<provider key>" }
+  }
+}
+```
+
+With that in place a token is minted once per attempt:
+
+```bash
+curl -s http://localhost:5000/v1/attempt-grants \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"attemptId":"local-attempt-1"}'
+```
+
+The response contains the only copy of the token. The Gateway stores its hash. A worked smoke test,
+including what a pass looks like and what is still unverified, is in
+[M0 evidence](m0-poc.md#gate-1--copilot-byok-through-the-gateway).
+
+## GitHub App
+
+The Integrations process mints short-lived installation tokens
+([ADR-0010](adr/0010-github-app-installation-tokens.md)). It needs an App id, an installation id,
+and a private key **outside this checkout**, readable only by you:
+
+```bash
+install -m 600 ~/secrets/forgefleet-app.pem /run/user/$(id -u)/forgefleet-app.pem
+```
+
+```json
+{
+  "Integrations": {
+    "GitHub": {
+      "AppId": "<app id>",
+      "InstallationId": "<installation id>",
+      "PrivateKeyPath": "/run/user/1000/forgefleet-app.pem"
+    }
+  }
+}
+```
+
+Put that in `src/ForgeFleet.Integrations/appsettings.local.json`. A key inside the repository or a
+configured workspace root is refused at runtime, as is a group- or world-readable one. Then:
+
+```bash
+cd src/ForgeFleet.Integrations
+ASPNETCORE_ENVIRONMENT=Development dotnet run -- issue --repo forge-fleet/forge-fleet
+```
+
+The argument is `owner/name` but only the **name** reaches GitHub: the owner is already determined
+by `InstallationId`, and a token can only be scoped to repositories that installation covers. The
+owner part exists so the command reads like the reference people copy from GitHub, not because it
+selects anything.
+
+The editor launch profile prompts for this value (`.vscode/launch.json` → `inputs`), defaulting to
+the repository itself, so a run against a placeholder is impossible.
+
+It prints the token's expiry and permissions, never the token.
+
+## M0 PoC checks
+
+Both need Docker only — no cluster, no credential:
+
+```bash
+./scripts/m0/verify-multiarch.sh
+./scripts/m0/verify-buildkit-sandbox.sh
+```
+
+The second starts a rootless BuildKit daemon, so it needs a Docker daemon that can run a
+privileged daemon container. What these prove, and what they do not, is in
+[M0 evidence](m0-poc.md).
 
 ## Documentation
 
 - [AGENTS.md](../AGENTS.md) — rules and current state of the codebase
 - [ADR index](adr/README.md) — architectural decisions, starting with
   [ADR-0001](adr/0001-dotnet-modular-monolith.md) on the project layout
+- [M0 evidence](m0-poc.md) — what the proof of concept demonstrated, and what it did not
 - [SPEC.md](../SPEC.md) — the requirements this repository implements
 
 When editing a document, check by hand that every relative link resolves from that file's

@@ -7,13 +7,17 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ForgeFleet.ControlPlane.Persistence.Migrations;
 
 /// <inheritdoc />
-public partial class InitialControlPlaneSchema : Migration
+public partial class _20261201122436_InitialControlPlaneSchema : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.EnsureSchema(
+            name: "control_plane");
+
         migrationBuilder.CreateTable(
             name: "agent_runs",
+            schema: "control_plane",
             columns: table => new
             {
                 RunId = table.Column<string>(type: "text", nullable: false),
@@ -39,6 +43,7 @@ public partial class InitialControlPlaneSchema : Migration
 
         migrationBuilder.CreateTable(
             name: "commands",
+            schema: "control_plane",
             columns: table => new
             {
                 CommandId = table.Column<string>(type: "text", nullable: false),
@@ -67,6 +72,7 @@ public partial class InitialControlPlaneSchema : Migration
 
         migrationBuilder.CreateTable(
             name: "outbox",
+            schema: "control_plane",
             columns: table => new
             {
                 Id = table.Column<long>(type: "bigint", nullable: false)
@@ -84,18 +90,21 @@ public partial class InitialControlPlaneSchema : Migration
 
         migrationBuilder.CreateIndex(
             name: "IX_commands_RunId_IdempotencyKey",
+            schema: "control_plane",
             table: "commands",
-            columns: ["RunId", "IdempotencyKey"],
+            columns: new[] { "RunId", "IdempotencyKey" },
             unique: true);
 
         migrationBuilder.CreateIndex(
             name: "IX_commands_RunId_Sequence",
+            schema: "control_plane",
             table: "commands",
             columns: ["RunId", "Sequence"],
             unique: true);
 
         migrationBuilder.CreateIndex(
             name: "IX_outbox_DispatchedAt",
+            schema: "control_plane",
             table: "outbox",
             column: "DispatchedAt");
     }
@@ -104,12 +113,15 @@ public partial class InitialControlPlaneSchema : Migration
     protected override void Down(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.DropTable(
-            name: "agent_runs");
+            name: "agent_runs",
+            schema: "control_plane");
 
         migrationBuilder.DropTable(
-            name: "commands");
+            name: "commands",
+            schema: "control_plane");
 
         migrationBuilder.DropTable(
-            name: "outbox");
+            name: "outbox",
+            schema: "control_plane");
     }
 }

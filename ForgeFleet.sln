@@ -1,4 +1,4 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -24,6 +24,12 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ForgeFleet.Contracts.Tests", "tests\unit\ForgeFleet.Contracts.Tests\ForgeFleet.Contracts.Tests.csproj", "{A423DE86-DCA2-4CC7-AD1A-4DA2FF23E140}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ForgeFleet.ControlPlane.Tests", "tests\unit\ForgeFleet.ControlPlane.Tests\ForgeFleet.ControlPlane.Tests.csproj", "{CD7A1804-547E-4517-8BE6-AE433B389CD4}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "unit", "unit", "{9D556B49-86D1-93A7-9596-FFAAB74EC556}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ForgeFleet.LlmGateway.Tests", "tests\unit\ForgeFleet.LlmGateway.Tests\ForgeFleet.LlmGateway.Tests.csproj", "{2C823973-1ACA-4748-B116-5901569166D5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ForgeFleet.Integrations.Tests", "tests\unit\ForgeFleet.Integrations.Tests\ForgeFleet.Integrations.Tests.csproj", "{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -143,6 +149,30 @@ Global
 		{CD7A1804-547E-4517-8BE6-AE433B389CD4}.Release|x64.Build.0 = Release|Any CPU
 		{CD7A1804-547E-4517-8BE6-AE433B389CD4}.Release|x86.ActiveCfg = Release|Any CPU
 		{CD7A1804-547E-4517-8BE6-AE433B389CD4}.Release|x86.Build.0 = Release|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Debug|x64.Build.0 = Debug|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Debug|x86.Build.0 = Debug|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Release|x64.ActiveCfg = Release|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Release|x64.Build.0 = Release|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Release|x86.ActiveCfg = Release|Any CPU
+		{2C823973-1ACA-4748-B116-5901569166D5}.Release|x86.Build.0 = Release|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Debug|x64.Build.0 = Debug|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Debug|x86.Build.0 = Debug|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Release|x64.ActiveCfg = Release|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Release|x64.Build.0 = Release|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Release|x86.ActiveCfg = Release|Any CPU
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -157,5 +187,8 @@ Global
 		{AD2C40A9-6097-4788-AC8C-7130481AA96E} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{A423DE86-DCA2-4CC7-AD1A-4DA2FF23E140} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{CD7A1804-547E-4517-8BE6-AE433B389CD4} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{9D556B49-86D1-93A7-9596-FFAAB74EC556} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{2C823973-1ACA-4748-B116-5901569166D5} = {9D556B49-86D1-93A7-9596-FFAAB74EC556}
+		{F44C9CAA-DFE5-4082-AE6E-699C82E3E6A4} = {9D556B49-86D1-93A7-9596-FFAAB74EC556}
 	EndGlobalSection
 EndGlobal

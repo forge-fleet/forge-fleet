@@ -1,11 +1,11 @@
 # ADR-0001: .NET modular monolith with `Contracts` as the shared boundary
 
-| | |
-| --- | --- |
-| **Status** | Accepted |
-| **Date** | 2026-12-01 |
-| **Spec** | [§3 Required properties](../../SPEC.md#3-required-properties) · [§6 System context](../../SPEC.md#6-system-context) · [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [§22 Repository layout](../../SPEC.md#22-repository-layout-and-engineering-approach) |
-| **Related** | [ADR index](README.md) · [ADR-0006 runtime adapter](README.md) (blocked) · [Dev setup](../dev-setup.md) |
+|             |                                                                                                                                                                                                                                                                      |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**  | Accepted                                                                                                                                                                                                                                                             |
+| **Date**    | 2026-12-01                                                                                                                                                                                                                                                           |
+| **Spec**    | [§3 Required properties](../../SPEC.md#3-required-properties) · [§6 System context](../../SPEC.md#6-system-context) · [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [§22 Repository layout](../../SPEC.md#22-repository-layout-and-engineering-approach) |
+| **Related** | [ADR index](README.md) · [ADR-0006 runtime adapter](README.md) (blocked) · [Dev setup](../dev-setup.md)                                                                                                                                                              |
 
 ## Context
 
@@ -30,15 +30,15 @@ One solution, [ForgeFleet.sln](../../ForgeFleet.sln), laid out as described in
 [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach), with these
 projects. Folder name equals assembly name.
 
-| Project | Role | Trust |
-| --- | --- | --- |
-| [src/ForgeFleet.Contracts](../../src/ForgeFleet.Contracts) | Domain model, state machine, adapter interface, event names | Shared, no I/O, no dependencies |
-| [src/ForgeFleet.ControlPlane](../../src/ForgeFleet.ControlPlane) | Run/command API, scheduler, persistence | Trusted cloud |
-| [src/ForgeFleet.LlmGateway](../../src/ForgeFleet.LlmGateway) | Budget enforcement, reservations, metering | Trusted cloud, holds provider key |
-| [src/ForgeFleet.Worker](../../src/ForgeFleet.Worker) | Lease acquisition, namespace lifecycle | Trusted cluster |
-| [src/ForgeFleet.Workspace.Api](../../src/ForgeFleet.Workspace.Api) | Fixed-template workspace operations | Trusted cluster |
-| [src/ForgeFleet.Workspace.Cli](../../src/ForgeFleet.Workspace.Cli) | Agent-facing `workspace` CLI | Untrusted side of the API |
-| [src/ForgeFleet.Integrations](../../src/ForgeFleet.Integrations) | GitHub App, Telegram | Trusted, separate process for credentials |
+| Project                                                            | Role                                                        | Trust                                     |
+| ------------------------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------------- |
+| [src/ForgeFleet.Contracts](../../src/ForgeFleet.Contracts)         | Domain model, state machine, adapter interface, event names | Shared, no I/O, no dependencies           |
+| [src/ForgeFleet.ControlPlane](../../src/ForgeFleet.ControlPlane)   | Run/command API, scheduler, persistence                     | Trusted cloud                             |
+| [src/ForgeFleet.LlmGateway](../../src/ForgeFleet.LlmGateway)       | Budget enforcement, reservations, metering                  | Trusted cloud, holds provider key         |
+| [src/ForgeFleet.Worker](../../src/ForgeFleet.Worker)               | Lease acquisition, namespace lifecycle                      | Trusted cluster                           |
+| [src/ForgeFleet.Workspace.Api](../../src/ForgeFleet.Workspace.Api) | Fixed-template workspace operations                         | Trusted cluster                           |
+| [src/ForgeFleet.Workspace.Cli](../../src/ForgeFleet.Workspace.Cli) | Agent-facing `workspace` CLI                                | Untrusted side of the API                 |
+| [src/ForgeFleet.Integrations](../../src/ForgeFleet.Integrations)   | GitHub App, Telegram                                        | Trusted, separate process for credentials |
 
 `Contracts` is the only assembly referenced from both sides of a trust boundary. It is a
 pure domain library: no logging, no HTTP, no database, no `PackageReference`. Everything
@@ -47,10 +47,13 @@ constrained separately, which is what makes the credential isolation in
 [SPEC §17](../../SPEC.md#17-security-and-managed-egress) enforceable rather than
 aspirational.
 
-Shared source that is not a domain contract — currently only
-[src/Shared/LocalSettingsFileExtensions.cs](../../src/Shared/LocalSettingsFileExtensions.cs) —
-is compiled into each host by path rather than packaged, so it can never be reached from
-the agent-facing assemblies. See [dev setup](../dev-setup.md).
+Shared source that is not a domain contract — currently
+[src/Shared/LocalSettingsFileExtensions.cs](../../src/Shared/LocalSettingsFileExtensions.cs) and
+[src/Shared/EndpointUrl.cs](../../src/Shared/EndpointUrl.cs) — is compiled into each host by path
+rather than packaged, so it can never be reached from the agent-facing assemblies. See
+[dev setup](../dev-setup.md). `EndpointUrl` belongs there because a rule about URL composition is
+neither domain vocabulary nor I/O; both trusted hosts use it, and two copies would eventually
+disagree — silently, by calling the wrong endpoint.
 
 All package versions live in [Directory.Packages.props](../../Directory.Packages.props)
 (central package management with transitive pinning), and all shared build properties in

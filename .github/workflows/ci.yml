@@ -7,6 +7,11 @@ on:
 
 # One gate for PRs and for merges to main, so the two can never drift.
 # Runs the same three commands AGENTS.md requires locally: build, test, format.
+#
+# This workflow is deliberately NOT filtered by `paths`. Its job is the required status check
+# "Build, test, format" in the main ruleset, and a filtered workflow reports no status at all on
+# an unmatched change — which would leave a required check permanently pending and block the
+# merge. The image check moved to images.yml precisely because it may be filtered.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

@@ -1,5 +1,13 @@
 {
   "version": "0.2.0",
+  "inputs": [
+    {
+      "id": "githubRepo",
+      "type": "promptString",
+      "description": "owner/name of the repository to mint a GitHub App token for. The owner must match the configured installation; only the name is sent to GitHub.",
+      "default": "forge-fleet/forge-fleet"
+    }
+  ],
   "configurations": [
     {
       "name": "ControlPlane",
@@ -80,7 +88,11 @@
       "request": "launch",
       "preLaunchTask": "build",
       "program": "${workspaceFolder}/artifacts/bin/ForgeFleet.Integrations/debug/ForgeFleet.Integrations.dll",
-      "args": [],
+      "args": [
+        "issue",
+        "--repo",
+        "${input:githubRepo}"
+      ],
       "cwd": "${workspaceFolder}/src/ForgeFleet.Integrations",
       "console": "integratedTerminal"
     },

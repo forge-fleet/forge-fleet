@@ -10,19 +10,21 @@ conflicts with an accepted ADR, the ADR wins and this file is wrong.
 
 ## Current state — read this before writing code
 
-The repository is a **skeleton**. Do not assume a feature exists because the spec
-describes it.
+The repository is a **skeleton plus the M0 PoC**. Do not assume a feature exists because
+the spec describes it.
 
-| Area                           | Actual state                                                                                                                           |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                              |
+| Area                           | Actual state                                                                                                                                                                                                                        |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                                                                                                                           |
 | `src/ForgeFleet.ControlPlane`  | Command submission (`POST /v1/agent-runs/{id}/commands`) persisted in PostgreSQL with a transactional outbox. Development-only JWT authentication; no production issuer/authorization, scheduler, run creation, or outbox consumer. |
-| `src/ForgeFleet.LlmGateway`    | Stub. `healthz` and `501` only. Reads provider config; no proxy, no metering.                                                          |
-| `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                         |
-| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                |
-| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                     |
-| `src/ForgeFleet.Integrations`  | Stub. Prints a line.                                                                                                                   |
-| Deployment                     | **None.** No Dockerfile, no Helm chart, no manifests.                                                                                  |
+| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. No streaming, no project attribution, in-memory grants.                                                   |
+| `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                                                                                                                      |
+| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                                                                                                             |
+| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                                                                                                                  |
+| `src/ForgeFleet.Integrations`  | **PoC.** GitHub App installation tokens: RS256 App JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                 |
+| `images/gateway`               | **PoC.** Digest-pinned multi-arch (amd64/arm64) gateway image, non-root. Verified by `scripts/m0/verify-multiarch.sh`. Pins are digest-only; run `scripts/m0/check-base-images.sh` to see whether a tag has moved since the pin.    |
+| `images/buildkit-sandbox`      | **PoC.** Rootless BuildKit profile + isolation assertions. Verified by `scripts/m0/verify-buildkit-sandbox.sh`.                                                                                                                     |
+| Deployment                     | **None.** No Helm chart, no manifests, no K3s wiring.                                                                                                                                                                               |
 
 SPEC §27 tracks contract status. Keep it honest: **do not claim a capability works in
 documentation, comments, or commit messages unless something tests it.**
@@ -36,8 +38,12 @@ src/ForgeFleet.LlmGateway     trusted cloud: budget enforcement, metering
 src/ForgeFleet.Worker         trusted cluster: leases, namespace lifecycle
 src/ForgeFleet.Workspace.Api  trusted cluster: fixed-template workspace operations
 src/ForgeFleet.Workspace.Cli  agent-facing CLI
-src/ForgeFleet.Integrations   GitHub App / Telegram; separate process for credentials
+src/ForgeFleet.Integrations   GitHub App token minting; separate process for credentials
+images/gateway                PoC gateway image, multi-arch
+images/buildkit-sandbox       Rootless BuildKit profile + isolation assertions
+scripts/m0                    Reproducible M0 gate checks
 src/Shared                    source files compiled into hosts, not a package
+                              (LocalSettingsFileExtensions, EndpointUrl)
 tests/unit/                   xUnit
 ```
 
@@ -53,9 +59,27 @@ dotnet format ForgeFleet.sln --verify-no-changes
 
 All three must be clean before you call work done. Build output goes to `artifacts/`.
 
+The M0 PoC checks need Docker but no cluster or credential:
+
+```bash
+./scripts/m0/verify-multiarch.sh          # gateway image for amd64 + arm64, manifest inspected
+./scripts/m0/verify-buildkit-sandbox.sh   # rootless builder, isolation assertions, negative controls
+./scripts/m0/check-base-images.sh         # are the digest pins still the current tag?
+```
+
+What those gates did and did not demonstrate is recorded in [docs/m0-poc.md](docs/m0-poc.md).
+
 CI runs the same three commands — with coverage collected — on every pull request and on
 every push to `main`, so a green local run means a green pipeline. The gate lives in
 [.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all.
+
+**`ci.yml` must never gain a `paths` filter.** Its job, "Build, test, format", is the required
+status check in the `main` ruleset. A filtered workflow reports no status on an unmatched change,
+so a required check would sit pending forever and block the merge. Expensive work that only
+matters for some changes goes in its own workflow with its own filter — the multi-arch image check
+is [.github/workflows/images.yml](.github/workflows/images.yml) for exactly that reason. A new
+filtered workflow must not be added to the ruleset's required checks unless it also runs on every
+change.
 
 ## Non-negotiable rules
 
@@ -69,10 +93,17 @@ every push to `main`, so a green local run means a green pipeline. The gate live
    project, only the keys that project needs) or in user-secrets; see
    [docs/dev-setup.md](docs/dev-setup.md). Never print a key, echo it in an endpoint, or
    log it.
-4. **The upstream model key never reaches an agent.** Agents get an opaque
+4. **Services are stateless. Request state belongs in PostgreSQL.** Every service runs as
+   several instances behind a load balancer, so a field on a singleton, a `static`
+   dictionary, `IMemoryCache`, or a `ConcurrentDictionary` of live state is a bug, not an
+   optimization: the next request may land on another instance and see a different ledger.
+   Persist to PostgreSQL and make each read-modify-write one transaction with the row locked.
+   The only permitted in-process state is a cache that is *derivable* from the database and
+   whose loss changes no decision — and even then, prefer not having one.
+5. **The upstream model key never reaches an agent.** Agents get an opaque
    attempt-scoped token (SPEC LLM-01). Do not shortcut this "just for the PoC".
-5. **Security properties are not deferred.** SPEC §21: minimum security from day one.
-6. **Do not silently substitute behavior.** An unsupported steering mode, capability,
+6. **Security properties are not deferred.** SPEC §21: minimum security from day one.
+7. **Do not silently substitute behavior.** An unsupported steering mode, capability,
    or action returns an explicit error (SPEC §16.3). Never downgrade quietly.
 
 ## Domain rules that are easy to get wrong
@@ -92,6 +123,13 @@ re-deriving them:
   in-flight request cannot slip past a limit unnoticed.
 - **Unknown usage is never treated as free.** It is held at the reserved amount and
   surfaced through `UnknownInputTokens` / `UnknownOutputTokens`.
+- **Budget arithmetic is a pure function over an immutable snapshot.** `RunBudgetState`
+  returns a new state from `TryReserve` and `Settle`; the store persists it. Do not add
+  mutable accounting back onto a long-lived object — that is how two instances end up
+  disagreeing.
+- **A store operation that reads then writes is one atomic call.** `IGrantStore` exposes
+  `TryReserveAsync` rather than a getter and a setter, because a caller composing two calls
+  cannot be atomic across processes.
 - **`Accepted` means persisted, not executed.** `Applied` means the adapter applied the
   instruction, not that the agent complied.
 

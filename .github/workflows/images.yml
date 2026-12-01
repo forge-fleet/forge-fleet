@@ -1,0 +1,66 @@
+name: Image
+
+# Gate 3 of the M0 PoC: the gateway image must build for linux/amd64 and linux/arm64, and the
+# manifest must list both. See docs/m0-poc.md.
+#
+# This is a separate workflow from ci.yml for two reasons:
+#   1. It is expensive — two full .NET publishes inside Docker — and only matters when the image
+#      inputs change.
+#   2. It is deliberately filtered by `paths`, which means it reports no status on unrelated
+#      changes. That is only safe because it is NOT a required check in the main ruleset, so an
+#      unmatched run does not leave a merge permanently pending. If it ever becomes required,
+#      remove the `paths` filter or add an always-running aggregator job, or every PR that does
+#      not touch the image will be blocked.
+#
+# Keep this list in step with images/gateway/Dockerfile: it copies Directory.*.props, global.json,
+# the gateway and Contracts projects, and src/ generally.
+
+on:
+  pull_request:
+    paths:
+      - images/gateway/**
+      - scripts/m0/**
+      - src/ForgeFleet.LlmGateway/**
+      - src/ForgeFleet.Contracts/**
+      - src/Shared/**
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
+      - .github/workflows/images.yml
+  push:
+    branches: [main]
+    paths:
+      - images/gateway/**
+      - scripts/m0/**
+      - src/ForgeFleet.LlmGateway/**
+      - src/ForgeFleet.Contracts/**
+      - src/Shared/**
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
+      - .github/workflows/images.yml
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  multiarch:
+    name: Multi-arch image
+    runs-on: ubuntu-latest
+    # Two platforms, each a full restore and publish. Generous but bounded: a hang should fail
+    # rather than occupy a runner indefinitely.
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Verify the gateway image is multi-architecture
+        run: ./scripts/m0/verify-multiarch.sh
