@@ -22,6 +22,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0010](0010-github-app-installation-tokens.md)           | GitHub App installation tokens, minted outside the agent                       | Accepted (PoC)  |
 | [0011](0011-stateless-services-and-grant-persistence.md) | Stateless services; grant and budget state in PostgreSQL                       | Accepted        |
 | [0012](0012-crash-safe-in-flight-request-accounting.md)  | Crash-safe in-flight request accounting: leases with heartbeat and expiry      | Accepted (PoC)  |
+| [0013](0013-argocd-gitops.md)                            | Argo CD as the reference GitOps controller; controller-independent charts      | Proposed        |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -39,6 +40,11 @@ ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-str
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK
 authentication flow, and adapter capabilities, all recorded in [M0 evidence](../m0-poc.md).
 It is still unwritten, so it stays open rather than accepted.
+
+[ADR-0013](0013-argocd-gitops.md) records Argo CD as the single GitOps controller for the
+installation. It is Proposed, not Accepted, because nothing has been deployed; the design it
+constrains is in [infrastructure management](../architecture/infrastructure-management.md) and
+[the local macOS guide](../guides/local-macos-k3s.md).
 
 ## Template
 

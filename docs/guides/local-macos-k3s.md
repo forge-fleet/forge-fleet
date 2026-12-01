@@ -1,0 +1,440 @@
+# Local macOS / Lima / K3s infrastructure
+
+|              |                                                                                                                                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**   | Design specification and installation instructions, v0.1 — not executed on a real Mac                                                                                                                                                                                                     |
+| **Platform** | MacBook M3, 36 GiB RAM, Apple Silicon; Linux ARM64                                                                                                                                                                                                                                        |
+| **Checked**  | Documentation reviewed 2026-12-01; no run on a real Mac was performed                                                                                                                                                                                                                     |
+| **Spec**     | [§7 Topology](../../SPEC.md#7-deployment-topology-and-sizing) · [§17 Security](../../SPEC.md#17-security-and-managed-egress) · [§20.1 AC](../../SPEC.md#201-platform-ac)                                                                                                                  |
+| **Related**  | [Infrastructure management and GitOps](../architecture/infrastructure-management.md) · [SPEC §18 egress profiles](../../SPEC.md#18-egress-profiles-and-credentials) · [ADR-0009 BuildKit profile](../adr/0009-buildkit-sandbox-profile.md) · [ADR-0002 sandbox runtime](../adr/README.md) |
+
+This guide creates the local execution cluster used by the Forge Fleet Worker. Its place in the
+whole installation is described in
+[infrastructure management §2](../architecture/infrastructure-management.md#2-architecture-and-trust-boundaries).
+
+## 1. Goal and architectural decision
+
+The local Kubernetes cluster must be reproducible from configuration in Git, with no manual Linux
+install and no Docker Desktop. Lima manages the VM through the Apple Virtualization Framework
+(`vz`), Ubuntu Server provides Linux, and K3s provides Kubernetes and containerd. The cloud Forge
+Fleet Control Plane stays independent of the local Kubernetes control plane
+([SPEC §6](../../SPEC.md#6-system-context)).
+
+```mermaid
+flowchart TD
+    CP[Cloud Forge Fleet Control Plane]
+    subgraph Mac[MacBook M3 / macOS]
+        subgraph VM[Lima / VZ / Ubuntu ARM64]
+            subgraph K3s[K3s / containerd]
+                W[Forge Fleet Worker Controller]
+                A[Agent Pods]
+                B[BuildKit Jobs]
+                R[Internal OCI Registry]
+                E[Egress Proxy]
+                T[Test workloads / Playwright]
+                W --> A
+                W --> B
+                W --> T
+                B --> R
+                A --> E
+            end
+        end
+    end
+    W -->|Outbound HTTPS / mTLS| CP
+```
+
+The VM may be powered off; the task queue and control-plane state live in the cloud. The Worker
+Controller receives tasks over an outbound connection. Public access to the Kubernetes API is not
+required.
+
+### Tool choice
+
+| Tool          | Use                                                          |
+| ------------- | ------------------------------------------------------------ |
+| Lima          | Primary: declarative VM, CLI, VZ                             |
+| UTM           | Alternative when a GUI is needed                             |
+| Multipass     | Alternative Ubuntu VM automation                             |
+| Minikube/Kind | Quick Kubernetes experiments; not the primary execution pool |
+
+## 2. VM resources
+
+| Resource     | Initial configuration                                |
+| ------------ | ---------------------------------------------------- |
+| Architecture | aarch64 / linux/arm64                                |
+| CPU          | 8 vCPU (check the Mac's physical/logical core count) |
+| RAM          | 24 GiB, leaving about 12 GiB for macOS               |
+| Disk         | 150 GiB virtual capacity, if the SSD has room        |
+| OS           | Ubuntu Server 24.04 LTS ARM64                        |
+| Kubernetes   | K3s single node                                      |
+
+Inference runs in the cloud. The main VM load is builds, test applications, databases, and
+browsers. Under memory pressure, reduce the number of parallel tasks or the VM size. The virtual
+disk does not replace monitoring real free space on macOS.
+
+**Sizing caveat.** [SPEC §7](../../SPEC.md#7-deployment-topology-and-sizing) calls 32 GB RAM, 8
+vCPU, and 100 GB disk the smallest configuration expected to meet the
+[§19.1](../../SPEC.md#191-non-functional-targets-mvp-goals) target of two concurrent Dev attempts
+plus one PM/QA attempt. The 24 GiB above is a compromise that reserves macOS headroom; it is not
+validated against that target. Measure before relying on it.
+
+## 3. Repository structure
+
+```text
+forge-fleet/
+├── infrastructure/
+│   └── local/
+│       └── lima.yaml
+├── charts/
+├── deploy/
+│   ├── crds/
+│   └── policies/
+├── docs/
+│   └── guides/
+│       └── local-macos-k3s.md
+└── Makefile
+```
+
+Lima is the means of installing local infrastructure, not a dependency of Forge Fleet's business
+logic. The Helm charts must also work in existing Kubernetes clusters
+([SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach)). None of these paths
+exist in the repository yet; [AGENTS.md](../../AGENTS.md) records deployment as **none**.
+
+## 4. Prerequisites
+
+```bash
+uname -m                 # expect arm64
+sw_vers
+sysctl -n hw.logicalcpu
+df -h "$HOME"
+brew install lima kubectl helm
+limactl --version
+```
+
+Homebrew and a current supported macOS are assumed. Do not run agents with real credentials before
+[§9](#9-security-gate--required-before-running-agents) passes.
+
+## 5. Quick smoke test (not a working sandbox)
+
+```bash
+limactl start --name=forgefleet-smoke --vm-type=vz \
+  --cpus=4 --memory=8 --disk=50 --mount-none template:k3s
+limactl shell forgefleet-smoke sudo k3s kubectl get nodes
+limactl stop forgefleet-smoke
+limactl delete forgefleet-smoke
+```
+
+The ready-made template exists only to check compatibility. It may include developer conveniences
+that an isolated environment does not want. Use the YAML below for the real VM.
+
+## 6. Declarative Lima configuration
+
+Save the following block as `infrastructure/local/lima.yaml`.
+
+```yaml
+vmType: vz
+arch: aarch64
+cpus: 8
+memory: "24GiB"
+disk: "150GiB"
+
+images:
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
+    arch: aarch64
+
+mounts: []
+containerd:
+  system: false
+  user: false
+
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+
+portForwards:
+  - guestIP: "0.0.0.0"
+    guestIPMustBeZero: false
+    proto: any
+    ignore: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+      apt-get update
+      apt-get install -y curl ca-certificates jq
+      install -d -m 0755 /etc/rancher/k3s
+      cat > /etc/rancher/k3s/config.yaml <<'CONFIG'
+      write-kubeconfig-mode: "0600"
+      disable:
+        - traefik
+        - servicelb
+      secrets-encryption: true
+      CONFIG
+      if ! command -v k3s >/dev/null 2>&1; then
+        installer=$(mktemp)
+        trap 'rm -f "$installer"' EXIT
+        curl --fail --silent --show-error --location https://get.k3s.io -o "$installer"
+        INSTALL_K3S_CHANNEL=stable sh "$installer"
+      fi
+      systemctl enable --now k3s
+```
+
+**Rationale.** No host mounts, no SSH agent forwarding, and no automatic application port
+forwarding: `guestIPMustBeZero: false` matters because since Lima v2.0 the default is `true` when
+`guestIP` is `0.0.0.0`, and the catch-all rule would then miss ports bound to `127.0.0.1` or `::1`
+and still forward them. containerd is installed by K3s itself. Traefik and ServiceLB are disabled so
+no unnecessary external endpoints appear. The built-in local-path provisioner and the NetworkPolicy
+controller stay enabled — the latter is what makes [§9.2](#92-kubernetes-isolation) enforceable.
+SSH for managing Lima remains available.
+
+The bootstrap above uses a mutable Ubuntu image URL and the K3s `stable` channel. For a reproducible
+release, pin a verified image SHA-256 (`digest: "sha256:..."` under `images`) and an exact K3s
+version (`INSTALL_K3S_VERSION` instead of `INSTALL_K3S_CHANNEL`), and verify the installer and
+release artifacts. Do not invent checksums or versions. Lima's alternative `plain: true` turns off
+extra conveniences including the guest agent; this guide chooses an explicit parameter set instead,
+to keep standard VM management.
+
+### Creating the VM
+
+```bash
+limactl start --name=forgefleet infrastructure/local/lima.yaml
+limactl shell forgefleet sudo k3s kubectl wait \
+  --for=condition=Ready node --all --timeout=180s
+limactl shell forgefleet sudo k3s kubectl get pods -A
+```
+
+To start an existing instance again: `limactl start forgefleet`. Changing the YAML in Git does not
+apply automatically to an existing VM; use `limactl edit` or a controlled recreate after a backup.
+
+## 7. Makefile
+
+Save as the repository root `Makefile`. Recipe lines start with a TAB.
+
+```makefile
+VM_NAME ?= forgefleet
+VM_CONFIG ?= infrastructure/local/lima.yaml
+K := limactl shell $(VM_NAME) sudo k3s kubectl
+
+.PHONY: vm-create vm-start vm-stop vm-status vm-shell vm-delete \
+        k8s-status k8s-pods k8s-events k8s-ready doctor
+
+vm-create:
+	limactl start --name=$(VM_NAME) $(VM_CONFIG)
+
+vm-start:
+	limactl start $(VM_NAME)
+
+vm-stop:
+	limactl stop $(VM_NAME)
+
+vm-status:
+	limactl list
+
+vm-shell:
+	limactl shell $(VM_NAME)
+
+vm-delete:
+	@test "$(CONFIRM)" = "yes" || (echo 'Destructive: use make vm-delete CONFIRM=yes'; exit 1)
+	limactl delete $(VM_NAME)
+
+k8s-status:
+	$(K) get nodes -o wide
+
+k8s-pods:
+	$(K) get pods -A
+
+k8s-events:
+	$(K) get events -A --sort-by=.metadata.creationTimestamp
+
+k8s-ready:
+	$(K) wait --for=condition=Ready node --all --timeout=180s
+
+doctor:
+	limactl list
+	limactl shell $(VM_NAME) uname -m
+	limactl shell $(VM_NAME) df -h /
+	limactl shell $(VM_NAME) free -h
+	limactl shell $(VM_NAME) sudo systemctl is-active k3s
+	$(K) get nodes -o wide
+```
+
+```bash
+make vm-create
+make k8s-ready
+make doctor
+make vm-stop
+make vm-start
+```
+
+`make vm-delete CONFIRM=yes` is destructive: it deletes the VM and its local data. Stop tasks, save
+results, and take a backup first.
+[Infrastructure management §4](../architecture/infrastructure-management.md#4-bootstrap-who-runs-what-and-when)
+adds the bootstrap-level targets that are not part of this guide.
+
+## 8. Cluster management
+
+By default the Kubernetes API is used inside the VM:
+
+```bash
+limactl shell forgefleet sudo k3s kubectl get namespaces
+limactl shell forgefleet sudo k3s kubectl get nodes -o wide
+limactl shell forgefleet sudo journalctl -u k3s -n 100 --no-pager
+```
+
+For K9s, Headlamp, or a Mac-side kubectl, set up a separate SSH local-forward from a Mac port to the
+VM API (guest `6443`). Use the SSH configuration printed by `limactl show-ssh forgefleet`, forward
+for example `16443 → 127.0.0.1:6443`, and point a separate local kubeconfig at `https://127.0.0.1:16443`;
+verify TLS and never disable certificate checking. Keep the K3s administrative kubeconfig at mode
+`0600` outside Git, prefer limited credentials for daily work, and never hand it to an agent. For
+the MVP, kubectl through `limactl shell` is enough — the tunnel is optional.
+
+## 9. Security gate — required before running agents
+
+**A created VM is not yet a secured environment.** VZ/NAT does not stop the guest from reaching
+macOS, the LAN, or the public internet. A namespace is not a VM-level security boundary
+([SPEC §8](../../SPEC.md#8-trust-boundaries)).
+
+### 9.1 External isolation
+
+- Configure a firewall outside the untrusted guest runtime (on the host or on a dedicated network
+  gateway) that blocks the VM from the LAN, host services, link-local, and metadata endpoints.
+  Account for IPv4, IPv6, the host gateway address, and Lima's actual network model.
+- Allow only the bootstrap/management egress you need, then apply strict operating policy. Do not
+  treat the generic macOS firewall as sufficient without tests.
+- Do not attach shared folders, an SSH agent, personal Git credentials, or a Docker socket.
+- Do not publish the Kubernetes API, registry, or workspace endpoints to the internet.
+- Choose the exact host firewall configuration in a separate ADR after testing Lima's network
+  backend and routes on a real Mac. It is not implemented by this YAML.
+
+### 9.2 Kubernetes isolation
+
+For each workspace namespace the controller creates default-deny ingress/egress, a ResourceQuota, a
+LimitRange, and Pod Security Admission labels. Example, **for ordinary agent workloads only**:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: forgefleet-sandbox-test
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: forgefleet-sandbox-test
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+```
+
+Then add narrow allow policies for the Workspace API, the LLM Gateway, the egress proxy, the
+required DNS, and the current workspace's services. Every agent Pod must run with
+`automountServiceAccountToken: false`, non-root, `allowPrivilegeEscalation: false`,
+`capabilities.drop: [ALL]`, and `seccompProfile.type: RuntimeDefault`, and without privileged,
+`hostPath`, `hostNetwork`, `hostPID`, or a runtime socket
+([SPEC §17 SEC-02](../../SPEC.md#17-security-and-managed-egress)).
+
+BuildKit and Chromium may need special security profiles. Do not weaken the shared namespace to
+privileged for compatibility: create a separate controlled execution profile/namespace with minimal
+exceptions, test the risks, and restrict its network. A separate VM for the builder is an option.
+Never give agents the right to change policy or create arbitrary PodSpecs.
+
+### 9.3 Egress
+
+NetworkPolicy limits network endpoints, not URL/domain allowlists. Forge Fleet needs an egress proxy
+(for example Squid) with default deny, destination checks, and managed profiles
+([SPEC §18](../../SPEC.md#18-egress-profiles-and-credentials)). An agent must not bypass the proxy
+through direct connections, DNS tunnels, or node-local services. `HTTP_PROXY` / `HTTPS_PROXY` are
+convenience, not a security boundary. Registry pulls are performed by containerd on the node and
+therefore need a separate policy.
+
+### 9.4 Acceptance tests
+
+- [ ] From the Mac, the VM has no home-directory mounts and no SSH agent forwarding.
+- [ ] `limactl list` and `kubectl get nodes` show a healthy ARM64 VM/cluster.
+- [ ] A restricted test Pod without network permissions cannot reach an external address by IP,
+      by DNS name, over IPv6 (if available), the Kubernetes API, the node address, or macOS/LAN
+      services.
+- [ ] A test run inside the VM separately confirms the external firewall blocks forbidden LAN/host
+      endpoints.
+- [ ] An allowed site works through the proxy; a forbidden site and a direct connection do not;
+      redirects and DNS are checked.
+- [ ] A privileged Pod and a `hostPath` Pod are rejected by admission policy in the agent
+      namespace.
+- [ ] An agent cannot read Kubernetes Secrets or change a NetworkPolicy.
+- [ ] Other workspaces are unreachable; an allowed local test service is reachable.
+- [ ] Quota and deadline bound resources and execution time.
+- [ ] Registry push/pull, BuildKit, and browser isolation are checked on ARM64.
+
+Run the checks against controlled test endpoints with known reachability; a random timeout by
+itself does not prove a policy is in force. Until the security gate passes, use only trusted test
+workloads without real secrets.
+
+## 10. Next Forge Fleet installation stages
+
+These map onto the phases in [infrastructure management §14](../architecture/infrastructure-management.md#14-implementation-roadmap)
+and [SPEC §21](../../SPEC.md#21-roadmap).
+
+1. Worker Controller and the secured outbound connection to the cloud Control Plane.
+2. Workspace API, RBAC, quota, and lifecycle controllers.
+3. Egress proxy and managed access profiles.
+4. Internal OCI registry with TLS, a PVC, and scoped push/pull credentials. The address must
+   resolve from both Pods and nodes; configure `/etc/rancher/k3s/registries.yaml` if needed.
+5. An isolated BuildKit, then Agent Supervisor and Copilot CLI images.
+6. Playwright browser and test environments.
+7. An end-to-end acceptance test of the full build–deploy–test–cleanup cycle.
+
+Helm charts, CRDs, proxy configuration, the firewall, and the registry are not implemented by this
+guide. They are later repository artifacts.
+
+## 11. Operations and recovery
+
+- Before powering the Mac off, drain the worker, finalize or save active tasks, then
+  `make vm-stop`.
+- After startup the worker reconciles with the cloud; lost leases and attempts must not lead to
+  duplicated operations ([SPEC §11.3](../../SPEC.md#113-leases-and-fencing)).
+- To keep working with the lid open you can use `caffeinate -i` on macOS; it does not guarantee
+  operation with the lid closed, on power loss, or across a reboot. Starting the VM
+  automatically is a separate task (launchd or a user-login policy).
+- Keep configuration in Git and secrets outside it. Back up the K3s datastore, server token, PVCs,
+  registry, and worker state. On single-node K3s with SQLite, take a consistent copy of the
+  datastore and token; for embedded etcd use its snapshot mechanism. Verify a restore, not only the
+  creation of a backup ([SPEC §19](../../SPEC.md#19-reliability-data-and-operations)).
+- Test Lima, Ubuntu, and K3s updates on a scratch VM. Pin versions, keep a changelog, and back up
+  before changes.
+- Do not treat the local registry as long-term storage for release images; publish release
+  artifacts separately when needed.
+
+## 12. Infrastructure milestone exit criterion
+
+A new developer can start from a clean checkout, create an ARM64 VM, get a Ready node, confirm the
+absence of host mounts, pass the network and admission tests, and stop and start the VM without
+losing the expected state. Only after that does the execution pool accept untrusted coding agents
+with temporary credentials. This is the local half of
+[AC-10 Install](../../SPEC.md#201-platform-ac).
+
+## 13. Official sources
+
+- [Lima configuration](https://lima-vm.io/docs/config/)
+- [Lima templates](https://lima-vm.io/docs/templates/)
+- [Lima start](https://lima-vm.io/docs/reference/limactl_start/)
+- [Lima port forwarding](https://lima-vm.io/docs/config/port/)
+- [Lima filesystem mounts](https://lima-vm.io/docs/config/mount/)
+- [Lima plain mode](https://lima-vm.io/docs/config/plain/)
+- [K3s server configuration](https://docs.k3s.io/cli/server)
+- [K3s networking](https://docs.k3s.io/networking/networking-services)
+- [K3s secrets encryption](https://docs.k3s.io/security/secrets-encryption)
+- [K3s private registry](https://docs.k3s.io/installation/private-registry)
+- [Kubernetes NetworkPolicy](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+- [Kubernetes Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/)
+
+**Open decisions:** exact versions and checksums, the host firewall, resource tuning, the BuildKit
+security context, registry storage, and automatic start when the Mac powers on. This configuration
+is a baseline, not a certified sandbox.

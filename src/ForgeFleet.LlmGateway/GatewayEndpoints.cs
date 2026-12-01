@@ -78,11 +78,12 @@ public static class GatewayEndpoints
     }
 
     /// <summary>Metered records for an attempt, without prompt or response bodies. SPEC LLM-05.</summary>
-    private static IResult GetUsageAsync(
+    private static async Task<IResult> GetUsageAsync(
         string attemptId,
         HttpRequest http,
         IOptions<GatewayOptions> options,
-        IUsageRecorder usage)
+        IUsageRecorder usage,
+        CancellationToken cancellationToken)
     {
         if (!OperatorAuthorized(http, options.Value.OperatorToken))
         {
@@ -92,15 +93,7 @@ public static class GatewayEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        if (usage is not InMemoryUsageRecorder recorder)
-        {
-            return Results.Problem(
-                title: "Usage not readable",
-                detail: "This Gateway records usage to a sink that cannot be queried.",
-                statusCode: StatusCodes.Status501NotImplemented);
-        }
-
-        var records = recorder.Records.Where(r => r.AttemptId == attemptId).ToArray();
+        var records = await usage.ReadAsync(attemptId, cancellationToken).ConfigureAwait(false);
         return Results.Ok(records);
     }
 

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using ForgeFleet.Contracts.Llm;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -465,5 +466,55 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         Assert.Contains("Succeeded", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("\"ping\"", body, StringComparison.Ordinal);
         Assert.DoesNotContain("hello", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(GatewayFactory.ProviderApiKey, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UsageIsVisibleToASecondGatewayInstance()
+    {
+        // The rule AGENTS.md states: request state lives in PostgreSQL, so a record written on one
+        // instance must be readable on another. An in-process recorder passes the single-instance
+        // test above and fails this one, which is why it exists. SPEC LLM-05, ADR-0011.
+        using var writer = new GatewayFactory(fixture);
+        var grant = await writer.MintAsync(attemptId: "attempt-shared-usage");
+        using var agent = writer.CreateAgentClient(grant.Token);
+        writer.Provider.RespondSuccess(promptTokens: 31, completionTokens: 7);
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // A separate host against the same database; nothing is shared except PostgreSQL.
+        using var reader = new GatewayFactory(fixture);
+        using var operatorClient = reader.CreateClient();
+        using var usage = new HttpRequestMessage(HttpMethod.Get, "/v1/usage/attempt-shared-usage");
+        usage.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+        using var usageResponse = await operatorClient.SendAsync(usage);
+        usageResponse.EnsureSuccessStatusCode();
+
+        // The Gateway writes enums as names, so the reader has to agree or every status fails.
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        options.Converters.Add(new JsonStringEnumConverter());
+        var records = await usageResponse.Content.ReadFromJsonAsync<ModelRequestRecord[]>(options);
+        var record = Assert.Single(records!);
+        Assert.Equal(31, record.InputTokens);
+        Assert.Equal(7, record.OutputTokens);
+        Assert.False(record.UsageEstimated);
+        Assert.Equal(ModelRequestStatus.Succeeded, record.Status);
+    }
+
+    [Fact]
+    public async Task UnknownAttemptUsage_IsAnEmptyListNotAnError()
+    {
+        using var factory = new GatewayFactory(fixture);
+        using var operatorClient = factory.CreateClient();
+        using var usage = new HttpRequestMessage(HttpMethod.Get, "/v1/usage/never-metered");
+        usage.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+
+        using var response = await operatorClient.SendAsync(usage);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        options.Converters.Add(new JsonStringEnumConverter());
+        Assert.Empty((await response.Content.ReadFromJsonAsync<ModelRequestRecord[]>(options))!);
     }
 }

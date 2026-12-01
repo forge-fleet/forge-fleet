@@ -44,13 +44,16 @@ public sealed class PostgresGrantFixture : IAsyncLifetime
     public PostgresGrantStore CreateStore() =>
         new(new PooledContextFactory(ConnectionString), new GrantLeaseOptions());
 
+    /// <summary>The real usage recorder, so a test reads back what a deployment would.</summary>
+    public PostgresUsageRecorder CreateUsageRecorder() => new(new PooledContextFactory(ConnectionString));
+
     public async Task ResetAsync()
     {
         await using var db = CreateContext();
         // Claims cascade from grants, but truncating both with CASCADE keeps the reset independent
-        // of foreign-key ordering.
+        // of foreign-key ordering. Usage has no foreign key to the grant, so it is truncated too.
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE TABLE llm_gateway.llm_grant_claims, llm_gateway.llm_grants CASCADE;");
+            "TRUNCATE TABLE llm_gateway.llm_usage_records, llm_gateway.llm_grant_claims, llm_gateway.llm_grants CASCADE;");
     }
 
     /// <summary>

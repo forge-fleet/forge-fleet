@@ -249,6 +249,12 @@ privileged daemon container. What these prove, and what they do not, is in
 - [ADR index](adr/README.md) — architectural decisions, starting with
   [ADR-0001](adr/0001-dotnet-modular-monolith.md) on the project layout
 - [M0 evidence](m0-poc.md) — what the proof of concept demonstrated, and what it did not
+- [Infrastructure management](architecture/infrastructure-management.md) — designed GitOps and
+  installation layer; nothing in it is deployed
+- [Local macOS/K3s guide](guides/local-macos-k3s.md) — design for the single-machine execution
+  cluster
+- [Threat model](security/threat-model.md) — assets, trust boundaries, and which controls actually
+  exist
 - [SPEC.md](../SPEC.md) — the requirements this repository implements
 
 When editing a document, check by hand that every relative link resolves from that file's

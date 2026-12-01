@@ -16,7 +16,7 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201140348_GrantLeaseClaims";
+    public override string LastMigrationId => "20261201145307_PersistedUsageRecords";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -121,6 +121,56 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("AttemptId");
 
                 b.ToTable("llm_grants", "llm_gateway");
+            });
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.UsageRecord", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(id);
+
+                b.Property<string>("AttemptId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<long>("InputTokens")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("LatencyMilliseconds")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Model")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<long>("OutputTokens")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset>("RecordedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("RequestId")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<bool>("UsageEstimated")
+                    .HasColumnType("boolean");
+
+                b.HasKey("Id");
+
+                b.HasIndex("AttemptId", "Id");
+
+                b.ToTable("llm_usage_records", "llm_gateway");
             });
 
         modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantClaimRecord", b =>

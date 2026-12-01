@@ -74,7 +74,11 @@ builder.Services.AddSingleton<IGrantStore>(services =>
 
     return new PostgresGrantStore(factory, lease);
 });
-builder.Services.AddSingleton<IUsageRecorder, InMemoryUsageRecorder>();
+// Usage is metering evidence, queried on whichever instance answers. An in-process recorder would
+// make that answer depend on the load balancer, so it is the same shared PostgreSQL store the
+// grants use. SPEC LLM-05, AGENTS rule 4, ADR-0011.
+builder.Services.AddSingleton<IUsageRecorder>(services =>
+    new PostgresUsageRecorder(services.GetRequiredService<IDbContextFactory<GrantDbContext>>()));
 builder.Services.AddSingleton<GrantService>();
 builder.Services.AddSingleton<GatewayService>();
 
