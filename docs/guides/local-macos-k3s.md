@@ -297,13 +297,21 @@ Kubernetes NetworkPolicy is per-namespace and asynchronous: a namespace created 
 objects exist has no enforcement at all. The node ruleset denies workload egress regardless of
 namespace state, so a fresh workspace is closed the moment a pod starts.
 
+**A fresh VM is already closed.** The provisioner writes the ruleset and its unit, loads the table,
+and enables the unit before K3s starts, so `make vm-create` produces a node that denies workload
+egress with no manual step. `make egress` re-applies it after an edit; `make egress-check` proves it
+discriminates.
+
 ```bash
-make egress        # install infrastructure/local/forge-egress.nft and the unit that reloads it
+make egress        # re-install the ruleset and restart the unit
 make egress-check  # prove it discriminates (see below)
 ```
 
-The ruleset is [infrastructure/local/forge-egress.nft](../../infrastructure/local/forge-egress.nft),
-the single source of truth. It polices only traffic sourced from the flannel pod CIDR, so node
+The readable source is [infrastructure/local/forge-egress.nft](../../infrastructure/local/forge-egress.nft).
+Lima's provisioner cannot read a host path (`file:` is URL-only), so the same ruleset is inlined into
+[lima.yaml](../../infrastructure/local/lima.yaml) for first boot. `make lima-egress-check` fails if
+the two ever differ, which is what keeps a firewall from silently diverging from its documented
+policy. It polices only traffic sourced from the flannel pod CIDR, so node
 image pulls and the node's own resolver keep working. Allowed: return traffic, pod-to-pod,
 pod-to-Service, cluster DNS, and the node address. Everything else is dropped and logged at a
 bounded rate.
