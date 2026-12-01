@@ -534,11 +534,11 @@ alongside M1–M3; P6 lands with M5. The SPEC roadmap remains authoritative for 
 | P6    | Public installer and installation profiles    | An external user installs without a private repository |
 
 For the MVP keep monitoring minimal; Prometheus/Grafana stay optional until there are resource
-measurements. The initial Mac VM suggestion is 24 GiB RAM, 8 vCPU, and 150 GiB disk, subject to
-actual CPU and disk behaviour. **That is below the 32 GB reference profile in
+measurements. The initial Mac VM suggestion is 16 GiB RAM, 8 vCPU, and 150 GiB disk, subject to
+actual CPU, disk, and K3s behaviour. **That is well below the 32 GB reference profile in
 [SPEC §7](../../SPEC.md#7-deployment-topology-and-sizing)**, which the spec calls the smallest
 configuration expected to meet the [§19.1](../../SPEC.md#191-non-functional-targets-mvp-goals)
-target; treat 24 GiB as a compromise to be measured, not as a validated size. Set cluster-wide
+target; treat 16 GiB as a compromise to be measured, not as a validated size. Set cluster-wide
 quota and storage budgets from measurements. Argo CD may be installed from P1 if desired; do not
 defer security for GitOps convenience.
 

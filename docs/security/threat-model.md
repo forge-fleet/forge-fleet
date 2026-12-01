@@ -91,7 +91,7 @@ Each row names the threat, the control, and its real status. "Design" means spec
 
 - Kernel-level container escapes and hardware attacks. [§8](../../SPEC.md#8-trust-boundaries) states
   no guarantee against them, and the K3s VM is the outer barrier, not a certified sandbox
-  ([local guide §12](../guides/local-macos-k3s.md#12-infrastructure-milestone-exit-criterion)).
+  ([local guide §13](../guides/local-macos-k3s.md#13-infrastructure-milestone-exit-criterion)).
 - The Control Plane's authorization model beyond Development, because it does not exist.
 - Anything the platform does not run: the model provider's own security, GitHub's, or the cloud
   host's.
