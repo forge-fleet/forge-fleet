@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# One gate for PRs and for merges to main, so the two can never drift.
+# Runs the same three commands AGENTS.md requires locally: build, test, format.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build-test:
+    name: Build, test, format
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          # Keyed on the only file that carries package versions (AGENTS.md rule 1).
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Restore
+        run: dotnet restore ForgeFleet.sln
+
+      - name: Build (warnings are errors)
+        run: dotnet build ForgeFleet.sln -warnaserror --no-restore
+
+      - name: Verify formatting
+        run: dotnet format ForgeFleet.sln --verify-no-changes --no-restore
+
+      - name: Test
+        run: >
+          dotnet test ForgeFleet.sln
+          --no-build
+          --logger "trx;LogFileName=test-results.trx"
+          --results-directory artifacts/test-results
+          --collect:"XPlat Code Coverage"
+
+      # Keep evidence from failed runs; a green run needs no artifacts.
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: artifacts/test-results
+          if-no-files-found: ignore
