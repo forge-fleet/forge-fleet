@@ -1,0 +1,47 @@
+# Default values for the Forge Fleet platform foundation chart (P1).
+#
+# Everything here is a starting point to be measured on a real installation, not a
+# validated size. See docs/architecture/infrastructure-management.md §14 and the
+# 16 GiB caveat in §15: the reference profile in SPEC §7 is 32 GB, and this VM is
+# half that, so quotas below assume a single small node.
+
+# Namespaces the platform owns. Each is created with the Pod Security labels below;
+# attempt namespaces are NOT here — the Worker creates those at runtime (§7).
+namespaces:
+  # Trusted platform components: Worker, Workspace API, egress proxy, registry.
+  platform:
+    name: platform
+    podSecurity: restricted
+  # Reserved for the control-plane-adjacent helpers that must run privileged to set
+  # up networking. Kept separate so `restricted` everywhere else stays meaningful.
+  system:
+    name: platform-system
+    podSecurity: baseline
+
+# Resource limits for the platform namespace. Sized for a 16 GiB node that must also
+# hold kube-system and one or two attempts; raise after measuring (§14).
+platformQuota:
+  enabled: true
+  requestsCpu: "2"
+  requestsMemory: 4Gi
+  limitsCpu: "4"
+  limitsMemory: 8Gi
+  pods: "40"
+
+# Per-container defaults applied to every pod in the platform namespace, so a
+# container that forgets to set limits still gets a bounded one.
+limitRange:
+  enabled: true
+  defaultRequestCpu: 100m
+  defaultRequestMemory: 128Mi
+  defaultCpu: "1"
+  defaultMemory: 1Gi
+
+# Default-deny networking for the platform namespace. Allowed peers are added by the
+# charts that own them (egress proxy, registry, Worker), not here.
+networkPolicy:
+  enabled: true
+
+# Labels merged into every object this chart creates. Useful for Argo CD tracking and
+# for the "who owns this" question in §6; never used to carry dynamic state.
+commonLabels: {}

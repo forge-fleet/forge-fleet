@@ -10,7 +10,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
 
 .PHONY: vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
-        tunnel kubeconfig context kubectl
+        tunnel kubeconfig context kubectl egress egress-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -26,6 +26,15 @@ kubeconfig:
 # kubeconfig still points at LOCAL_PORT and works again once this runs.
 tunnel:
 	./scripts/local/tunnel.sh
+
+# Apply the workload egress allowlist (SPEC 9.1) and enable the unit that reloads
+# it after a restart. Re-run after editing infrastructure/local/forge-egress.nft.
+egress: kubeconfig
+	./scripts/local/egress.sh
+
+# Prove the allowlist discriminates: internet and LAN must time out, DNS must work.
+egress-check:
+	./scripts/local/egress-check.sh
 
 # Show or switch the active kubectl context.
 context:

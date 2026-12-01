@@ -87,7 +87,8 @@ Control Plane and LLM Gateway are trusted wherever they run
 
 `charts/` and `docs/` follow [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach).
 `infrastructure/` is an addition this document proposes; SPEC §22 does not name a bootstrap
-location.
+location. `infrastructure/local/` exists today (the Lima VM and the node egress allowlist);
+`infrastructure/bootstrap`, `gitops`, and `profiles` are still design.
 
 ### 3.1 Public product monorepo
 
@@ -409,6 +410,36 @@ isolated Playwright Pod. No Kubernetes API token reaches the agent or a preview 
 ([SPEC §13](../../SPEC.md#13-build-services-and-deployment),
 [§14.2](../../SPEC.md#142-browser-and-testing)). The workspace build/deploy specification is still
 to be written.
+
+## 9.1 Platform foundation chart (P1)
+
+`charts/forgefleet` is the first chart: it installs the platform foundation and nothing else.
+
+| File                          | What it creates                                                                     |
+| ----------------------------- | ----------------------------------------------------------------------------------- |
+| `templates/namespaces.yaml`   | The long-lived namespaces with Pod Security Admission `enforce`/`audit`/`warn` labels |
+| `templates/resourcequota.yaml`| A CPU/memory/pod quota on the platform namespace                                    |
+| `templates/limitrange.yaml`   | Per-container default requests and limits, so a container without limits is bounded  |
+| `templates/networkpolicy.yaml`| `default-deny` for the platform namespace                                           |
+| `templates/_helpers.tpl`      | Shared labels and the Pod Security label block                                      |
+
+Run it with `helm install forgefleet charts/forgefleet`, or let Argo CD render it (P2). It is
+deliberately **not** an Argo `Application` and carries no sync-wave annotation: the workload
+manifests stay plain Helm so the same chart installs into a cluster with no GitOps controller
+([ADR-0013](../adr/0013-argocd-gitops.md)).
+
+Two boundaries are deliberate:
+
+- **Attempt namespaces are not here.** The Worker creates one per attempt at runtime from a fixed
+  template ([§7](#7-runtime-creating-a-workspace)). A namespace per workspace in Git would turn
+  every attempt into a Git change.
+- **The chart does not add allow rules.** The platform namespace is default-deny, so a pod there
+  has no network — including DNS — until the chart that owns a peer (egress proxy, registry,
+  Worker) adds it. That keeps ownership with one chart per object ([§6](#6-ownership-and-source-of-truth)).
+
+The Kubernetes layer here complements the node allowlist in
+[the local guide](../guides/local-macos-k3s.md#91-external-isolation); neither replaces the other.
+NetworkPolicy is per-namespace and asynchronous, the node ruleset is neither.
 
 ## 10. Worker reconciler design (.NET)
 

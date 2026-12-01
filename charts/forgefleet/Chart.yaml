@@ -1,0 +1,19 @@
+apiVersion: v2
+name: forgefleet
+description: Platform foundation for a Forge Fleet execution cluster — namespaces, Pod Security, quotas, and default-deny networking.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - forgefleet
+  - kubernetes
+  - agents
+home: https://github.com/forge-fleet/forge-fleet
+sources:
+  - https://github.com/forge-fleet/forge-fleet
+maintainers:
+  - name: Forge Fleet
+annotations:
+  # P1 of docs/architecture/infrastructure-management.md §14. The chart installs the
+  # platform foundation only; the Worker, egress proxy, and registry are later charts.
+  forgefleet.io/phase: P1

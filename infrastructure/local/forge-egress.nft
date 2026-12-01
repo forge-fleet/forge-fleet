@@ -1,0 +1,56 @@
+#!/usr/sbin/nft -f
+#
+# Node-level workload egress allowlist for the Forge Fleet execution VM.
+#
+# This is the "baseline node firewall" SPEC §9.1 requires, and it is the layer that
+# Kubernetes NetworkPolicy cannot provide on its own: NetworkPolicy is per-namespace
+# and asynchronous, so a namespace created before its policy objects exist has no
+# enforcement at all. This ruleset denies workload egress regardless of namespace
+# state, so a new workspace is closed by default the moment a pod starts in it.
+#
+# Scope: only traffic whose source is the flannel pod CIDR is policed. Node-originated
+# traffic (k3s/containerd image pulls, kubelet, the node's resolver) does not traverse
+# the forward hook, so it is unaffected — which is what keeps image pulls working.
+#
+# Priority `filter - 10` is deliberate. At `filter` or later, kube-router's
+# FORWARD chain accepts pod traffic first and this chain never sees it. A chain that
+# ran later and used `accept` would also bypass NetworkPolicy; running earlier and
+# accepting only the allowances below leaves NetworkPolicy as the tighter of the two.
+#
+# Verify after applying (a pod in the default namespace):
+#   wget -T6 -O /dev/null http://1.1.1.1     -> wget: download timed out
+#   wget -T6 -O /dev/null http://192.168.5.2 -> wget: download timed out
+#   nslookup kubernetes.default.svc.cluster.local -> resolves
+#
+# Do not use `nc -z` in the pod to test this: busybox nc reports success on a
+# dropped SYN, so it cannot distinguish allowed from denied.
+#
+# Load with: sudo nft -f /etc/nftables.d/forge-egress.nft
+# Persisted by the nftables systemd service (see local-macos-k3s.md §9.1).
+
+table inet forge_egress {
+  chain workload_egress {
+    type filter hook forward priority filter - 10; policy accept;
+
+    # Return traffic for an allowed or node-originated flow.
+    ip saddr 10.42.0.0/16 ct state established,related counter accept
+
+    # In-cluster: pod-to-pod, and pod-to-Service via the kube-proxy VIP range.
+    ip saddr 10.42.0.0/16 ip daddr 10.42.0.0/16 counter accept
+    ip saddr 10.42.0.0/16 ip daddr 10.43.0.0/16 counter accept
+
+    # Cluster DNS, and the host resolver the guest forwards to. DNS is allowed
+    # because name resolution must work before an allowlist can be evaluated; the
+    # proxy (P1) is what will decide which names may be resolved.
+    ip saddr 10.42.0.0/16 tcp dport 53 counter accept
+    ip saddr 10.42.0.0/16 udp dport 53 counter accept
+
+    # The node's own address, for kubelet and local-path interactions.
+    ip saddr 10.42.0.0/16 ip daddr 192.168.5.15 counter accept
+
+    # Anything else a workload originates is denied, logged at a bounded rate so a
+    # retrying workload cannot flood the kernel log.
+    ip saddr 10.42.0.0/16 limit rate 10/minute burst 5 packets counter log prefix "FORGE-EGRESS-DENY " level warn
+    ip saddr 10.42.0.0/16 counter drop
+  }
+}
