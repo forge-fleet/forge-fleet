@@ -41,7 +41,7 @@ public sealed class EgressCatalogTests
     {
         var set = Catalog();
         var policy = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Success>(
-            set.Resolve(["dotnet-developer"], new EgressLimits())).Value;
+            set.Resolve(["dotnet-developer"], EgressLimits.Reference)).Value;
 
         Assert.True(policy.Allows("github.com", 443));
         Assert.True(policy.Allows("learn.microsoft.com", 443));
@@ -55,7 +55,7 @@ public sealed class EgressCatalogTests
     {
         var set = Catalog();
         var policy = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Success>(
-            set.Resolve(["frontend-developer"], new EgressLimits())).Value;
+            set.Resolve(["frontend-developer"], EgressLimits.Reference)).Value;
 
         Assert.True(policy.Allows("registry.npmjs.org", 443));
         Assert.False(policy.Allows("api.nuget.org", 443));
@@ -66,7 +66,7 @@ public sealed class EgressCatalogTests
     {
         var set = Catalog();
         var policy = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Success>(
-            set.Resolve(["offline"], new EgressLimits())).Value;
+            set.Resolve(["offline"], EgressLimits.Reference)).Value;
 
         Assert.True(policy.IsOffline);
         Assert.DoesNotContain("http_access allow", SquidAclCompiler.Compile(policy, "run1").Configuration,
@@ -78,7 +78,7 @@ public sealed class EgressCatalogTests
     {
         var set = Catalog();
         var policy = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Success>(
-            set.Resolve(["dotnet-developer"], new EgressLimits())).Value;
+            set.Resolve(["dotnet-developer"], EgressLimits.Reference)).Value;
 
         var acl = SquidAclCompiler.Compile(policy, "run42");
 

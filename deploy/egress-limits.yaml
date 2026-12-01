@@ -1,0 +1,35 @@
+# Installation-level restrictions: destinations no profile may reach, and the only
+# external ports permitted. docs/egress-profiles.md §5, §9.1.
+#
+# This is configuration, not code. It is the operator's file: a deployment copies it
+# and edits the list, and an install that changes its LLM provider changes this file
+# rather than a compiled-in constant.
+#
+# Provider endpoints are listed because an agent must never reach a model API
+# directly: it talks to the ForgeFleet LLM Gateway, which holds the key and enforces
+# budget (docs/egress-profiles.md §10, SPEC §15). Exempting a provider here would
+# bypass metering entirely, so the provider you actually use is denied, not omitted.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: forgefleet-egress-limits
+  namespace: platform
+data:
+  limits.yaml: |
+    permittedPorts: [443]
+    globallyDeniedDomains:
+      # Direct model APIs. The reference provider is ollama.com, which the Gateway
+      # reaches itself; an agent that reached it directly would spend without
+      # metering or a budget, so the provider you actually use is denied here too.
+      # docs/egress-profiles.md §10, SPEC §15.
+      - ollama.com
+      - api.openai.com
+      - api.anthropic.com
+      # Messaging and tunnels.
+      - api.telegram.org
+      - ngrok.io
+      - ngrok.app
+      - webhook.site
+      # Paste and file transfer.
+      - pastebin.com
+      - transfer.sh

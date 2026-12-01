@@ -221,18 +221,25 @@ General-purpose search engines, social media, arbitrary file sharing, public pas
 
 The installation must maintain non-overridable restrictions for agent workloads. The following are examples, not an exhaustive blocklist. All destinations absent from the effective allowlist are already denied.
 
-| Category                                | Examples / policy                                                                                                                                    |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public paste and file-transfer services | `pastebin.com`, `transfer.sh`, unapproved file-sharing hosts                                                                                         |
-| Webhook and tunnel services             | `webhook.site`, `ngrok.io`, `ngrok.app`, unapproved tunneling hosts                                                                                  |
-| Chat and social services                | `discord.com`, `telegram.org`, `api.telegram.org`, unapproved social media                                                                           |
-| Direct model APIs                       | `ollama.com`, `api.openai.com`, `api.anthropic.com`, and other configured provider endpoints; only the LLM Gateway receives provider-specific access |
-| Private and special-purpose networks    | Loopback, link-local, private and unique-local address ranges, metadata endpoints, node/host addresses, home LAN, and other workspace networks       |
-| Infrastructure administration           | Kubernetes API, registry administration, proxy management, GitOps services, credential broker administration                                         |
+| Category                                | Examples / policy                                                                                                                                                                                                                       |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public paste and file-transfer services | `pastebin.com`, `transfer.sh`, unapproved file-sharing hosts                                                                                                                                                                            |
+| Webhook and tunnel services             | `webhook.site`, `ngrok.io`, `ngrok.app`, unapproved tunneling hosts                                                                                                                                                                     |
+| Chat and social services                | `discord.com`, `telegram.org`, `api.telegram.org`, unapproved social media                                                                                                                                                              |
+| Direct model APIs                       | The configured provider endpoints — `ollama.com` for the reference deployment, plus `api.openai.com`, `api.anthropic.com` — because an agent must reach models only through the LLM Gateway, never directly; only the Gateway is exempt |
+| Private and special-purpose networks    | Loopback, link-local, private and unique-local address ranges, metadata endpoints, node/host addresses, home LAN, and other workspace networks                                                                                          |
+| Infrastructure administration           | Kubernetes API, registry administration, proxy management, GitOps services, credential broker administration                                                                                                                            |
 
 Apply private/special-purpose destination checks to both IPv4 and IPv6, including mapped addresses and other equivalent representations. External proxy requests must not reach internal services through DNS aliases. Legitimate internal services are allowed separately through explicit workload-to-service network rules.
 
-Global restrictions are workload-class aware: a trusted Telegram Gateway may need `api.telegram.org`, and the LLM Gateway needs access to its configured upstream. These exceptions must not be inherited by coding agents or their generated applications.
+Global restrictions are workload-class aware: a trusted Telegram Gateway may need `api.telegram.org`, and the LLM Gateway needs access to its configured upstream (`ollama.com` here). These exceptions must not be inherited by coding agents or their generated applications.
+
+**The list is operator configuration, not code.** It lives in
+[deploy/egress-limits.yaml](../deploy/egress-limits.yaml) so an installation that changes its
+provider or adds a forbidden destination edits a file rather than a compiled constant. The Contracts
+type carries no default list: `EgressLimits.PermittedPorts` is required, and
+`GloballyDeniedDomains` defaults to empty, because an empty deny list is a real installation choice
+and a hidden built-in list would be a policy the operator never wrote.
 
 ## 6. Recommended Workload Assignments
 
