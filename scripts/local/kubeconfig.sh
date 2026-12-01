@@ -45,7 +45,7 @@ LOCAL_PORT="$LOCAL_PORT" GUEST_PORT="$GUEST_PORT" VM_NAME="$VM_NAME" \
 # --- kubeconfig -----------------------------------------------------------
 install -d -m 700 "$(dirname "$KUBECONFIG_PATH")"
 
-# Repoint the server at the forwarded port and rename the guest's generic
+# Re-point the server at the forwarded port and rename the guest's generic
 # "default" entries to the context name, so a merge cannot clobber another
 # cluster that also uses "default". The embedded certificates are untouched.
 limactl shell "$VM_NAME" -- sudo cat /etc/rancher/k3s/k3s.yaml | sed \
@@ -58,8 +58,17 @@ limactl shell "$VM_NAME" -- sudo cat /etc/rancher/k3s/k3s.yaml | sed \
   > "$KUBECONFIG_PATH"
 chmod 600 "$KUBECONFIG_PATH"
 
-# Merge into the main kubeconfig and select the new context. --flatten inlines
-# any certificate file references so the result is self-contained.
+# Merge into the main kubeconfig and select the new context. --flatten inlines any
+# certificate file references so the result is self-contained.
+#
+# Delete the previous entries first. A merge never overwrites an existing context, so
+# a recreated VM -- which has a new CA -- kept the stale certificate and every call
+# failed with "certificate signed by unknown authority". Deleting the three entries by
+# name makes this idempotent against a replaced cluster rather than only a fresh host.
+kubectl config delete-context "$CONTEXT" >/dev/null 2>&1 || true
+kubectl config delete-cluster "$CONTEXT" >/dev/null 2>&1 || true
+kubectl config unset "users.$CONTEXT" >/dev/null 2>&1 || true
+
 touch "$MAIN_KUBECONFIG"
 chmod 600 "$MAIN_KUBECONFIG"
 KUBECONFIG="$MAIN_KUBECONFIG:$KUBECONFIG_PATH" kubectl config view --flatten \

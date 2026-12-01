@@ -10,7 +10,8 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
 
 .PHONY: crds vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
-        tunnel kubeconfig context kubectl egress egress-check catalog-check crd-schema crd-schema-check
+        tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
+        crds catalog-check crd-schema crd-schema-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -27,8 +28,17 @@ kubeconfig:
 tunnel:
 	./scripts/local/tunnel.sh
 
-# Apply the workload egress allowlist (SPEC 9.1) and enable the unit that reloads
-# it after a restart. Re-run after editing infrastructure/local/forge-egress.nft.
+# Fail when the ruleset inlined in lima.yaml differs from forge-egress.nft. The
+# provisioner cannot read a host path, so the file exists twice and this keeps the
+# copies honest. `make lima-egress-fix` re-inlines.
+lima-egress-check:
+	./scripts/local/check-lima-egress.py
+
+lima-egress-fix:
+	./scripts/local/check-lima-egress.py --fix
+
+# Re-apply the workload egress allowlist (SPEC 9.1) on a running VM. A fresh VM
+# already has it from the provisioner; this is for an edit to the ruleset.
 egress: kubeconfig
 	./scripts/local/egress.sh
 
