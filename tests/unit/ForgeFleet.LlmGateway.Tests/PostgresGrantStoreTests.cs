@@ -306,6 +306,85 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
     }
 
     [Fact]
+    public async Task AChargedCancellation_SpendsTheReservation_RatherThanReturningIt()
+    {
+        // Issue #12: a cancelled or failed request was already handed to the provider, so its
+        // reservation must be spent, not returned. The three outcomes are distinct — settle records
+        // observed usage, charge spends the reservation, and expiry returns it — and only expiry and
+        // an unused end are allowed to give budget back.
+        var grant = Grant(maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+
+        var store = fixture.CreateStore();
+        var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, 4_000, 1_000, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+
+        await store.ChargeReservedAsync(grant.TokenHash, claim.ClaimId!, CancellationToken.None);
+
+        var snapshot = await store.FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(snapshot);
+        // Charged at the reserved amount as actual usage, and no longer outstanding.
+        Assert.Equal(4_000, snapshot.Budget.ActualInputTokens);
+        Assert.Equal(1_000, snapshot.Budget.ActualOutputTokens);
+        Assert.Equal(1, snapshot.Budget.ActualRequests);
+        Assert.Equal(0, snapshot.Budget.OutstandingInputReservations);
+        Assert.Equal(0, snapshot.Budget.OutstandingRequestReservations);
+        Assert.False(snapshot.Budget.HasUnknownUsage);
+        Assert.Empty(snapshot.InFlight.Leases);
+    }
+
+    [Fact]
+    public async Task AChargedClaim_IsNotReturnedToTheBudgetByExpiry()
+    {
+        // The conservative direction for the charge: once a claim is charged the row is gone, so a
+        // later prune cannot hand its reservation back. Restoring the old release-as-unused path for
+        // a cancelled request makes this fail because the charge would be missing.
+        var grant = Grant(maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var store = fixture.CreateStore();
+        var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, 4_000, 1_000, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+        await store.ChargeReservedAsync(grant.TokenHash, claim.ClaimId!, CancellationToken.None);
+
+        // A later claim prunes whatever was left. The charged row is already gone.
+        await store.TryBeginRequestAsync(grant.TokenHash, Now + lease.LeaseDuration, 0, 0, CancellationToken.None);
+
+        var snapshot = await store.FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(4_000, snapshot.Budget.ActualInputTokens);
+        Assert.Equal(1_000, snapshot.Budget.ActualOutputTokens);
+        Assert.Equal(1, snapshot.Budget.ActualRequests);
+        Assert.Equal(0, snapshot.Budget.OutstandingInputReservations);
+    }
+
+    [Fact]
+    public async Task AChargeAfterTheClaimExpired_DoesNotDoubleCharge()
+    {
+        // If the process was slow enough that a later claim pruned the row before it charged, the
+        // charge finds nothing and is a no-op: the expiry already returned the budget, and charging
+        // again would count the same reservation twice.
+        var grant = Grant(maxConcurrent: 1, requestLimit: 5);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var store = fixture.CreateStore();
+        var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, 4_000, 1_000, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+
+        // Someone else claims after the lease passes, pruning and releasing the abandoned row.
+        await store.TryBeginRequestAsync(grant.TokenHash, Now + lease.LeaseDuration, 0, 0, CancellationToken.None);
+
+        await store.ChargeReservedAsync(grant.TokenHash, claim.ClaimId!, CancellationToken.None);
+
+        var snapshot = await store.FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(0, snapshot.Budget.ActualInputTokens);
+        Assert.Equal(0, snapshot.Budget.ActualRequests);
+    }
+
+    [Fact]
     public async Task EndingARequestReleasesItsReservation_WithoutRecordingUsage()
     {
         // Dispose ends the claim before any provider call for a request that is cancelled early.

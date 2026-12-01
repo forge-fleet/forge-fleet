@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -333,10 +334,11 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
     }
 
     [Fact]
-    public async Task AProviderTransportFailure_HoldsTheReservationAsUnknown()
+    public async Task AProviderTransportFailure_ChargesTheReservationRatherThanReturningIt()
     {
         using var factory = new GatewayFactory(fixture);
-        // SPEC LLM-04, LLM-03: a dropped connection does not prove the provider stopped billing.
+        // SPEC LLM-04, LLM-03, ADR-0016: a dropped connection does not prove the provider stopped
+        // billing, so the reservation it was handed is spent rather than returned to the budget.
         var grant = await factory.MintAsync(attemptId: "attempt-provider-down");
         using var agent = factory.CreateAgentClient(grant.Token);
         factory.Provider.Throw(new HttpRequestException("connection reset"));
@@ -348,8 +350,119 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         var session = await factory.Services.GetRequiredService<IGrantStore>()
             .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
         Assert.NotNull(session);
-        Assert.True(session.Budget.HasUnknownUsage);
+        // Charged at the reserved worst case: the input estimate plus the output cap, as actual
+        // usage, and nothing left outstanding.
+        Assert.True(session.Budget.ActualInputTokens > 0);
+        Assert.Equal(1_024, session.Budget.ActualOutputTokens);
+        Assert.Equal(1, session.Budget.ActualRequests);
         Assert.Equal(0, session.Budget.OutstandingInputReservations);
+        Assert.Equal(0, session.Budget.OutstandingOutputReservations);
+        Assert.False(session.Budget.HasUnknownUsage);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedFailureAfterForwarding_ChargesTheReservationRatherThanReleasingIt()
+    {
+        // The conservative rule must not depend on naming every exception. Once the provider has
+        // been handed the request, an error the Gateway did not anticipate is charged at the
+        // reservation, never returned as unused. This is the disposal-time backstop.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-unexpected");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.Throw(new InvalidOperationException("unexpected provider client fault"));
+
+        using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Empty(session.InFlight.Leases);
+        Assert.Equal(1, session.Budget.ActualRequests);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+        Assert.Equal(1_024, session.Budget.ActualOutputTokens);
+    }
+
+    [Fact]
+    public async Task ACancelledInFlightRequest_ChargesTheReservationRatherThanReleasingIt()
+    {
+        // Issue #12. The client disconnects while the provider call is in flight. The reservation is
+        // the only evidence of what the provider may have billed, so it is charged and not returned.
+        // The failure mode this catches: the old path settled with null observations, which released
+        // the reservation and re-added it, so a cancelled request could cost less than a settled one.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-cancel");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.RespondSuccess(promptTokens: 1, completionTokens: 1);
+        factory.Provider.BlockUntilReleased();
+
+        using var cancellation = new CancellationTokenSource();
+        var forwarded = agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest(), cancellation.Token);
+        await factory.Provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => forwarded);
+
+        var hash = AttemptToken.Hash(grant.Token);
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var charged = await WaitForActualUsageAsync(store, hash);
+
+        // Charged at the reserved worst case: the input estimate plus the output cap, as actual
+        // usage, and nothing left outstanding. A cancelled or failed call is a known worst case,
+        // not unknown spend — the provider was handed the request, it just did not answer.
+        Assert.True(charged.ActualInputTokens > 0);
+        Assert.Equal(1_024, charged.ActualOutputTokens);
+        Assert.Equal(1, charged.ActualRequests);
+        Assert.Equal(0, charged.OutstandingInputReservations);
+        Assert.Equal(0, charged.OutstandingOutputReservations);
+
+        // The bug: a cancelled request must not be cheaper than a comparable settled one that
+        // reported less than it reserved. Settle the identical body with a tiny reported usage and
+        // compare the ledgers.
+        using var second = new GatewayFactory(fixture);
+        var settledGrant = await second.MintAsync(attemptId: "attempt-cancel-baseline");
+        using var secondAgent = second.CreateAgentClient(settledGrant.Token);
+        second.Provider.RespondSuccess(promptTokens: 1, completionTokens: 1);
+        using var settledResponse = await secondAgent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, settledResponse.StatusCode);
+
+        var settled = await second.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(settledGrant.Token), CancellationToken.None);
+        Assert.NotNull(settled);
+        Assert.True(
+            charged.CommittedInputTokens >= settled.Budget.CommittedInputTokens,
+            "A cancelled request must not be charged less input than a settled one against the same body.");
+        Assert.True(
+            charged.CommittedOutputTokens >= settled.Budget.CommittedOutputTokens,
+            "A cancelled request must not be charged less output than a settled one against the same body.");
+    }
+
+    /// <summary>
+    /// Waits until the ledger shows the cancelled request's charge. The charge is written on the
+    /// server after the client observes the cancellation, so this polls rather than assuming the two
+    /// are ordered.
+    /// </summary>
+    private static async Task<RunBudgetState> WaitForActualUsageAsync(IGrantStore store, string hash)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            var snapshot = await store.FindAsync(hash, CancellationToken.None);
+            if (snapshot is not null && snapshot.Budget.ActualRequests > 0)
+            {
+                return snapshot.Budget;
+            }
+
+            await Task.Delay(20);
+        }
+
+        var final = await store.FindAsync(hash, CancellationToken.None);
+        if (final is null || final.Budget.ActualRequests == 0)
+        {
+            throw new InvalidOperationException(
+                $"The cancelled request was never charged. Ledger: {final?.Budget}");
+        }
+
+        return final.Budget;
     }
 
     [Fact]

@@ -88,6 +88,19 @@ that abandons a reservation and recovers it once its lease passes, a test that a
 not returned to the budget by expiry, and an endpoint test that drives the same window through the
 booted pipeline. A real process kill is not exercised.
 
+**Cancellation and failure, revised.** With the reservation on the claim, a cancelled request had two
+statements of "nothing was spent" and could take the wrong one: a client disconnect while the provider
+call was in flight settled with no observation and then ran the release-as-unused path, so a
+cancelled request could cost *less* than a settled one against the same body. A request the provider
+was handed is now charged its reservation as actual usage — a known worst case, not unknown spend —
+and settle, charge, and expiry are three distinct outcomes. See
+[ADR-0016](adr/0016-cancel-and-failure-charge-the-reservation.md). Verified against real PostgreSQL
+with a test that cancels an in-flight request and asserts the ledger is not lower than a comparable
+settle (it fails if the settle-as-unknown path is restored), a transport-failure test, a test that an
+unexpected post-forward exception is charged by the disposal backstop, and store tests that a charged
+claim is not returned by expiry and a late charge does not double-charge. A real client timeout and a
+provider that keeps billing after the Gateway stops reading are not exercised.
+
 **Not run here.** A request to a real provider. To run it:
 
 ```bash

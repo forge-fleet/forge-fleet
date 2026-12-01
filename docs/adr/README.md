@@ -8,23 +8,24 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 [SPEC.md](../../SPEC.md); the status of every contract is tracked in
 [§27](../../SPEC.md#27-contract-status).
 
-| ADR                                                      | Title                                                                          | Status          |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------- |
-| [0001](0001-dotnet-modular-monolith.md)                  | .NET modular monolith with Contracts as the shared boundary                    | Accepted        |
-| 0002                                                     | Sandbox runtime (Kubernetes Job + namespace templates)                         | Pending         |
-| [0003](0003-development-jwt-authentication.md)           | Development JWT authentication; production issuer deferred                     | Accepted        |
-| [0004](0004-postgresql-storage.md)                       | PostgreSQL storage: schema, optimistic concurrency, transactional outbox       | Accepted        |
-| 0005                                                     | Policy ownership (versioned Control Plane policy → K3s)                        | Pending         |
-| 0006                                                     | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway | Unblocked; open |
-| [0007](0007-command-application-layer.md)                | Command application as one Contracts function                                  | Accepted        |
-| [0008](0008-attempt-scoped-llm-tokens.md)                | Attempt-scoped LLM tokens; provider key confined to one client                 | Accepted (PoC)  |
-| [0009](0009-buildkit-sandbox-profile.md)                 | BuildKit sandbox profile for untrusted project builds                          | Accepted (PoC)  |
-| [0010](0010-github-app-installation-tokens.md)           | GitHub App installation tokens, minted outside the agent                       | Accepted (PoC)  |
-| [0011](0011-stateless-services-and-grant-persistence.md) | Stateless services; grant and budget state in PostgreSQL                       | Accepted        |
-| [0012](0012-crash-safe-in-flight-request-accounting.md)  | Crash-safe in-flight request accounting: leases with heartbeat and expiry      | Accepted (PoC)  |
-| [0013](0013-argocd-gitops.md)                            | Argo CD as the reference GitOps controller; controller-independent charts      | Proposed        |
-| [0014](0014-bounded-research-gateway.md)                 | Bounded research gateway; untrusted content fetched without agent credentials  | Proposed        |
-| [0015](0015-claim-scoped-budget-reservations.md)         | Claim-scoped budget reservations; released when the claim expires              | Accepted (PoC)  |
+| ADR                                                       | Title                                                                          | Status          |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------- |
+| [0001](0001-dotnet-modular-monolith.md)                   | .NET modular monolith with Contracts as the shared boundary                    | Accepted        |
+| 0002                                                      | Sandbox runtime (Kubernetes Job + namespace templates)                         | Pending         |
+| [0003](0003-development-jwt-authentication.md)            | Development JWT authentication; production issuer deferred                     | Accepted        |
+| [0004](0004-postgresql-storage.md)                        | PostgreSQL storage: schema, optimistic concurrency, transactional outbox       | Accepted        |
+| 0005                                                      | Policy ownership (versioned Control Plane policy → K3s)                        | Pending         |
+| 0006                                                      | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway | Unblocked; open |
+| [0007](0007-command-application-layer.md)                 | Command application as one Contracts function                                  | Accepted        |
+| [0008](0008-attempt-scoped-llm-tokens.md)                 | Attempt-scoped LLM tokens; provider key confined to one client                 | Accepted (PoC)  |
+| [0009](0009-buildkit-sandbox-profile.md)                  | BuildKit sandbox profile for untrusted project builds                          | Accepted (PoC)  |
+| [0010](0010-github-app-installation-tokens.md)            | GitHub App installation tokens, minted outside the agent                       | Accepted (PoC)  |
+| [0011](0011-stateless-services-and-grant-persistence.md)  | Stateless services; grant and budget state in PostgreSQL                       | Accepted        |
+| [0012](0012-crash-safe-in-flight-request-accounting.md)   | Crash-safe in-flight request accounting: leases with heartbeat and expiry      | Accepted (PoC)  |
+| [0013](0013-argocd-gitops.md)                             | Argo CD as the reference GitOps controller; controller-independent charts      | Proposed        |
+| [0014](0014-bounded-research-gateway.md)                  | Bounded research gateway; untrusted content fetched without agent credentials  | Proposed        |
+| [0015](0015-claim-scoped-budget-reservations.md)          | Claim-scoped budget reservations; released when the claim expires              | Accepted (PoC)  |
+| [0016](0016-cancel-and-failure-charge-the-reservation.md) | A cancelled or failed request charges its reservation instead of returning it  | Accepted (PoC)  |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -39,6 +40,10 @@ gap: a concurrency slot is now a lease with an expiry, so a crashed process stop
 attempt instead of holding `InFlight` inflated forever. [ADR-0015](0015-claim-scoped-budget-reservations.md)
 extends that lease to the budget reservation: the amounts are recorded on the claim and returned when
 it expires, so a crash between reserve and settle no longer shrinks the attempt's usable budget.
+[ADR-0016](0016-cancel-and-failure-charge-the-reservation.md) then settled the opposite direction for
+the *outcome*: a request the provider was handed but did not answer — a client cancel or a transport
+failure — charges its reservation as actual usage rather than returning it, so a cancelled request is
+never cheaper than a settled one and the ledger cannot under-count spend.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

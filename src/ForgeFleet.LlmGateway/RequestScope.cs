@@ -5,21 +5,29 @@ namespace ForgeFleet.LlmGateway;
 /// <summary>
 /// One admitted request: the claim that holds its concurrency slot and recorded its reservation,
 /// and the heartbeat that keeps the claim alive. It owns the claim rather than borrowing the
-/// service, so releasing the slot and returning an unsettled reservation happen on every exit path
-/// through <see cref="DisposeAsync"/> instead of a <c>finally</c> a reader has to hold in their head
-/// while following the happy path. SPEC §15.2, ADR-0012, ADR-0015.
+/// service, so releasing or charging the reservation happens on an explicit path instead of in a
+/// <c>finally</c> a reader has to hold in their head while following the happy path.
+/// SPEC §15.2, ADR-0012, ADR-0015, ADR-0016.
 /// </summary>
 /// <remarks>
-/// Disposal order matches the rules: stop renewing, then release the claim. A claim that already
-/// settled removed its own row, so releasing it here is a no-op and the reservation cannot be
-/// returned twice. A charge the provider did not reconcile is held and recorded as unknown before
-/// disposal — dropping a connection does not prove the provider stopped billing.
-/// SPEC LLM-03, LLM-04.
+/// A request ends one of three ways, and only one of them returns budget.
+/// <list type="bullet">
+/// <item><b>Settle</b> — the provider answered; the ledger is reconciled against observed usage.</item>
+/// <item><b>Charge</b> — the provider was handed the request but the outcome is a cancel, a
+/// transport failure, or an unexpected error; the reservation is spent because it is the only
+/// evidence of cost.</item>
+/// <item><b>Release</b> — the request never reached the provider, so its reservation is unused.</item>
+/// </list>
+/// The scope tracks whether the request was forwarded so disposal can never release as unused a
+/// request that may have been billed. A claim that was already settled or charged removed its row,
+/// so the release path finds nothing and cannot return budget twice.
+/// SPEC LLM-03, LLM-04, ADR-0015, ADR-0016.
 /// </remarks>
 internal sealed class RequestScope : IAsyncDisposable
 {
     private readonly IGrantStore _grants;
     private readonly IUsageRecorder _usage;
+    private readonly TimeProvider _time;
     private readonly CancellationTokenSource _heartbeatCancellation = new();
     private readonly Task _heartbeat;
 
@@ -32,6 +40,7 @@ internal sealed class RequestScope : IAsyncDisposable
     {
         _grants = grants;
         _usage = usage;
+        _time = time;
         Request = request;
 
         _heartbeat = RunHeartbeatAsync(
@@ -42,25 +51,52 @@ internal sealed class RequestScope : IAsyncDisposable
     public ScopedRequest Request { get; }
 
     /// <summary>
-    /// Holds the full reservation and records the charge as unknown. Used when the provider outcome
-    /// is unknown — a dropped connection or a transport failure — so external spend is never assumed
-    /// free. SPEC LLM-03, LLM-04.
+    /// True once the request has been handed to the provider. From that moment the reservation is
+    /// the only evidence of cost, so disposal must charge it rather than return it as unused.
+    /// SPEC LLM-04, ADR-0016.
+    /// </summary>
+    internal bool Forwarded { get; private set; }
+
+    /// <summary>True once the claim's budget was settled or charged, so disposal adds nothing.</summary>
+    internal bool OutcomeRecorded { get; private set; }
+
+    /// <summary>
+    /// Marks the request as handed to the provider. Called immediately before the provider call, so
+    /// disposal can never treat a request that may have been billed as unused.
+    /// </summary>
+    internal void MarkForwarded()
+    {
+        Forwarded = true;
+    }
+
+    /// <summary>
+    /// Marks the claim's budget as settled with observed usage. The caller has already reconciled
+    /// the ledger, so disposal must not charge or release the reservation again.
+    /// </summary>
+    internal void MarkOutcomeRecorded()
+    {
+        OutcomeRecorded = true;
+    }
+
+    /// <summary>
+    /// Charges the full reservation and records the metered outcome, for a call the provider was
+    /// already given but whose result is unknown — a client disconnect or a transport failure.
+    /// Dropping a connection does not prove the provider stopped billing, so the reservation is
+    /// spent rather than returned. It is charged as actual usage, not unknown: the reserved input
+    /// estimate plus the output cap is the known worst case, whereas unknown means the provider said
+    /// nothing. SPEC LLM-03, LLM-04, ADR-0016.
     /// </summary>
     /// <param name="recordedAt">
     /// The instant the outcome was observed. Supplied by the caller rather than read from a wall
     /// clock here so the metered time agrees with the same <see cref="TimeProvider"/> the lease and
     /// budget use, and a test clock yields a deterministic record.
     /// </param>
-    internal async Task HoldUnreconciledChargeAsync(ModelRequestStatus status, DateTimeOffset recordedAt)
+    internal async Task ChargeReservedAsync(ModelRequestStatus status, DateTimeOffset recordedAt)
     {
         await _grants
-            .SettleAsync(
-                Request.TokenHash,
-                Request.ClaimId,
-                null,
-                null,
-                CancellationToken.None)
+            .ChargeReservedAsync(Request.TokenHash, Request.ClaimId, CancellationToken.None)
             .ConfigureAwait(false);
+        OutcomeRecorded = true;
 
         await _usage
             .RecordAsync(
@@ -81,13 +117,22 @@ internal sealed class RequestScope : IAsyncDisposable
         await _heartbeatCancellation.CancelAsync().ConfigureAwait(false);
         await _heartbeat.ConfigureAwait(false);
 
-        // Ending the claim releases its slot and returns any reservation it still holds, in one
-        // transaction. When the request already settled, its claim row is gone and this finds
-        // nothing to release, so a settled request is never returned to the budget twice.
-        // SPEC §15.2, ADR-0015.
-        await _grants
-            .EndRequestAsync(Request.TokenHash, Request.ClaimId, CancellationToken.None)
-            .ConfigureAwait(false);
+        // The outcome decides what happens to the reservation, and the three outcomes are distinct.
+        // Settle and charge already removed the claim row, so they are done. A request that was
+        // handed to the provider but reached neither — an unforeseen exception between forwarding
+        // and reconciliation — is charged the reservation, because it must never be treated as
+        // unused. Only a request that never reached the provider is released as unused here.
+        // SPEC §15.2, LLM-04, ADR-0015, ADR-0016.
+        if (Forwarded && !OutcomeRecorded)
+        {
+            await ChargeReservedAsync(ModelRequestStatus.ProviderError, _time.GetUtcNow()).ConfigureAwait(false);
+        }
+        else
+        {
+            await _grants
+                .EndRequestAsync(Request.TokenHash, Request.ClaimId, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
 
         _heartbeatCancellation.Dispose();
     }
