@@ -13,9 +13,12 @@ manages it afterwards, and which components are trusted to change it. It refines
 picture in [SPEC §6](../../SPEC.md#6-system-context) and
 [§7](../../SPEC.md#7-deployment-topology-and-sizing); it does not redefine anything there.
 
-**Read the status caveat first.** [AGENTS.md](../../AGENTS.md) records deployment as **none**: no
-Helm chart, no manifests, no K3s wiring. Everything in this document is design. Command names,
-CRD names, namespaces, and Make targets are proposals, not an installer, and no version or
+**Read the status caveat first.** [AGENTS.md](../../AGENTS.md) records the P1 foundation as
+built: the Helm chart in `charts/forgefleet`, the EgressProfile CRD and profile manifests in
+`deploy/`, and the Lima VM + nftables egress in `infrastructure/local/` all exist as concrete
+files. The rest of this document — the Worker chart, egress proxy, registry, GitOps controller
+wiring, and every Make target below — is still design. Command names, CRD names, namespaces, and
+Make targets for not built components are proposals, not an installer, and no version or
 checksum below has been tested.
 
 The companion guide for a single development machine is
