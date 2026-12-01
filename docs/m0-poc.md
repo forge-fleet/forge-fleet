@@ -65,6 +65,17 @@ processes against one database: a token minted on instance A was accepted on ins
 revoking it on A made B answer `401 TokenRevoked` — the row, not the process, is the source of
 truth.
 
+**In-flight accounting, revised.** The concurrency slot was a counter that only the claiming process
+could release, so a crash between claim and release left the attempt refused for its whole TTL. A
+live request is now a lease row with an expiry that the running request renews on a heartbeat, and
+the claiming transaction prunes expired rows before it counts, so a crashed process frees its slot
+once the lease passes and an honest long request keeps its slot. See
+[ADR-0012](adr/0012-crash-safe-in-flight-request-accounting.md). Verified against real PostgreSQL
+with a test that abandons a claim and then recovers it, a test that renews a claim past several
+lease windows and is not killed, and an endpoint test that blocks the provider, advances the clock,
+and shows the slot is still held while the request runs. All use a fake provider and a manual clock;
+a real multi-minute provider call and a real network partition are not exercised.
+
 **Not run here.** A request to a real provider. To run it:
 
 ```bash

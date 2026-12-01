@@ -12,6 +12,8 @@ public sealed class GrantDbContext(DbContextOptions<GrantDbContext> options) : D
 {
     public DbSet<GrantRecord> Grants => Set<GrantRecord>();
 
+    public DbSet<GrantClaimRecord> Claims => Set<GrantClaimRecord>();
+
     /// <summary>
     /// Schema For this service's tables and its own migration history. Every service owns a
     /// schema in one shared database, so two contexts never write the same history table — the
@@ -32,5 +34,22 @@ public sealed class GrantDbContext(DbContextOptions<GrantDbContext> options) : D
 
         // Revocation and expiry sweeps look rows up by attempt, not by token.
         grant.HasIndex(g => g.AttemptId);
+
+        // Live request slots, one row per claim. A row disappearing means the slot is free, so a
+        // claim whose owner dies is cleaned up by deleting expired rows rather than by decrementing
+        // a counter the owner no longer exists to decrement. The index on expiry is what the sweep
+        // and the per-claim lookup both use. ADR-0012.
+        var claim = modelBuilder.Entity<GrantClaimRecord>();
+        claim.ToTable("llm_grant_claims");
+        claim.HasKey(c => c.ClaimId);
+        claim.Property(c => c.ClaimId).HasMaxLength(64);
+        claim.Property(c => c.TokenHash).HasMaxLength(64).IsRequired();
+        claim.Property(c => c.ExpiresAt).IsRequired();
+        claim.HasIndex(c => new { c.TokenHash, c.ExpiresAt });
+        claim
+            .HasOne<GrantRecord>()
+            .WithMany()
+            .HasForeignKey(c => c.TokenHash)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

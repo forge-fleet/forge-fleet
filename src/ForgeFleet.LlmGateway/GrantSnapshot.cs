@@ -16,5 +16,6 @@ public sealed record GrantSnapshot
 
     public required int RequestsUsed { get; init; }
 
-    public required int InFlight { get; init; }
+    /// <summary>Live in-flight claims, each with its lease. Expired claims are excluded when read.</summary>
+    public required InFlightLeaseSet InFlight { get; init; }
 }

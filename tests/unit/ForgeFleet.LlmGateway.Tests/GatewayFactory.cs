@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ForgeFleet.LlmGateway.Tests;
 
@@ -52,11 +53,19 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
                 ["LlmGateway:Provider:ApiKey"] = ProviderApiKey,
                 ["LlmGateway:Provider:DefaultMaxOutputTokens"] = "1024",
                 ["LlmGateway:Provider:MaxOutputTokensPerRequest"] = "2048",
+
+                // A short lease so the crash-recovery and long-request tests do not wait minutes.
+                ["LlmGateway:Lease:LeaseDuration"] = "00:00:02",
+                ["LlmGateway:Lease:HeartbeatInterval"] = "00:00:00.500",
             }));
 
         builder.ConfigureServices(services =>
         {
             services.AddSingleton<IProviderClient>(Provider);
+
+            // Replace the registered clock, not add a second one: the store and the service must
+            // read the same time or a lease could appear expired to one and live to the other.
+            services.RemoveAll(typeof(TimeProvider));
             services.AddSingleton<TimeProvider>(Clock);
         });
     }

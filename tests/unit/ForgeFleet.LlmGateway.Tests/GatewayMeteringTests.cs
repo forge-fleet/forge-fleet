@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using ForgeFleet.Contracts.Llm;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.LlmGateway.Tests;
 
@@ -349,8 +350,78 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         Assert.True(first.IsAllowed);
         Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, second.Denial);
 
-        await store.EndRequestAsync(hash, CancellationToken.None);
+        await store.EndRequestAsync(hash, first.ClaimId!, CancellationToken.None);
         Assert.True((await store.TryBeginRequestAsync(hash, now, CancellationToken.None)).IsAllowed);
+    }
+
+    [Fact]
+    public async Task ARequestBlockedAtTheProvider_KeepsRenewingItsLease()
+    {
+        // The end-to-end false-positive case. While a request is genuinely running, the Gateway
+        // renews its lease, so advancing time past more than one lease window does not let a second
+        // request in. This exercises the heartbeat in GatewayService, not just the store. SPEC §15.2.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-heartbeat");
+        factory.Provider.RespondSuccess();
+        factory.Provider.BlockUntilReleased();
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        var forwarded = agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        await factory.Provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+
+        var hash = AttemptToken.Hash(grant.Token);
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var lease = factory.Services.GetRequiredService<IOptions<GrantLeaseOptions>>().Value;
+
+        // Advance the clock one heartbeat at a time for longer than a whole lease window, waiting
+        // for the stored expiry to move each time. That makes the assertion depend on the renewal
+        // having happened, not on a fixed sleep, and guarantees more than one lease window elapses.
+        var beats = (int)(lease.LeaseDuration / lease.HeartbeatInterval) + 2;
+        for (var i = 0; i < beats; i++)
+        {
+            var before = await LiveExpiryAsync(store, hash);
+            factory.Clock.Advance(lease.HeartbeatInterval);
+            var renewed = await WaitForExpiryBeyondAsync(store, hash, before);
+            Assert.True(renewed, "The heartbeat did not renew the lease while the request was running.");
+        }
+
+        // More than a whole lease window has now passed since the claim, but the heartbeat kept it
+        // alive, so a second request is still refused. Without the heartbeat the lease would have
+        // lapsed here and this would be allowed.
+        var whileRunning = await store.TryBeginRequestAsync(hash, factory.Clock.GetUtcNow(), CancellationToken.None);
+        Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, whileRunning.Denial);
+
+        factory.Provider.Release();
+        using var response = await forwarded;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // Released in the finally, so the slot is free again.
+        Assert.True((await store.TryBeginRequestAsync(hash, factory.Clock.GetUtcNow(), CancellationToken.None)).IsAllowed);
+    }
+
+    private static async Task<DateTimeOffset> LiveExpiryAsync(IGrantStore store, string hash)
+    {
+        var snapshot = await store.FindAsync(hash, CancellationToken.None);
+        return Assert.Single(snapshot!.InFlight.Leases).ExpiresAt;
+    }
+
+    private static async Task<bool> WaitForExpiryBeyondAsync(
+        IGrantStore store,
+        string hash,
+        DateTimeOffset previous)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (await LiveExpiryAsync(store, hash) > previous)
+            {
+                return true;
+            }
+
+            await Task.Delay(20);
+        }
+
+        return false;
     }
 
     [Fact]

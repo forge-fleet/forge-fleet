@@ -82,7 +82,7 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         var snapshot = await fixture.CreateStore().FindAsync(grant.TokenHash, CancellationToken.None);
         Assert.NotNull(snapshot);
         Assert.Equal(1, snapshot.RequestsUsed);
-        Assert.Equal(1, snapshot.InFlight);
+        Assert.Equal(1, snapshot.InFlight.LiveCountAt(Now));
     }
 
     [Fact]
@@ -187,6 +187,92 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
             .TryBeginRequestAsync("hash-a-keep", Now, CancellationToken.None);
 
         Assert.True(survivor.IsAllowed);
+    }
+
+    [Fact]
+    public async Task AClaimWhoseOwnerDied_IsRecoveredOnceItsLeaseExpires()
+    {
+        // The leak: a claim taken and never released. With no expiry it held the slot forever, so
+        // with a cap of one the attempt was refused for the rest of its TTL. Now the slot is a
+        // lease: while it is live it blocks, and once it passes it is reclaimed without anyone
+        // releasing it.
+        var grant = Grant(maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var abandoned = await fixture.CreateStore()
+            .TryBeginRequestAsync(grant.TokenHash, Now, CancellationToken.None);
+        Assert.True(abandoned.IsAllowed);
+
+        // The process behind the claim vanished: EndRequestAsync is never called.
+
+        // While the lease is live the slot really is held; recovery is not a race that frees it early.
+        var whileLive = await fixture.CreateStore().TryBeginRequestAsync(
+            grant.TokenHash,
+            Now.Add(lease.LeaseDuration) - TimeSpan.FromSeconds(1),
+            CancellationToken.None);
+        Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, whileLive.Denial);
+
+        // Once the lease has passed, another instance may claim the slot.
+        var recovered = await fixture.CreateStore().TryBeginRequestAsync(
+            grant.TokenHash,
+            Now + lease.LeaseDuration,
+            CancellationToken.None);
+
+        Assert.True(recovered.IsAllowed);
+    }
+
+    [Fact]
+    public async Task ALongRequestThatKeepsRenewingItsLease_IsNotKilled()
+    {
+        // The other direction. A genuinely long request renews its lease before it expires, so it
+        // survives well past a single lease window and still holds its slot the whole time.
+        var grant = Grant(maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var claim = await fixture.CreateStore()
+            .TryBeginRequestAsync(grant.TokenHash, Now, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+
+        // Renew a few times, each just before the previous lease would have lapsed, as the
+        // heartbeat does. The total elapsed time is far longer than one lease.
+        var store = fixture.CreateStore();
+        var at = Now;
+        for (var i = 0; i < 5; i++)
+        {
+            at += lease.LeaseDuration - TimeSpan.FromSeconds(1);
+            Assert.True(await store.RenewRequestAsync(grant.TokenHash, claim.ClaimId!, at, CancellationToken.None));
+        }
+
+        // Even though more than a whole lease window has elapsed since the claim, the slot is still
+        // held: the renewals kept it alive, so a second request is still refused.
+        var blocked = await store.TryBeginRequestAsync(grant.TokenHash, at, CancellationToken.None);
+        Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, blocked.Denial);
+
+        // And releasing it frees the slot immediately.
+        await store.EndRequestAsync(grant.TokenHash, claim.ClaimId!, CancellationToken.None);
+        Assert.True((await store.TryBeginRequestAsync(grant.TokenHash, at, CancellationToken.None)).IsAllowed);
+    }
+
+    [Fact]
+    public async Task ARenewalAfterTheLeaseExpired_IsRefusedRatherThanRevivingTheSlot()
+    {
+        // A beat that arrives too late must not resurrect a claim whose slot another request may
+        // already hold; that would put two requests in flight against a cap of one.
+        var grant = Grant(maxConcurrent: 1);
+        await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
+        var lease = new GrantLeaseOptions();
+
+        var store = fixture.CreateStore();
+        var claim = await store.TryBeginRequestAsync(grant.TokenHash, Now, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+
+        var late = Now + lease.LeaseDuration + TimeSpan.FromSeconds(1);
+        Assert.False(await store.RenewRequestAsync(grant.TokenHash, claim.ClaimId!, late, CancellationToken.None));
+
+        var second = await store.TryBeginRequestAsync(grant.TokenHash, late, CancellationToken.None);
+        Assert.True(second.IsAllowed);
     }
 
     [Fact]

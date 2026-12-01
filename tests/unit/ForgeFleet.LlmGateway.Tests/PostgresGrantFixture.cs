@@ -41,12 +41,16 @@ public sealed class PostgresGrantFixture : IAsyncLifetime
             .Options;
 
     /// <summary>A store whose contexts all point at this database, standing in for one Gateway instance.</summary>
-    public PostgresGrantStore CreateStore() => new(new PooledContextFactory(ConnectionString));
+    public PostgresGrantStore CreateStore() =>
+        new(new PooledContextFactory(ConnectionString), new GrantLeaseOptions());
 
     public async Task ResetAsync()
     {
         await using var db = CreateContext();
-        await db.Database.ExecuteSqlRawAsync("TRUNCATE TABLE llm_gateway.llm_grants;");
+        // Claims cascade from grants, but truncating both with CASCADE keeps the reset independent
+        // of foreign-key ordering.
+        await db.Database.ExecuteSqlRawAsync(
+            "TRUNCATE TABLE llm_gateway.llm_grant_claims, llm_gateway.llm_grants CASCADE;");
     }
 
     /// <summary>

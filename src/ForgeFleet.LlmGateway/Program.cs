@@ -19,6 +19,12 @@ builder.Services
     .AddOptions<ProviderOptions>()
     .Bind(builder.Configuration.GetSection(ProviderOptions.SectionName));
 
+// A crash between claiming a concurrency slot and releasing it must not block the attempt forever,
+// so a live slot is a lease that expires unless its owner renews it. SPEC §15.2, ADR-0012.
+builder.Services
+    .AddOptions<GrantLeaseOptions>()
+    .Bind(builder.Configuration.GetSection(GrantLeaseOptions.SectionName));
+
 // One named client carries the upstream credential. Refusing redirects keeps a provider from
 // steering the Gateway to another host, and the fixed path in HttpProviderClient keeps
 // arbitrary upstream URLs unreachable. SPEC LLM-05.
@@ -46,8 +52,28 @@ builder.Services.AddDbContextFactory<GrantDbContext>(options =>
         // One database holds a schema per service, and each schema owns its own migration
         // history. Without this, EF keeps the history in public and two contexts share it.
         npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", GrantDbContext.Schema)));
-builder.Services.AddSingleton<IGrantStore, PostgresGrantStore>();
+builder.Services.AddSingleton<IGrantStore>(services =>
+{
+    var factory = services.GetRequiredService<IDbContextFactory<GrantDbContext>>();
+    var lease = services.GetRequiredService<IOptions<GrantLeaseOptions>>().Value;
 
+    // A lease shorter than the time a request can legitimately take would expire an honest request
+    // and let a second one into a cap of one. Fail closed rather than run with a lease that can be
+    // wrong. SPEC §15.2, ADR-0012.
+    if (lease.LeaseDuration <= TimeSpan.Zero || lease.HeartbeatInterval <= TimeSpan.Zero)
+    {
+        throw new InvalidOperationException(
+            "LlmGateway:Lease duration and heartbeat interval must be positive.");
+    }
+
+    if (lease.HeartbeatInterval >= lease.LeaseDuration)
+    {
+        throw new InvalidOperationException(
+            "LlmGateway:Lease:HeartbeatInterval must be shorter than LlmGateway:Lease:LeaseDuration, or a live request could lose its slot between beats.");
+    }
+
+    return new PostgresGrantStore(factory, lease);
+});
 builder.Services.AddSingleton<IUsageRecorder, InMemoryUsageRecorder>();
 builder.Services.AddSingleton<GrantService>();
 builder.Services.AddSingleton<GatewayService>();

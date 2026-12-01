@@ -21,6 +21,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0009](0009-buildkit-sandbox-profile.md)                 | BuildKit sandbox profile for untrusted project builds                          | Accepted (PoC)  |
 | [0010](0010-github-app-installation-tokens.md)           | GitHub App installation tokens, minted outside the agent                       | Accepted (PoC)  |
 | [0011](0011-stateless-services-and-grant-persistence.md) | Stateless services; grant and budget state in PostgreSQL                       | Accepted        |
+| [0012](0012-crash-safe-in-flight-request-accounting.md)  | Crash-safe in-flight request accounting: leases with heartbeat and expiry      | Accepted (PoC)  |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -29,7 +30,10 @@ ADRs for .NET, sandbox runtime, auth, storage, and policy ownership").
 ADR-0008, ADR-0009, and ADR-0010 record the M0 PoC decisions between the pending backlog items
 they touch: ADR-0008 narrows the gateway question, ADR-0009 constrains ADR-0002, and ADR-0010
 fixes the credential model the checkpoint-publication item depends on. Their gates and what was
-not run are recorded in [M0 evidence](../m0-poc.md).
+not run are recorded in [M0 evidence](../m0-poc.md). [ADR-0012](0012-crash-safe-in-flight-request-accounting.md)
+closes the in-flight leak [ADR-0011](0011-stateless-services-and-grant-persistence.md) recorded as a
+gap: a concurrency slot is now a lease with an expiry, so a crashed process stops blocking the
+attempt instead of holding `InFlight` inflated forever.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

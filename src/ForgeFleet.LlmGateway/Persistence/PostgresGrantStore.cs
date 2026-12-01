@@ -11,11 +11,16 @@ namespace ForgeFleet.LlmGateway.Persistence;
 /// SPEC §15.2, LLM-01.
 /// </summary>
 /// <remarks>
-/// The row lock is <c>SELECT … FOR UPDATE</c> on the grant, which serializes exactly the calls that
-/// contend for the same attempt and nothing else. The arithmetic itself is <see cref="RunBudgetState"/>
-/// and <see cref="ModelAccessGrant"/>, so the rules are the same ones the unit tests exercise.
+/// An in-flight request is a row in <c>llm_grant_claims</c> with its own expiry, not a counter on
+/// the grant. A counter can only be released by the process that took it, so a crash leaks the
+/// slot forever; a lease expires on its own, and the claiming transaction prunes expired rows
+/// before it counts, so recovery needs no separate reaper. A live request renews its lease on a
+/// heartbeat so an honest long request is never killed. The rule for "how many are live" is
+/// <see cref="InFlightLeaseSet"/>, so it is unit-tested without a database. ADR-0012.
 /// </remarks>
-public sealed class PostgresGrantStore(IDbContextFactory<GrantDbContext> contextFactory) : IGrantStore
+public sealed class PostgresGrantStore(
+    IDbContextFactory<GrantDbContext> contextFactory,
+    GrantLeaseOptions leaseOptions) : IGrantStore
 {
     public async Task RegisterAsync(
         ModelAccessGrant grant,
@@ -28,12 +33,13 @@ public sealed class PostgresGrantStore(IDbContextFactory<GrantDbContext> context
 
         // A repeat registration for the same hash replaces the row, and doing it as one statement
         // keeps a retried mint from racing itself. `Update` would emit an UPDATE and fail when the
-        // row does not exist yet, so this is an explicit upsert.
+        // row does not exist yet, so this is an explicit upsert. Accounting counters are not reset
+        // and live claims are left untouched, so a retried mint cannot free a slot in use.
         await db.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO llm_gateway.llm_grants (
                 "TokenHash", "AttemptId", "AllowedModels", "ExpiresAt", "RevokedAt",
-                "RequestLimit", "MaxConcurrentRequests", "RequestsUsed", "InFlight",
+                "RequestLimit", "MaxConcurrentRequests", "RequestsUsed",
                 "InputLimit", "OutputLimit",
                 "ReservedFinalizationInput", "ReservedFinalizationOutput",
                 "ActualInputTokens", "ActualOutputTokens", "ActualRequests",
@@ -41,7 +47,7 @@ public sealed class PostgresGrantStore(IDbContextFactory<GrantDbContext> context
                 "OutstandingRequestReservations", "UnknownInputTokens", "UnknownOutputTokens")
             VALUES (
                 {grant.TokenHash}, {grant.AttemptId}, {string.Join(',', grant.AllowedModels.Order(StringComparer.Ordinal))},
-                {grant.ExpiresAt}, {grant.RevokedAt}, {grant.RequestLimit}, {grant.MaxConcurrentRequests}, 0, 0,
+                {grant.ExpiresAt}, {grant.RevokedAt}, {grant.RequestLimit}, {grant.MaxConcurrentRequests}, 0,
                 {budget.InputLimit}, {budget.OutputLimit},
                 {budget.ReservedFinalizationInput}, {budget.ReservedFinalizationOutput},
                 {budget.ActualInputTokens}, {budget.ActualOutputTokens}, {budget.ActualRequests},
@@ -71,10 +77,23 @@ public sealed class PostgresGrantStore(IDbContextFactory<GrantDbContext> context
             .SingleOrDefaultAsync(g => g.TokenHash == tokenHash, cancellationToken)
             .ConfigureAwait(false);
 
-        return record is null ? null : Snapshot(record);
+        if (record is null)
+        {
+            return null;
+        }
+
+        // Expired claims are returned too; they are inert because liveness is decided against the
+        // caller's clock. That keeps the store from owning a clock of its own.
+        var claims = await db.Claims
+            .AsNoTracking()
+            .Where(c => c.TokenHash == tokenHash)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return Snapshot(record, claims);
     }
 
-    public async Task<ModelAccessDecision> TryBeginRequestAsync(
+    public async Task<RequestClaim> TryBeginRequestAsync(
         string tokenHash,
         DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -87,36 +106,79 @@ public sealed class PostgresGrantStore(IDbContextFactory<GrantDbContext> context
         var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
         if (record is null)
         {
-            return ModelAccessDecision.Deny(ModelAccessDenial.TokenUnknown);
+            return RequestClaim.Deny(ModelAccessDenial.TokenUnknown);
         }
 
-        var decision = record.ToGrant().EvaluateAnyModel(now, record.RequestsUsed, record.InFlight);
-        if (decision.IsAllowed)
-        {
-            record.RequestsUsed++;
-            record.InFlight++;
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return decision;
-    }
-
-    public async Task EndRequestAsync(string tokenHash, CancellationToken cancellationToken)
-    {
-        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await db.Database
-            .BeginTransactionAsync(cancellationToken)
+        // Prune expired claims and count the rest in the same locked transaction that takes the
+        // slot. A claim whose process died therefore stops counting the moment its lease passes,
+        // with no separate reaper. SPEC §15.2, ADR-0012.
+        await db.Claims
+            .Where(c => c.TokenHash == tokenHash && c.ExpiresAt <= now)
+            .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
-        if (record is not null)
+        var live = await db.Claims
+            .AsNoTracking()
+            .Where(c => c.TokenHash == tokenHash)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var leases = live.ToLeaseSet();
+        var decision = record
+            .ToGrant()
+            .EvaluateAnyModel(now, record.RequestsUsed, leases.LiveCountAt(now));
+
+        if (!decision.IsAllowed)
         {
-            record.InFlight = Math.Max(0, record.InFlight - 1);
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return RequestClaim.Deny(decision.Denial);
         }
 
+        var claimId = Guid.NewGuid().ToString("n");
+        db.Claims.Add(new GrantClaimRecord
+        {
+            ClaimId = claimId,
+            TokenHash = tokenHash,
+            ExpiresAt = now.Add(leaseOptions.LeaseDuration),
+        });
+        record.RequestsUsed++;
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return RequestClaim.Allow(claimId);
+    }
+
+    public async Task<bool> RenewRequestAsync(
+        string tokenHash,
+        string claimId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        // One conditional UPDATE: the claim is extended only if it is still live, so "is it live"
+        // and "extend it" are atomic. A renewal that arrives after the lease expired cannot revive
+        // a slot another request may already hold. SPEC §15.2, ADR-0012.
+        var expiresAt = now.Add(leaseOptions.LeaseDuration);
+        var affected = await db.Claims
+            .Where(c => c.ClaimId == claimId && c.TokenHash == tokenHash && c.ExpiresAt > now)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(c => c.ExpiresAt, expiresAt), cancellationToken)
+            .ConfigureAwait(false);
+
+        return affected > 0;
+    }
+
+    public async Task EndRequestAsync(string tokenHash, string claimId, CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        // Deleting a claim that is already gone is a no-op, which is what makes release safe on
+        // every path, including a cancelled request and a repeated delivery. SPEC §15.2.
+        await db.Claims
+            .Where(c => c.ClaimId == claimId && c.TokenHash == tokenHash)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task<BudgetDecision> TryReserveAsync(
@@ -218,11 +280,11 @@ public sealed class PostgresGrantStore(IDbContextFactory<GrantDbContext> context
             .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
-    private static GrantSnapshot Snapshot(GrantRecord record) => new()
+    private static GrantSnapshot Snapshot(GrantRecord record, IEnumerable<GrantClaimRecord> claims) => new()
     {
         Grant = record.ToGrant(),
         Budget = record.ToBudget(),
         RequestsUsed = record.RequestsUsed,
-        InFlight = record.InFlight,
+        InFlight = claims.ToLeaseSet(),
     };
 }
