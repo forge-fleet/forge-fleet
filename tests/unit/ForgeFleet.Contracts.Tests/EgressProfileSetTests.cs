@@ -26,7 +26,7 @@ public sealed class EgressProfileSetTests
 
     private static EgressPolicy Resolve(EgressProfileSet set, params string[] names)
     {
-        var result = set.Resolve(names, new EgressLimits());
+        var result = set.Resolve(names, EgressLimits.Reference);
         return Assert.IsType<EgressPolicySetResult<EgressPolicy>.Success>(result).Value;
     }
 
@@ -82,21 +82,36 @@ public sealed class EgressProfileSetTests
     {
         var set = Build(Profile("github", ["github.com"]));
 
-        var result = set.Resolve(["github", "typo"], new EgressLimits());
+        var result = set.Resolve(["github", "typo"], EgressLimits.Reference);
 
         var failure = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Failure>(result);
         Assert.Contains(failure.Errors, e => e.Contains("typo", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void AProfileCannotAllowAGloballyDeniedDestination()
+    public void AProfileCannotAllowADestinationTheInstallationDenies()
     {
+        // The deny list is operator configuration, not a compiled-in constant, so the test
+        // supplies the installation's list. A deployment reads the same shape from its config.
+        var limits = EgressLimits.Reference with { GloballyDeniedDomains = ["api.openai.com"] };
         var set = Build(Profile("leaky", ["api.openai.com"]));
 
-        var result = set.Resolve(["leaky"], new EgressLimits());
+        var result = set.Resolve(["leaky"], limits);
 
         var failure = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Failure>(result);
         Assert.Contains(failure.Errors, e => e.Contains("globally denied", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void WithNoGlobalDenies_AnOperatorChosenDestinationIsAllowed()
+    {
+        // The same catalog entry is fine when the installation does not deny it, which is what
+        // makes the previous test about configuration rather than about the host name.
+        var set = Build(Profile("internal", ["api.openai.com"]));
+
+        var result = set.Resolve(["internal"], EgressLimits.Reference);
+
+        Assert.IsType<EgressPolicySetResult<EgressPolicy>.Success>(result);
     }
 
     [Fact]
@@ -104,7 +119,7 @@ public sealed class EgressProfileSetTests
     {
         var set = Build(Profile("ssh", ["github.com"], ports: [22]));
 
-        var result = set.Resolve(["ssh"], new EgressLimits());
+        var result = set.Resolve(["ssh"], EgressLimits.Reference);
 
         var failure = Assert.IsType<EgressPolicySetResult<EgressPolicy>.Failure>(result);
         Assert.Contains(failure.Errors, e => e.Contains("port 22", StringComparison.Ordinal));

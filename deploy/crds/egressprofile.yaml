@@ -25,9 +25,9 @@ spec:
       served: true
       storage: true
       additionalPrinterColumns:
-        - name: Domains
-          type: integer
-          jsonPath: .spec.allowedDomains
+        - name: Inherits
+          type: string
+          jsonPath: .spec.inherits
       schema:
         openAPIV3Schema:
           type: object
