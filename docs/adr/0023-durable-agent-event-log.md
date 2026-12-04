@@ -72,29 +72,48 @@ transition. They can collide, and holding the run's row lock does not prevent it
   `commands` and `agent_events`. It can therefore read the same next sequence a claim already read and
   insert it first.
 
-That collision is an ordinary retry, not a server fault: `AgentEventLog.IsSequenceCollision` recognizes
-the index violation and **every** writer — submit, pull, acknowledge, and claim — rolls back and retries
-once. A second collision is surfaced, because it would mean something other than the known
-interleaving is wrong. `PostgresLeaseStoreTests.Claim_ThatLosesTheEventSequenceToARejectedCommand_RetriesInsteadOfFailing`
-reproduces the interleaving and fails without the claim's retry.
+The interleaving has two shapes, and both are an ordinary retry, not a server fault:
+
+- **Unique violation (`23505`)** on `IX_agent_events_RunId_Sequence` when the loser inserts after the
+  winner commits.
+- **Deadlock (`40P01`)** when the loser inserts while the winner still holds the run row. EF batches a
+  submission as `INSERT agent_events` → `UPDATE agent_runs` → `INSERT commands`, so a submission can
+  plant its event tuple and then block on a pull's or claim's `agent_runs` lock while that holder's
+  event insert blocks on the submission's tuple. PostgreSQL aborts one side with `40P01`.
+
+`AgentEventLog.IsSequenceCollision` recognises both, and **every** writer — submit, pull, acknowledge,
+and claim — rolls back and retries once; a second collision is surfaced, because it would mean
+something other than this known interleaving is wrong. Two tests reproduce the interleaving and fail
+without the retry:
+`PostgresLeaseStoreTests.Claim_ThatLosesTheEventSequenceToARejectedCommand_RetriesInsteadOfFailing`
+(unique violation) and `PostgresCommandDeliveryStoreTests.Pull_ThatDeadlocksWithASubmission_Retries`
+(deadlock).
 
 ### One state change emits no event, and that is recorded rather than hidden
 
 Every writer above appends an event, with **one** exception: `PostgresLeaseStore.RequeueIfNeverStarted`
-moves a run from `Starting` back to `Pending` and writes no event. The vocabulary in `AgentEventNames`
-has no name for a requeue, and adding one is a SPEC change ([AGENTS.md](../../AGENTS.md): the type names
-come from that one place, and a contract change goes to the spec first). Rather than emit an event under
-an invented name — the silent substitution [SPEC §16.3](../../SPEC.md#163-error-semantics) forbids — the
-gap is stated here, in the code, and in [§27](../../SPEC.md#27-contract-status). It is the one event an
-operator reading a stalled run's history would want, so it is a candidate for the next vocabulary
-addition.
+moves a run from `Starting` back to `Pending` and writes no event. This is reached from three places —
+the expiry sweep, a heartbeat that finds the lease lapsed, and a release — and all three end the lease
+and bump the run's `Version` without recording it, so `GET …/events` shows a `RunLeased` and then no
+trace of the run returning to the queue.
+
+The vocabulary in `AgentEventNames` has no name for a requeue, and adding one is a SPEC change
+([AGENTS.md](../../AGENTS.md): the type names come from that one place, and a contract change goes to
+the spec first). Rather than emit an event under an invented name — the silent substitution
+[SPEC §16.3](../../SPEC.md#163-error-semantics) forbids — the invariant is stated narrowly: **every
+transition a writer produces emits an event, except the `Starting → Pending` requeue, which has none
+because the vocabulary has no name for it.** That narrowing is what [§27](../../SPEC.md#27-contract-status)
+and the AGENTS.md rule now say, so the promise matches the code rather than contradicting it. It is the
+one event an operator reading a stalled run's history would most want, so it is the leading candidate
+for the next vocabulary addition.
 
 ### The event is written in the same transaction as the change it describes
 
 Every writer appends through `AgentEventLog` on its own `DbContext` and commits it together with the
-run, command, delivery, or lease row. A state change with no event, or an event for a change that
-never committed, is the bug. The forced-failure tests prove it at the database level — a trigger that
-rejects the event insert leaves neither the row nor the change.
+run, command, delivery, or lease row. An event for a change that never committed, or a change that
+committed without the event it should carry, is the bug — with the single `Starting → Pending` requeue
+exception recorded above. The forced-failure tests prove the pairing at the database level: a trigger
+that rejects the event insert leaves neither the row nor the change.
 
 The run-state change a command produced travels in the `CommandAccepted` event's payload (`state`), not
 as a separate invented event name: the vocabulary has no `RunStateChanged`, and a name invented here

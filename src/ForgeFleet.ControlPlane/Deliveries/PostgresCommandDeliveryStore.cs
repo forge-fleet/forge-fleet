@@ -94,8 +94,10 @@ public sealed class PostgresCommandDeliveryStore(
         var delivered = new List<PulledCommand>(Math.Min(candidates.Count, request.Max));
         var nextSequence = request.AfterSequence;
 
-        // One sequence read per transaction; the run row is locked above, so the numbers this pull
-        // hands out cannot collide with another writer. SPEC §16.11, ADR-0023.
+        // One sequence read per transaction. The run row is locked above, which excludes the other
+        // *run* writers but not a command submission — that one may take the same number and, because
+        // its batch inserts the event before updating agent_runs, can even deadlock against this pull.
+        // Both shapes are retried by the caller of PullOnceAsync. SPEC §16.11, ADR-0023.
         var eventSequence = candidates.Count == 0
             ? 0
             : await AgentEventLog.NextSequenceAsync(db, request.RunId, cancellationToken);
