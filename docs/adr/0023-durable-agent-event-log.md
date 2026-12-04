@@ -86,7 +86,7 @@ and claim — rolls back and retries once; a second collision is surfaced, becau
 something other than this known interleaving is wrong. Two tests reproduce the interleaving and fail
 without the retry:
 `PostgresLeaseStoreTests.Claim_ThatLosesTheEventSequenceToARejectedCommand_RetriesInsteadOfFailing`
-(unique violation) and `PostgresCommandDeliveryStoreTests.Pull_ThatDeadlocksWithASubmission_Retries`
+(unique violation) and `PostgresCommandDeliveryStoreTests.Pull_ThatDeadlocksWithACommandSubmission_RetriesRatherThanFailing`
 (deadlock).
 
 ### One state change emits no event, and that is recorded rather than hidden
@@ -100,7 +100,7 @@ trace of the run returning to the queue.
 The vocabulary in `AgentEventNames` has no name for a requeue, and adding one is a SPEC change
 ([AGENTS.md](../../AGENTS.md): the type names come from that one place, and a contract change goes to
 the spec first). Rather than emit an event under an invented name — the silent substitution
-[SPEC §16.3](../../SPEC.md#163-error-semantics) forbids — the invariant is stated narrowly: **every
+[SPEC §16.3](../../SPEC.md#163-steering-modes) forbids — the invariant is stated narrowly: **every
 transition a writer produces emits an event, except the `Starting → Pending` requeue, which has none
 because the vocabulary has no name for it.** That narrowing is what [§27](../../SPEC.md#27-contract-status)
 and the AGENTS.md rule now say, so the promise matches the code rather than contradicting it. It is the
