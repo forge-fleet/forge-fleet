@@ -45,10 +45,32 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     private static StringContent Json(object body) =>
         new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
+    private Task<HttpResponseMessage> PostCommandAsync(string runId, string? idempotencyKey, object body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        {
+            Content = Json(body),
+        };
+
+        if (idempotencyKey is not null)
+        {
+            request.Headers.Add("Idempotency-Key", idempotencyKey);
+        }
+
+        return _client.SendAsync(request);
+    }
+
     private static object Steer(long expectedVersion, string idempotencyKey = "key-1") => new
     {
         type = "Steer",
         idempotencyKey,
+        expectedRunVersion = expectedVersion,
+        message = "Use PostgreSQL instead of SQLite.",
+    };
+
+    private static object SteerBodyWithoutKey(long expectedVersion) => new
+    {
+        type = "Steer",
         expectedRunVersion = expectedVersion,
         message = "Use PostgreSQL instead of SQLite.",
     };
@@ -238,5 +260,80 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
         Assert.Equal(
             firstBody!["sequence"]!.GetValue<long>(),
             secondBody!["sequence"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task IdempotencyKeyHeaderAlone_IsAccepted_AndIsIdempotentOnRetry()
+    {
+        // SPEC §12.3 documents the header and a body without the field. A client written to the
+        // spec must not be refused, and a retry under the same header must replay. SPEC §16.4.
+        var key = $"header-{Guid.NewGuid():n}";
+
+        var first = await PostCommandAsync(RunId, key, SteerBodyWithoutKey(SeededRunVersion));
+        var retry = await PostCommandAsync(RunId, key, SteerBodyWithoutKey(SeededRunVersion));
+
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, retry.StatusCode);
+
+        var firstBody = await first.Content.ReadFromJsonAsync<JsonObject>();
+        var retryBody = await retry.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(
+            firstBody!["sequence"]!.GetValue<long>(),
+            retryBody!["sequence"]!.GetValue<long>());
+        Assert.Equal(
+            firstBody["commandId"]!.GetValue<string>(),
+            retryBody["commandId"]!.GetValue<string>());
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Single(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task IdempotencyKeyHeaderAndBodyDisagree_Is400_NotLastOneWins()
+    {
+        // Silently preferring either value is the substitution SPEC §16.3 forbids.
+        var response = await PostCommandAsync(RunId, "header-key", Steer(SeededRunVersion, "body-key"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task IdempotencyKeyHeaderAndBodyAgree_IsAccepted()
+    {
+        var key = $"agree-{Guid.NewGuid():n}";
+        var response = await PostCommandAsync(RunId, key, Steer(SeededRunVersion, key));
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task TwoConcurrentCommandsWithDifferentKeys_OneAccepted_One409_OneRowOneEvent()
+    {
+        // The endpoint must answer the race, not fault: exactly one command applies, the other is a
+        // 409 carrying VersionMismatch, and only the winner is persisted. SPEC §12.3, §16.4.
+        var bodyA = Steer(SeededRunVersion, $"race-a-{Guid.NewGuid():n}");
+        var bodyB = Steer(SeededRunVersion, $"race-b-{Guid.NewGuid():n}");
+
+        var responses = await Task.WhenAll(
+            _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(bodyA)),
+            _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(bodyB)));
+
+        Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Accepted);
+        var conflict = Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
+        var problem = await conflict.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("VersionMismatch", problem!["reason"]!.GetValue<string>());
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Single(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
+        Assert.Single(await db.Outbox.Where(o => o.RunId == RunId).ToListAsync());
+        Assert.Equal(
+            SeededRunVersion + 1,
+            (await db.AgentRuns.SingleAsync(r => r.RunId == RunId)).Version);
     }
 }

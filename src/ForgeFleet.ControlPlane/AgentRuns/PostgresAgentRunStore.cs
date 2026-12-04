@@ -18,8 +18,14 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// <item><c>Version</c> is an EF concurrency token, so a stale update raises rather than overwriting.</item>
 /// <item>The applier still decides legality; this class never re-derives a rule.</item>
 /// </list>
+/// A lost write is classified rather than surfaced: a same-key duplicate replays the winner's
+/// decision, and a distinct command that lost the run's version token answers the same
+/// <see cref="CommandConflictReason.VersionMismatch"/> the applier produces when it sees the stale
+/// version itself. Two operators racing is an ordinary <c>409</c>, not a server fault. SPEC §12.3.
+/// <para>
 /// A create is guarded differently: the unique index on <c>AttemptId</c> is what makes "one run per
 /// attempt" a database guarantee rather than an endpoint convention. SPEC §16.4.
+/// </para>
 /// </remarks>
 public sealed class PostgresAgentRunStore(
     ControlPlaneDbContext db,
@@ -106,42 +112,110 @@ public sealed class PostgresAgentRunStore(
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            // The run's Version token is how this write loses to a *distinct* command that moved
+            // the run between our read and our write. That is the ordinary stale-version case the
+            // applier reports as a conflict when it sees it, so it is a 409 here too, never a 500.
+            // Placed before the DbUpdateException handler because the concurrency exception derives
+            // from it. Rollback means nothing is persisted: no command row, no outbox row, and no
+            // sequence. SPEC §12.3, §16.3, ADR-0004.
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            LogLostWrite(ex, command);
+
+            return await RecoverLostWriteAsync(command, run, nextSequence, now, cancellationToken)
+                ?? throw new InvalidOperationException(
+                    $"Run '{command.RunId}' lost its concurrency token but did not move; refusing to disguise the failure.");
+        }
         catch (DbUpdateException ex)
         {
-            // The unique index on (RunId, IdempotencyKey) is the last line of defense against two
-            // concurrent deliveries. Losing that race is a duplicate, not an error.
+            // The unique indexes lose the other races. A duplicate delivery loses
+            // (RunId, IdempotencyKey) and must replay, not error. A distinct command loses
+            // (RunId, Sequence) when both computed the same next number, which means another
+            // command moved the run. Anything else is surfaced rather than disguised.
             await transaction.RollbackAsync(cancellationToken);
-            if (logger.IsEnabled(LogLevel.Debug))
+            db.ChangeTracker.Clear();
+            LogLostWrite(ex, command);
+
+            if (await RecoverLostWriteAsync(command, run, nextSequence, now, cancellationToken) is { } recovered)
             {
-                logger.LogDebug(
-                    ex,
-                    "Concurrent command insert for run {RunId}; treating as duplicate.",
-                    command.RunId);
+                return recovered;
             }
 
-            var winner = await db.Commands
-                .AsNoTracking()
-                .FirstOrDefaultAsync(
-                    c => c.RunId == command.RunId && c.IdempotencyKey == command.IdempotencyKey,
-                    cancellationToken);
-
-            if (winner is null)
-            {
-                throw;
-            }
-
-            return new CommandSubmission(
-                CommandSubmissionStatus.Submitted,
-                new CommandAcceptance(
-                    winner.CommandId,
-                    winner.RunId,
-                    AgentCommandApplier.Apply(runRecord.ToDomain(), command, ToDecision(winner), now),
-                    winner.Sequence));
+            throw;
         }
 
         return new CommandSubmission(
             CommandSubmissionStatus.Submitted,
             new CommandAcceptance(record.CommandId, record.RunId, result, record.Sequence));
+    }
+
+    /// <summary>
+    /// Turns a lost write into the answer it represents: a duplicate replay when a row already
+    /// holds this idempotency key, or a version conflict when the run moved instead.
+    /// </summary>
+    /// <returns>
+    /// The submission to report, or <see langword="null"/> when the failure is neither case and the
+    /// caller must surface it.
+    /// </returns>
+    private async Task<CommandSubmission?> RecoverLostWriteAsync(
+        AgentCommand command,
+        AgentRun run,
+        long lostSequence,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var winner = await db.Commands
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                c => c.RunId == command.RunId && c.IdempotencyKey == command.IdempotencyKey,
+                cancellationToken);
+
+        if (winner is not null)
+        {
+            // Same key: a duplicate delivery, answered with the winner's recorded decision. A key
+            // reused for a different instruction still conflicts, which the applier decides.
+            return new CommandSubmission(
+                CommandSubmissionStatus.Submitted,
+                new CommandAcceptance(
+                    winner.CommandId,
+                    winner.RunId,
+                    AgentCommandApplier.Apply(run, command, ToDecision(winner), now),
+                    winner.Sequence));
+        }
+
+        // No same-key winner. The decision reached no conflict, so the version this command was
+        // written against matched the row we read; a row that reads differently now is the same
+        // VersionMismatch the applier reports when the race is serialized instead. Checking the
+        // stored version keeps an unrelated write failure from masquerading as a retryable
+        // conflict. SPEC §12.3.
+        var currentVersion = await db.AgentRuns
+            .AsNoTracking()
+            .Where(r => r.RunId == command.RunId)
+            .Select(r => (long?)r.Version)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return currentVersion is { } version && version != command.ExpectedRunVersion
+            ? new CommandSubmission(
+                CommandSubmissionStatus.Submitted,
+                new CommandAcceptance(
+                    command.CommandId,
+                    command.RunId,
+                    new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
+                    lostSequence))
+            : null;
+    }
+
+    private void LogLostWrite(DbUpdateException ex, AgentCommand command)
+    {
+        if (logger.IsEnabled(LogLevel.Debug))
+        {
+            logger.LogDebug(
+                ex,
+                "Concurrent command write for run {RunId}; classifying the loss.",
+                command.RunId);
+        }
     }
 
     public async Task<CreateRunResult> CreateAsync(

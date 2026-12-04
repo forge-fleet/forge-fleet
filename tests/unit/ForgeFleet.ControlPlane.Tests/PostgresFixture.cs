@@ -1,5 +1,6 @@
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Testcontainers.PostgreSql;
 
 namespace ForgeFleet.ControlPlane.Tests;
@@ -30,15 +31,29 @@ public sealed class PostgresFixture : IAsyncLifetime
     /// </summary>
     public async Task<ControlPlaneDbContext> CreateDbContextAsync()
     {
-        var options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
-            .UseNpgsql(ConnectionString, npgsql => npgsql.MigrationsHistoryTable(
-                "__EFMigrationsHistory",
-                ControlPlaneDbContext.Schema))
-            .Options;
-
-        var db = new ControlPlaneDbContext(options);
+        var db = new ControlPlaneDbContext(BuildOptions());
         await db.Database.MigrateAsync();
         return db;
+    }
+
+    /// <summary>
+    /// Options for a second context, so two stores can race against the same database. Optional
+    /// interceptors let a test hold both writes at one point; the migration history table stays
+    /// schema-scoped exactly as the host configures it.
+    /// </summary>
+    public DbContextOptions<ControlPlaneDbContext> BuildOptions(params IInterceptor[] interceptors)
+    {
+        var builder = new DbContextOptionsBuilder<ControlPlaneDbContext>()
+            .UseNpgsql(ConnectionString, npgsql => npgsql.MigrationsHistoryTable(
+                "__EFMigrationsHistory",
+                ControlPlaneDbContext.Schema));
+
+        if (interceptors.Length > 0)
+        {
+            builder.AddInterceptors(interceptors);
+        }
+
+        return builder.Options;
     }
 
     /// <summary>Empties every table so a test starts from a known state without a new container.</summary>
