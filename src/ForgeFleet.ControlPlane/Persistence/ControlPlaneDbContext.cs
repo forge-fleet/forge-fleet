@@ -19,6 +19,14 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     /// </summary>
     public const string Schema = "control_plane";
 
+    /// <summary>
+    /// The longest identifier the Control Plane accepts for a task, agent, attempt, or idempotency
+    /// key. Matched to the Gateway's <c>AttemptId</c> column so the two services agree on what an
+    /// attempt id is, and small enough that a btree index row cannot overflow on a unique index.
+    /// SPEC §10, §15.1.
+    /// </summary>
+    public const int MaxIdentifierLength = 200;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schema);
@@ -37,10 +45,18 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // so we guard writes explicitly rather than adding a second, invisible token.
             run.Property(r => r.Version).IsConcurrencyToken();
 
+            // The identifiers are bounded to the same 200 characters the Gateway uses for
+            // AttemptId, so an id the Control Plane accepts is one the Gateway can mint a token
+            // for, and so a long value is refused by the endpoint rather than failing deep in a
+            // btree insert. SPEC §10, §15.1.
+            run.Property(r => r.TaskId).HasMaxLength(MaxIdentifierLength);
+            run.Property(r => r.AgentId).HasMaxLength(MaxIdentifierLength);
+            run.Property(r => r.AttemptId).HasMaxLength(MaxIdentifierLength);
+            run.Property(r => r.CreateIdempotencyKey).HasMaxLength(MaxIdentifierLength);
+
             // A second create for the same attempt must fail in the database, not race in the
             // endpoint: a run is one attempt's execution, so at most one run exists per attempt.
             run.HasIndex(r => r.AttemptId).IsUnique();
-            run.Property(r => r.CreateIdempotencyKey).HasMaxLength(200);
         });
 
         modelBuilder.Entity<CommandRecord>(command =>

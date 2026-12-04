@@ -20,6 +20,18 @@ public static class AgentRunEndpoints
     /// </summary>
     public static readonly TimeSpan DefaultRunLifetime = TimeSpan.FromMinutes(90);
 
+    /// <summary>
+    /// The longest lifetime a request may ask for. A duration or deadline beyond this is refused
+    /// rather than clamped, because silently shortening it would run the attempt for less time than
+    /// the caller planned for. SPEC §3, §19.1.
+    /// </summary>
+    /// <remarks>
+    /// This is the illustrative <c>execution.maxDurationSeconds</c> of SPEC §16.9 (5400 s = 90 min),
+    /// and the same local deadline §19.1 names. It moves with the <c>AgentLifecyclePolicy</c> CRD when
+    /// that becomes the source of truth; today it is a constant because no policy store exists.
+    /// </remarks>
+    public static readonly TimeSpan MaxRunLifetime = TimeSpan.FromMinutes(90);
+
     public static IEndpointRouteBuilder MapAgentRunEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/v1/agent-runs", CreateAsync);
@@ -65,6 +77,9 @@ public static class AgentRunEndpoints
             return Invalid($"Unsupported run field(s): {string.Join(", ", unknown.Keys)}.");
         }
 
+        // The database bounds these to the same length the Gateway uses for an attempt id, so an
+        // over-long value is refused here rather than failing on the index insert with a 500. An
+        // unsupported value is an explicit error, never a silent truncation. SPEC §16.3.
         foreach (var (name, value) in new[]
         {
             (nameof(request.TaskId), request.TaskId),
@@ -76,6 +91,16 @@ public static class AgentRunEndpoints
             {
                 return Invalid($"A '{name}' is required.");
             }
+
+            if (value.Trim().Length > ControlPlaneDbContext.MaxIdentifierLength)
+            {
+                return Invalid($"'{name}' must be at most {ControlPlaneDbContext.MaxIdentifierLength} characters.");
+            }
+        }
+
+        if (idempotencyKey.Trim().Length > ControlPlaneDbContext.MaxIdentifierLength)
+        {
+            return Invalid($"The 'Idempotency-Key' header must be at most {ControlPlaneDbContext.MaxIdentifierLength} characters.");
         }
 
         var now = timeProvider.GetUtcNow();
@@ -99,11 +124,12 @@ public static class AgentRunEndpoints
             ActorId = actorId,
         };
 
-        return (await store.CreateAsync(newRun, cancellationToken)) switch
+        return (await store.CreateAsync(newRun, now, cancellationToken)) switch
         {
             CreateRunResult.Created created => Created(created.Run),
             CreateRunResult.Replayed replay => Replay(replay.Run),
-            CreateRunResult.Conflicted conflict => Rejected(conflict.Reason),
+            CreateRunResult.Conflicted conflict => Conflict(conflict.Reason),
+            CreateRunResult.Rejected rejected => Rejection(rejected.Reason),
             var other => throw new InvalidOperationException($"Unhandled create result {other.GetType().Name}."),
         };
     }
@@ -125,19 +151,36 @@ public static class AgentRunEndpoints
 
         var record = await store.FindAsync(runId, cancellationToken);
         return record is null
-            ? Results.Problem(
-                title: "Run not found",
-                detail: $"No agent run '{runId}' is visible to this caller.",
-                statusCode: StatusCodes.Status404NotFound)
+            ? NotFound(runId)
             : Results.Ok(AgentRunInspectionResponse.FromRecord(record));
     }
 
     /// <summary>
-    /// Resolves the run's deadline from an absolute deadline or a duration. Supplying both, or a
-    /// deadline already in the past, is refused rather than guessed at, because the deadline is what
-    /// bounds the attempt (SPEC §3). Supplying neither takes the server default, which is still a
-    /// bound rather than an unbounded run.
+    /// <c>404</c> for an unknown run. The detail says only that no such run exists: this build has
+    /// no project or owner scoping, so it would be false to imply the caller merely cannot see a run
+    /// that is there. §12.3 lists <c>404</c> for "run not accessible", which becomes accurate when
+    /// scoping lands; until then the text does not claim an authorization check that is not
+    /// implemented. SPEC §9.1, §12.3.
     /// </summary>
+    private static IResult NotFound(string runId) =>
+        Results.Problem(
+            title: "Run not found",
+            detail: $"No agent run '{runId}' exists.",
+            statusCode: StatusCodes.Status404NotFound,
+            extensions: Reason(AgentRunErrorCode.RunNotFound));
+
+    /// <summary>
+    /// Resolves the run's deadline from an absolute deadline or a duration. Supplying both, or a
+    /// deadline farther out than policy allows, is refused rather than guessed at, because the
+    /// deadline is what bounds the attempt (SPEC §3, §19.1). Supplying neither takes the server
+    /// default, which is itself the policy maximum.
+    /// </summary>
+    /// <remarks>
+    /// A deadline in the past is deliberately not refused here. Only the store can see whether this
+    /// request is a fresh create or a replay of the attempt's existing run, and a late replay must
+    /// still be answered from the stored row; the store judges expiry once it knows which case it
+    /// has. Refusing it here first would turn every late retry into a <c>400</c>.
+    /// </remarks>
     /// <returns>Why the request was refused, or <see langword="null"/> when it was accepted.</returns>
     private static string? ResolveDeadline(
         CreateAgentRunRequest request,
@@ -152,10 +195,10 @@ public static class AgentRunEndpoints
 
         if (request.Deadline is { } absolute)
         {
-            if (absolute <= now)
+            if (absolute - now > MaxRunLifetime)
             {
                 deadline = default;
-                return "The 'deadline' has already passed; every run has a bounded lifetime that starts when it is created. SPEC §3.";
+                return $"The 'deadline' is farther out than the {MaxRunLifetime.TotalMinutes:0}-minute maximum run lifetime. SPEC §19.1.";
             }
 
             deadline = absolute;
@@ -168,6 +211,12 @@ public static class AgentRunEndpoints
             {
                 deadline = default;
                 return "The 'durationMinutes' must be positive.";
+            }
+
+            if (minutes > MaxRunLifetime.TotalMinutes)
+            {
+                deadline = default;
+                return $"The 'durationMinutes' must be at most {MaxRunLifetime.TotalMinutes:0}; every attempt has a bounded lifetime. SPEC §3, §19.1.";
             }
 
             deadline = now.AddMinutes(minutes);
@@ -186,22 +235,66 @@ public static class AgentRunEndpoints
 
     /// <summary>
     /// <c>200</c> for a retry. Nothing was created on this request, so answering <c>201</c> would
-    /// claim a resource that already existed. SPEC §16.4.
+    /// claim a resource that already existed. <see cref="Results.Ok{T}"/> carries no body-less
+    /// <c>Location</c>; the run id in the body is where the caller gets the address in this case.
+    /// SPEC §16.4.
     /// </summary>
     private static Ok<AgentRunCreatedResponse> Replay(AgentRunRecord record) =>
         TypedResults.Ok(AgentRunCreatedResponse.FromRecord(record));
 
-    private static IResult Rejected(CreateRunConflictReason reason) => reason switch
+    /// <summary>
+    /// <c>409</c> for a create that contradicts the run the attempt already has. §12.3 lists
+    /// <c>409</c> for a state conflict, and the <c>reason</c> extension is the stable code a client
+    /// branches on rather than the prose. SPEC §12.3.
+    /// </summary>
+    private static IResult Conflict(CreateRunConflictReason reason) => reason switch
     {
         CreateRunConflictReason.AttemptAlreadyHasRun => Results.Problem(
             title: "Run already exists for this attempt",
             detail: "The attempt already has a run. A run is one attempt's execution, so creating a second one is refused. Reuse the existing run id. SPEC §10, §16.4.",
             statusCode: StatusCodes.Status409Conflict,
-            extensions: new Dictionary<string, object?>
-            {
-                ["reason"] = reason.ToString(),
-            }),
+            extensions: Reason(CodeFor(reason))),
+        CreateRunConflictReason.ReplayOfExpiredRun => Results.Problem(
+            title: "Run for this attempt has expired",
+            detail: "This create matches the attempt's existing run, but that run is past its deadline. A run's lifetime does not restart, so start a new attempt rather than retrying this one. SPEC §3.",
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: Reason(CodeFor(reason))),
         _ => throw new InvalidOperationException($"Unhandled conflict reason {reason}."),
+    };
+
+    /// <summary>
+    /// <c>400</c> for a well-formed request that cannot be honoured as sent. An explicit refusal
+    /// naming the reason, never a silent substitution. SPEC §3, §16.3.
+    /// </summary>
+    private static IResult Rejection(CreateRunRejectionReason reason) => reason switch
+    {
+        CreateRunRejectionReason.DeadlineNotInFuture => Results.Problem(
+            title: "Invalid run deadline",
+            detail: "The deadline has already passed; every run has a bounded lifetime that starts when it is created. SPEC §3.",
+            statusCode: StatusCodes.Status400BadRequest,
+            extensions: Reason(CodeFor(reason))),
+        _ => throw new InvalidOperationException($"Unhandled rejection reason {reason}."),
+    };
+
+    /// <summary>
+    /// The <c>reason</c> extension carrying a stable <see cref="AgentRunErrorCode"/>, so a client
+    /// pins a code rather than prose. The internal reason enums name the decision; this is what goes
+    /// over the wire. SPEC §12.3.
+    /// </summary>
+    private static Dictionary<string, object?> Reason(AgentRunErrorCode code) =>
+        new() { ["reason"] = code.ToString() };
+
+    private static AgentRunErrorCode CodeFor(CreateRunConflictReason reason) => reason switch
+    {
+        CreateRunConflictReason.AttemptAlreadyHasRun => AgentRunErrorCode.AttemptAlreadyHasRun,
+        CreateRunConflictReason.ReplayOfExpiredRun => AgentRunErrorCode.ReplayOfExpiredRun,
+        _ => throw new InvalidOperationException($"Unhandled conflict reason {reason}."),
+    };
+
+    private static AgentRunErrorCode CodeFor(CreateRunRejectionReason reason) => reason switch
+    {
+        CreateRunRejectionReason.DeadlineNotInFuture => AgentRunErrorCode.DeadlineNotInFuture,
+        _ => throw new InvalidOperationException($"Unhandled rejection reason {reason}."),
     };
 
     private static IResult Invalid(string detail) =>

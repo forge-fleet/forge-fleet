@@ -64,8 +64,10 @@ curl -s -i http://localhost:5031/v1/agent-runs \
 
 The `201` carries `Location: /v1/agent-runs/<id>`. Repeating the same request with the same
 `Idempotency-Key` answers `200` with the original run and creates nothing; reusing the attempt id
-under a different key is `409`. `GET /v1/agent-runs/<id>` reports the stored state (still
-`Pending` until the Worker assigns it), and an unknown id is `404`.
+under a different key is `409`, and so is a retry of a run that has already passed its deadline.
+Identifiers and the key are capped at 200 characters, and the lifetime at 90 minutes, so an
+oversized value is a `400` rather than a `500`. `GET /v1/agent-runs/<id>` reports the stored state
+(still `Pending` until the Worker assigns it), and an unknown id is `404`.
 
 Outside Development, no authentication scheme is configured, so run and command requests fail
 closed with `401` until a production issuer is selected. See the

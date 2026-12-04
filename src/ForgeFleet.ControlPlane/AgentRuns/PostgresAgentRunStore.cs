@@ -144,7 +144,10 @@ public sealed class PostgresAgentRunStore(
             new CommandAcceptance(record.CommandId, record.RunId, result, record.Sequence));
     }
 
-    public async Task<CreateRunResult> CreateAsync(NewAgentRun run, CancellationToken cancellationToken)
+    public async Task<CreateRunResult> CreateAsync(
+        NewAgentRun run,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
 
@@ -159,7 +162,15 @@ public sealed class PostgresAgentRunStore(
 
         if (existing is not null)
         {
-            return ReplayOrConflict(existing, run);
+            return ReplayOrConflict(existing, run, now);
+        }
+
+        // A fresh run whose deadline is already past would be born expired. Judged here rather than
+        // in the endpoint so the decision sits with the store that knows no run exists yet, and so
+        // the endpoint cannot reject a legitimate replay before the lookup. SPEC §3.
+        if (run.Deadline <= now)
+        {
+            return new CreateRunResult.Rejected(CreateRunRejectionReason.DeadlineNotInFuture);
         }
 
         var agentRun = AgentRun.Create(
@@ -224,7 +235,7 @@ public sealed class PostgresAgentRunStore(
                 throw;
             }
 
-            return ReplayOrConflict(winner, run);
+            return ReplayOrConflict(winner, run, now);
         }
 
         return new CreateRunResult.Created(record);
@@ -236,9 +247,14 @@ public sealed class PostgresAgentRunStore(
     /// <summary>
     /// Answers a create that found an existing run for the attempt. Only the create that made the
     /// run is a replay; a different key asking for different work is a conflict, because returning
-    /// the stored run would report success for a create that never happened. SPEC §16.3, §16.4.
+    /// the stored run would report success for a create that never happened. A replay of a run that
+    /// has already reached its deadline is refused rather than replayed, so a late retry cannot
+    /// revive an expired attempt. SPEC §3, §16.3, §16.4.
     /// </summary>
-    private static CreateRunResult ReplayOrConflict(AgentRunRecord existing, NewAgentRun requested)
+    private static CreateRunResult ReplayOrConflict(
+        AgentRunRecord existing,
+        NewAgentRun requested,
+        DateTimeOffset now)
     {
         var isSameCreate = string.Equals(
                 existing.CreateIdempotencyKey,
@@ -247,9 +263,14 @@ public sealed class PostgresAgentRunStore(
             && string.Equals(existing.TaskId, requested.TaskId, StringComparison.Ordinal)
             && string.Equals(existing.AgentId, requested.AgentId, StringComparison.Ordinal);
 
-        return isSameCreate
-            ? new CreateRunResult.Replayed(existing)
-            : new CreateRunResult.Conflicted(CreateRunConflictReason.AttemptAlreadyHasRun);
+        if (!isSameCreate)
+        {
+            return new CreateRunResult.Conflicted(CreateRunConflictReason.AttemptAlreadyHasRun);
+        }
+
+        return existing.Deadline <= now
+            ? new CreateRunResult.Conflicted(CreateRunConflictReason.ReplayOfExpiredRun)
+            : new CreateRunResult.Replayed(existing);
     }
 
     /// <summary>

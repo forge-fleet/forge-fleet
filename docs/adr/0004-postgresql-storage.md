@@ -43,8 +43,11 @@ Decisions worth recording because they are not obvious:
 - **`RunBudget` is not a column on `agent_runs`.** The Gateway mutates budget accounting
   ([§15.2](../../SPEC.md#152-gateway-musts-lifecycle-accounting)) while the Control Plane mutates
   this row. Sharing one row would make both contend on the same `Version`, so an ordinary budget
-  update would surface as a lost lifecycle command. The Gateway owns a budget row keyed by
-  `RunId`; it is not part of this milestone, so no budget columns exist yet.
+  update would surface as a lost lifecycle command. The Gateway owns the budget row; in the
+  implemented schema that row is `llm_gateway.llm_grants`, keyed by the credential's `TokenHash`
+  with `AttemptId` as an indexed column ([ADR-0011](0011-stateless-services-and-grant-persistence.md)),
+  not by `RunId` as this ADR first assumed. Either way it is not part of this service, so no budget
+  columns exist on `agent_runs`.
 - **`AgentRun` keeps private setters; loading a row goes through `AgentRun.Restore(AgentRunSnapshot)`.**
   The snapshot is a value object carrying the persisted fields, so reconstruction takes one
   parameter instead of one per column, and the state machine remains the only way to *move* a

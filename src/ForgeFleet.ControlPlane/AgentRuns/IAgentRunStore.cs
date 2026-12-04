@@ -21,7 +21,11 @@ public interface IAgentRunStore
     /// One call rather than a getter and an adder, because a caller composing two calls cannot be
     /// atomic across processes. SPEC §10, §12.3, ADR-0011.
     /// </summary>
-    Task<CreateRunResult> CreateAsync(NewAgentRun run, CancellationToken cancellationToken);
+    /// <param name="now">
+    /// The server's clock reading, passed in rather than read here so the deadline comparison a
+    /// replay performs is the same instant the endpoint validated the request against.
+    /// </param>
+    Task<CreateRunResult> CreateAsync(NewAgentRun run, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>The run as persisted, or <see langword="null"/> when no such run exists. SPEC §12.3 (404).</summary>
     Task<AgentRunRecord?> FindAsync(string runId, CancellationToken cancellationToken);

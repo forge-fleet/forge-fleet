@@ -236,6 +236,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         var result = await store.CreateAsync(
             NewRun("run-new", "attempt-new", "create-key", now),
+            now,
             default);
 
         var created = Assert.IsType<CreateRunResult.Created>(result);
@@ -259,8 +260,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var store = await CreateStoreAsync();
         var run = NewRun("run-new", "attempt-new", "create-key", Now);
 
-        var first = await store.CreateAsync(run, default);
-        var replay = await store.CreateAsync(run with { RunId = "run-other" }, default);
+        var first = await store.CreateAsync(run, Now, default);
+        var replay = await store.CreateAsync(run with { RunId = "run-other" }, Now, default);
 
         Assert.IsType<CreateRunResult.Created>(first);
         var replayed = Assert.IsType<CreateRunResult.Replayed>(replay);
@@ -272,13 +273,52 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_ReplayOfAnExpiredRun_Conflicts_AndDoesNotReviveIt()
+    {
+        var store = await CreateStoreAsync();
+        var run = NewRun("run-new", "attempt-new", "create-key", Now);
+
+        var first = await store.CreateAsync(run, Now, default);
+        Assert.IsType<CreateRunResult.Created>(first);
+
+        // Two hours later the attempt's run is past its deadline; the replay must not revive it.
+        var replay = await store.CreateAsync(run, Now.AddHours(2), default);
+
+        var conflict = Assert.IsType<CreateRunResult.Conflicted>(replay);
+        Assert.Equal(CreateRunConflictReason.ReplayOfExpiredRun, conflict.Reason);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Equal(Now.AddHours(1), (await verify.AgentRuns.SingleAsync()).Deadline);
+    }
+
+    [Fact]
+    public async Task Create_FreshRunWithAPastDeadline_IsRejected_AndWritesNothing()
+    {
+        var store = await CreateStoreAsync();
+        var run = NewRun("run-new", "attempt-new", "create-key", Now) with
+        {
+            Deadline = Now.AddMinutes(-1),
+        };
+
+        var result = await store.CreateAsync(run, Now, default);
+
+        var rejected = Assert.IsType<CreateRunResult.Rejected>(result);
+        Assert.Equal(CreateRunRejectionReason.DeadlineNotInFuture, rejected.Reason);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Empty(await verify.AgentRuns.ToListAsync());
+        Assert.Empty(await verify.Outbox.ToListAsync());
+    }
+
+    [Fact]
     public async Task Create_SecondKeyForSameAttempt_Conflicts_AndWritesNothing()
     {
         var store = await CreateStoreAsync();
 
-        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), default);
+        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), Now, default);
         var second = await store.CreateAsync(
             NewRun("run-other", "attempt-new", "different-key", Now),
+            Now,
             default);
 
         var conflict = Assert.IsType<CreateRunResult.Conflicted>(second);
@@ -323,7 +363,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             };
 
             // The message proves the trigger fired, so the test cannot pass on an unrelated failure.
-            var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.CreateAsync(run, default));
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.CreateAsync(run, Now, default));
             Assert.Contains("forced outbox failure", failure.ToString(), StringComparison.Ordinal);
         }
         finally
@@ -345,7 +385,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     public async Task Find_ReturnsThePersistedRun_OrNull()
     {
         var store = await CreateStoreAsync();
-        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), default);
+        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), Now, default);
 
         var found = await store.FindAsync("run-new", default);
         Assert.NotNull(found);

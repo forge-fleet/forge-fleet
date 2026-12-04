@@ -199,7 +199,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Create_PastDeadline_Is400()
+    public async Task Create_PastDeadline_Is400_WithAStableReason()
     {
         var response = await PostAsync(
             new
@@ -212,6 +212,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
             $"key-{Guid.NewGuid():n}");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("DeadlineNotInFuture", problem!["reason"]!.GetValue<string>());
     }
 
     [Fact]
@@ -251,6 +253,125 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
             $"key-{Guid.NewGuid():n}");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_OverLongIdempotencyKey_Is400_NotAnUnhandled500()
+    {
+        // The column is varchar(200); before validation this reached SaveChanges and surfaced as an
+        // unhandled 500 that every retry repeated. SPEC §16.3.
+        var response = await PostAsync(Body(), new string('k', 201));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_OverLongAttemptId_Is400_NotABtreeOverflow()
+    {
+        // A btree index row is limited to ~2704 bytes; a long id failed deep inside the unique index
+        // insert. The Gateway caps the same value at 200, so anything longer could not be minted a
+        // token anyway. SPEC §10, §15.1.
+        var response = await PostAsync(
+            Body($"attempt-{new string('x', 3000)}"),
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_DurationBeyondPolicyMaximum_Is400()
+    {
+        var response = await PostAsync(
+            new
+            {
+                taskId = "task-1",
+                agentId = "developer",
+                attemptId = $"attempt-{Guid.NewGuid():n}",
+                durationMinutes = 100_000_000,
+            },
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_DeadlineBeyondPolicyMaximum_Is400()
+    {
+        var response = await PostAsync(
+            new
+            {
+                taskId = "task-1",
+                agentId = "developer",
+                attemptId = $"attempt-{Guid.NewGuid():n}",
+                deadline = DateTimeOffset.Parse("9999-12-31T23:59:59+00:00", CultureInfo.InvariantCulture),
+            },
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_LateReplayOfAnAbsoluteDeadline_Is409_NotA400()
+    {
+        // The regression this pins: resolving the deadline before the lookup made a late retry a
+        // 400, so the caller never got the run it already had and the likely next move — a new
+        // attempt — is exactly the double-run the unique index exists to prevent. SPEC §3, §16.4.
+        var attemptId = $"attempt-{Guid.NewGuid():n}";
+        var key = $"key-{Guid.NewGuid():n}";
+
+        var clock = _factory.Clock;
+
+        var first = await SendWithKeyAsync(
+            new
+            {
+                taskId = "task-1",
+                agentId = "developer",
+                attemptId,
+                deadline = clock.GetUtcNow().AddSeconds(2),
+            },
+            key);
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+
+        clock.Advance(TimeSpan.FromSeconds(3));
+
+        var replay = await SendWithKeyAsync(
+            new
+            {
+                taskId = "task-1",
+                agentId = "developer",
+                attemptId,
+                deadline = clock.GetUtcNow().AddSeconds(2),
+            },
+            key);
+
+        // Same key, an expired run: a conflict with an explanation, never a silently revived run.
+        Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+        var problem = await replay.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("ReplayOfExpiredRun", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_Replay_BeforeTheDeadline_StillReturns200()
+    {
+        var attemptId = $"attempt-{Guid.NewGuid():n}";
+        var key = $"key-{Guid.NewGuid():n}";
+        var body = Body(attemptId, durationMinutes: 60);
+
+        var first = await PostAsync(body, key);
+        var replay = await PostAsync(body, key);
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+    }
+
+    [Fact]
+    public async Task Inspect_UnknownRun_Is404_WithAStableReason()
+    {
+        var response = await _client.GetAsync("/v1/agent-runs/run-does-not-exist");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("RunNotFound", problem!["reason"]!.GetValue<string>());
     }
 
     [Fact]
