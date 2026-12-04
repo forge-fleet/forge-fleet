@@ -20,16 +20,32 @@ non-interactively in CI.
 
 1. Read [.github/skills/pr-review/SKILL.md](../skills/pr-review/SKILL.md) and follow it.
    It is the procedure — this file adds only CI-specific context.
-2. Diff the branch against the base: `git diff origin/$BASE_REF...HEAD`.
-3. Run the deterministic gate before judging anything, and report its result:
+2. **Read the pull request's history before judging the diff.** The branch is a conversation
+   and you are not the first participant:
+   ```bash
+   gh pr view "$PR_NUMBER" --json body,comments,reviews \
+     --jq '.body, (.comments[] | "--- \(.author.login):\n\(.body)"), (.reviews[] | "--- review by \(.author.login):\n\(.body)")'
+   ```
+   You are looking for three things:
+   - **Findings already raised and fixed.** If a previous review reported X and the diff now
+     fixes X, say it is fixed — do not re-report it, and do not report the *absence* of a
+     problem you previously raised as if it were new.
+   - **Findings already raised and answered.** If the author argued a point, either accept the
+     argument or explain precisely why it is wrong. Repeating a rejected finding without
+     engaging with the reply is the fastest way to make this review worthless.
+   - **What the author says they changed.** The PR body and the author's replies are claims to
+     verify against the diff, not context to trust — but a claim made in reply is the thing
+     your review should confirm or refute.
+3. Diff the branch against the base: `git diff origin/$BASE_REF...HEAD`.
+4. Run the deterministic gate before judging anything, and report its result:
    ```
    dotnet build ForgeFleet.sln -warnaserror
    dotnet test ForgeFleet.sln
    dotnet format ForgeFleet.sln --verify-no-changes
    ```
    A red gate is the first finding.
-4. Trace each claim in the pull request body to a test that would fail without the change.
-5. **Update the existing review comment — do not create a new one.** The workflow puts two
+5. Trace each claim in the pull request body to a test that would fail without the change.
+6. **Update the existing review comment — do not create a new one.** The workflow puts two
    values in your environment:
 
    - `COMMENT_ID` — the status comment this run already exists on the pull request.
