@@ -12,6 +12,12 @@ non-interactively in CI.
 
 ## What to do
 
+0. **Every finding must be demonstrated.** Before you write one, satisfy the skill's *Proving a
+   finding* rules: read the code path, or run a probe, or mutate the code and watch the test.
+   A claim that a test is weak is only valid if you removed the behaviour and the test still
+   passed — quote that run. Guessing at test quality is the most common way this review is wrong.
+
+
 1. Read [.github/skills/pr-review/SKILL.md](../skills/pr-review/SKILL.md) and follow it.
    It is the procedure — this file adds only CI-specific context.
 2. Diff the branch against the base: `git diff origin/$BASE_REF...HEAD`.
@@ -49,6 +55,13 @@ The skill's rules apply unchanged. In CI they matter more, not less:
 - **Do not post anything except the one review comment.** No labels, no approvals, no
   request-changes, no edits to the pull request body.
 - **End with a clean tree.** `git status --porcelain` must be empty when you finish.
+- **A tool refused by the harness is not a finding.** If `docker info`, a shell command, or a
+  network call is denied, that is this job's sandbox talking, not a defect in the pull request.
+  Say "could not verify X" in the final section and move on. Reporting a permission denial as a
+  P1 or P2 is a false positive that costs the author more than the missing check would have.
+- **Prefer reading the result CI already produced.** `.github/workflows/ci.yml` runs the same
+  gate on the same commit. If it is green there, do not re-derive a red one from a local
+  failure caused by this environment; investigate, then report what you actually observed.
 
 ## Output shape
 

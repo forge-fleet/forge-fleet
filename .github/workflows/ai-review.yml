@@ -343,6 +343,7 @@ jobs:
             --allow-tool='shell(git:*)' \
             --allow-tool='shell(gh:*)' \
             --allow-tool='shell(dotnet:*)' \
+            --allow-tool='shell(docker:*)' \
             --model=ollama/deepseek-v4.1-flash \
             > "$REVIEW_MD" 2> "$REVIEW_ERR" || status=$?
           echo "REVIEW_SECONDS=$(( $(date +%s) - review_start ))" >> "$GITHUB_ENV"
