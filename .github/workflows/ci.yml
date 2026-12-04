@@ -33,6 +33,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Full history so the changed-files analyzer gate can diff against the pull request's
+          # base commit. The repository is small; a shallow clone would make `git diff` unable to
+          # find the merge base and the gate would silently see no changes.
+          fetch-depth: 0
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
@@ -50,6 +55,15 @@ jobs:
 
       - name: Verify formatting
         run: dotnet format ForgeFleet.sln --verify-no-changes --no-restore
+
+      # The build above already fails on any analyzer finding solution-wide, because
+      # `-warnaserror` plus the Sonar category elevation in .editorconfig makes every Sonar rule
+      # an error. This step reports the same rules scoped to the files the pull request touches,
+      # which is the view a contributor sees in the IDE via SonarLint. It is a separate step so a
+      # failure names the changed files rather than a whole-solution build.
+      - name: Analyze changed files
+        if: github.event_name == 'pull_request'
+        run: ./scripts/ci/check-analyzers.sh "origin/${{ github.base_ref }}"
 
       - name: Test
         run: >

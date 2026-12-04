@@ -51,7 +51,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await db.SaveChangesAsync();
     }
 
-    private NewAgentRun NewRun(string runId, string attemptId, string key, DateTimeOffset now) => new()
+    private static NewAgentRun NewRun(string runId, string attemptId, string key, DateTimeOffset now) => new()
     {
         RunId = runId,
         TaskId = "task-1",

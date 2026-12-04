@@ -20,6 +20,12 @@ dotnet_diagnostic.CA1062.severity = none
 dotnet_diagnostic.CA1848.severity = none
 dotnet_diagnostic.CS8618.severity = error
 
+# Sonar defaults many rules to Info, and `dotnet build -warnaserror` ignores Info. Elevating the
+# whole Sonar category to warning is what makes the build step fail on every Sonar finding, so
+# "SonarLint clean" means the same thing in CI as it does in the IDE. Non-Sonar analyzer rules
+# keep their own severities; see scripts/ci/check-analyzers.sh for the changed-files view.
+dotnet_analyzer_diagnostic.category-Sonar.severity = warning
+
 [*.{json,yml,yaml,props,targets,sln}]
 indent_size = 2
 
