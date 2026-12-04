@@ -131,6 +131,18 @@ both, that attaching a credential does not reset spend, and an endpoint test tha
 sequence through the mint and revoke surfaces. A transition driven by a running run is not exercised,
 because no component creates runs yet.
 
+**The finalization reserve for requests, revised.** ADR-0018 reached the reserve for token budgets but
+left the request cap grant-wide and checked before the credential's scope, so an attempt that reached
+the soft limit — the one path SPEC §11.2 names for finalization — had almost certainly spent its
+requests and was refused. The request allowance and its counter are now per credential, and the grant
+row keeps the attempt-wide ceiling as the sum of the credentials' allowances, checked in the same
+locked claim transaction. A finalization mint's request limit also takes effect instead of being
+discarded. See [ADR-0019](adr/0019-per-credential-request-counting.md). Verified against real
+PostgreSQL with a test that spends the ordinary cap, mints the finalization credential, and asserts
+the next finalization request is allowed while the ordinary one stays refused; tests that the ceiling
+bounds both credentials together; and an endpoint test that drives the same sequence through the mint
+surface.
+
 **Not run here.** A request to a real provider. To run it:
 
 ```bash

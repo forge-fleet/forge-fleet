@@ -64,18 +64,27 @@ public sealed class ModelAccessGrant
     /// own token. One attempt has two credentials over one ledger — an ordinary token and, once it
     /// is finalizing, a finalization token — so the snapshot a request is admitted against must
     /// carry that credential's hash, scope, and revocation, not the grant row's.
-    /// SPEC §15.2, ADR-0018.
+    /// <para>
+    /// <paramref name="requestLimit"/> is this credential's own request allowance, not the attempt's
+    /// overall ceiling. The attempt-wide limit lives on the grant row and is enforced in the same
+    /// transaction that admits the request, so neither credential can exceed it. An ordinary
+    /// credential carries the attempt's limit — ordinary work is the only work there is until
+    /// finalization — and a finalization credential carries the allowance the operator asked for,
+    /// which the grant row widens to <em>ordinary + finalization</em> so the total stays the
+    /// ceiling. SPEC §15.2, ADR-0018, ADR-0019.
+    /// </para>
     /// </summary>
     public ModelAccessGrant WithCredential(
         string tokenHash,
         GrantScope scope,
+        int requestLimit,
         DateTimeOffset? revokedAt) => new()
         {
             AttemptId = AttemptId,
             TokenHash = tokenHash,
             AllowedModels = AllowedModels,
             ExpiresAt = ExpiresAt,
-            RequestLimit = RequestLimit,
+            RequestLimit = requestLimit,
             MaxConcurrentRequests = MaxConcurrentRequests,
             Scope = scope,
             RevokedAt = revokedAt,

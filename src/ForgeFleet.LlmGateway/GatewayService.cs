@@ -117,8 +117,16 @@ public sealed class GatewayService(
         var now = Now();
 
         // The model allowlist is a policy question the store cannot answer, so it is checked here
-        // and never consumes a request slot. SPEC §16.3.
-        var policy = snapshot.Grant.Evaluate(model, now, snapshot.RequestsUsed, snapshot.InFlight.LiveCountAt(now));
+        // and never consumes a request slot. The request counter is the credential's own, because
+        // the attempt has two credentials over one ledger and a finalizing run must still be able
+        // to spend its finalization allowance after ordinary work exhausted the ordinary one. The
+        // store re-checks both the credential's cap and the attempt-wide ceiling under its lock.
+        // SPEC §15.2, §16.3, ADR-0019.
+        var policy = snapshot.Grant.Evaluate(
+            model,
+            now,
+            snapshot.CredentialRequestsUsed,
+            snapshot.InFlight.LiveCountAt(now));
         if (!policy.IsAllowed)
         {
             await RecordAsync(context, ModelRequestStatus.Denied, 0, 0, usageEstimated: false, now, cancellationToken)

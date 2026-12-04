@@ -809,6 +809,87 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task AFinalizingRun_IsNotRefusedBecauseItsOrdinaryRequestCapIsSpent()
+    {
+        // Issue #17 on the realistic path. SPEC §11.2 routes Running → Finalizing on the soft limit,
+        // and the request cap is a whole-attempt budget, so an attempt that reaches a soft limit has
+        // very likely spent it. Before this fix the finalization credential was minted successfully
+        // and then refused every request with RequestLimitReached, which made the reserve reachable
+        // only in tests that spent token budget alone. Here the ordinary token is left unrevoked on
+        // purpose: the refusal that follows must come from the spent cap, not from revocation.
+        // SPEC §15.2, ADR-0019.
+        using var factory = new GatewayFactory(fixture);
+        factory.Provider.RespondSuccess();
+        factory.Provider.RespondSuccess();
+        factory.Provider.RespondSuccess();
+
+        var ordinary = await factory.MintAsync(attemptId: "attempt-17", requestLimit: 2);
+        using var agent = factory.CreateAgentClient(ordinary.Token);
+
+        var first = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        var second = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+
+        // The agent is at its cap and still refused, exactly as before this change.
+        using var capped = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.TooManyRequests, capped.StatusCode);
+
+        // The operator mints the finalization credential with its own allowance.
+        var finalization = await factory.MintAsync(
+            attemptId: "attempt-17",
+            requestLimit: 2,
+            scope: GrantScope.Finalization);
+        Assert.Equal(GrantScope.Finalization, finalization.Scope);
+
+        using var finalizingAgent = factory.CreateAgentClient(finalization.Token);
+        using var allowed = await finalizingAgent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+
+        // Ordinary access is unchanged: the agent cannot raise its own request allowance by holding
+        // a second token, because the ordinary credential's counter is still at its own cap.
+        using var stillCapped = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.TooManyRequests, stillCapped.StatusCode);
+
+        // One ledger: three requests in total — two ordinary, one finalization — on the single row.
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var session = await store.FindAsync(AttemptToken.Hash(finalization.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(3, session.RequestsUsed);
+    }
+
+    [Fact]
+    public async Task AFinalizationMintsRequestAllowance_TakesEffectRatherThanBeingDiscarded()
+    {
+        // The other half of issue #17: the finalization mint's RequestLimit used to be clamped and
+        // then dropped, because attaching to an existing ledger skipped the grant upsert. The number
+        // the caller asked for never bounded anything. It now bounds that credential's own requests.
+        // SPEC §15.2, ADR-0019.
+        using var factory = new GatewayFactory(fixture);
+        factory.Provider.RespondSuccess();
+        factory.Provider.RespondSuccess();
+
+        await factory.MintAsync(attemptId: "attempt-17-allowance");
+        var finalization = await factory.MintAsync(
+            attemptId: "attempt-17-allowance",
+            requestLimit: 1,
+            scope: GrantScope.Finalization);
+
+        Assert.Equal(1, finalization.RequestLimit);
+
+        using var finalizingAgent = factory.CreateAgentClient(finalization.Token);
+        var first = await finalizingAgent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        // The allowance the operator asked for is honoured: the second request is refused.
+        using var second = await finalizingAgent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
+        Assert.Equal(HttpStatusCode.TooManyRequests, second.StatusCode);
+        Assert.Single(factory.Provider.Calls);
+    }
+
+    [Fact]
     public async Task AnUnknownRevokeScope_IsRefusedRatherThanTreatedAsRevokeEverything()
     {
         // SPEC §16.3: an unsupported value is an explicit error, never a quiet substitution. Quietly

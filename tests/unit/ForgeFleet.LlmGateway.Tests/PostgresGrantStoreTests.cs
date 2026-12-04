@@ -47,19 +47,23 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
 
     /// <summary>
     /// A second credential for the same attempt, sharing one grant row and therefore one ledger.
-    /// This is the finalization token the operator mints on the transition to finalizing.
-    /// SPEC §15.2, ADR-0018.
+    /// This is the finalization token the operator mints on the transition to finalizing. Its
+    /// <paramref name="requestLimit"/> is its own allowance, not the attempt's ceiling: attaching
+    /// widens the ceiling by that much, so ordinary and finalization together stay bounded.
+    /// SPEC §15.2, ADR-0018, ADR-0019.
     /// </summary>
-    private static ModelAccessGrant FinalizationCredential(string attemptId = "attempt-1") => new()
-    {
-        AttemptId = attemptId,
-        TokenHash = $"final-{attemptId}",
-        AllowedModels = new HashSet<string>(["model-a"], StringComparer.Ordinal),
-        ExpiresAt = Now.AddMinutes(30),
-        RequestLimit = 5,
-        MaxConcurrentRequests = 1,
-        Scope = GrantScope.Finalization,
-    };
+    private static ModelAccessGrant FinalizationCredential(
+        string attemptId = "attempt-1",
+        int requestLimit = 5) => new()
+        {
+            AttemptId = attemptId,
+            TokenHash = $"final-{attemptId}",
+            AllowedModels = new HashSet<string>(["model-a"], StringComparer.Ordinal),
+            ExpiresAt = Now.AddMinutes(30),
+            RequestLimit = requestLimit,
+            MaxConcurrentRequests = 1,
+            Scope = GrantScope.Finalization,
+        };
 
     [Fact]
     public async Task AGrantRegisteredByOneInstance_IsVisibleToAnother()
@@ -650,6 +654,135 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         Assert.Equal(
             ModelAccessDenial.TokenRevoked,
             (await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+    }
+
+    [Fact]
+    public async Task AFinalizingRun_CanSpendRequestsAfterOrdinaryWorkExhaustedTheCap()
+    {
+        // Issue #17: the request cap used to be grant-wide and checked before the credential's scope,
+        // so an attempt that spent its ordinary allowance could not finalize even though the reserve
+        // existed for exactly that. The ordinary credential now counts against its own allowance and
+        // the finalization credential against its own, over one ledger. SPEC §15.2, ADR-0019.
+        await fixture.CreateStore().RegisterAsync(Grant(requestLimit: 3, maxConcurrent: 5), Budget(), CancellationToken.None);
+        var store = fixture.CreateStore();
+
+        for (var i = 0; i < 3; i++)
+        {
+            var ordinary = await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None);
+            Assert.True(ordinary.IsAllowed);
+            await store.EndRequestAsync("hash-attempt-1", ordinary.ClaimId!, CancellationToken.None);
+        }
+
+        // The agent's own token is refused exactly as before.
+        Assert.Equal(
+            ModelAccessDenial.RequestLimitReached,
+            (await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+
+        // The operator mints the finalization credential on the transition, with a 2-request
+        // allowance. It must be usable although the ordinary cap is spent, which is the bug.
+        await store.RegisterAsync(FinalizationCredential(requestLimit: 2), Budget(), CancellationToken.None);
+
+        var finalization = await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None);
+        Assert.True(finalization.IsAllowed);
+
+        // The agent still cannot extend its own allowance: ordinary remains at its cap.
+        Assert.Equal(
+            ModelAccessDenial.RequestLimitReached,
+            (await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+    }
+
+    [Fact]
+    public async Task OneRequestCeiling_BoundsOrdinaryAndFinalizationTogether()
+    {
+        // Per-credential counting must not become two ceilings. The grant row's limit is the sum of
+        // the credentials' allowances, so once both have spent theirs the attempt is finished — the
+        // same structural "one ledger" rule the budget counters follow. SPEC §15.2, ADR-0019.
+        await fixture.CreateStore().RegisterAsync(Grant(requestLimit: 1, maxConcurrent: 5), Budget(), CancellationToken.None);
+        var store = fixture.CreateStore();
+        await store.RegisterAsync(FinalizationCredential(requestLimit: 1), Budget(), CancellationToken.None);
+
+        var ordinary = await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None);
+        var finalization = await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None);
+        Assert.True(ordinary.IsAllowed);
+        Assert.True(finalization.IsAllowed);
+
+        // The attempt-wide total is 1 + 1 = 2, the sum of the two credentials' allowances. The
+        // credential's own allowance is what its snapshot carries, so the ceiling is proven by what
+        // both credentials are refused below, not by reading one credential's limit back.
+        var snapshot = await store.FindAsync("hash-attempt-1", CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(2, snapshot.RequestsUsed);
+
+        await store.EndRequestAsync("final-attempt-1", finalization.ClaimId!, CancellationToken.None);
+        await store.EndRequestAsync("hash-attempt-1", ordinary.ClaimId!, CancellationToken.None);
+
+        // Both credentials are at their own caps, and the attempt ceiling is spent as well.
+        Assert.Equal(
+            ModelAccessDenial.RequestLimitReached,
+            (await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+        Assert.Equal(
+            ModelAccessDenial.RequestLimitReached,
+            (await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+    }
+
+    [Fact]
+    public async Task AttachingAFinalizationCredential_WidensTheCeilingByExactlyItsAllowance()
+    {
+        // The ceiling is the sum of the allowances, so attaching can never refuse a credential that
+        // still has allowance of its own — and it can never grant more than that allowance either.
+        // Ordinary is already at its cap of 2; the finalization credential's 2 are exactly what the
+        // attempt gains. SPEC §15.2, ADR-0019.
+        await fixture.CreateStore().RegisterAsync(Grant(requestLimit: 2, maxConcurrent: 5), Budget(), CancellationToken.None);
+        var store = fixture.CreateStore();
+
+        for (var i = 0; i < 2; i++)
+        {
+            var claim = await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None);
+            Assert.True(claim.IsAllowed);
+            await store.EndRequestAsync("hash-attempt-1", claim.ClaimId!, CancellationToken.None);
+        }
+
+        await store.RegisterAsync(FinalizationCredential(requestLimit: 2), Budget(), CancellationToken.None);
+
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.True(
+                (await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None)).IsAllowed);
+        }
+
+        // Four requests, the sum of the two allowances, is the attempt's whole ceiling.
+        Assert.Equal(
+            ModelAccessDenial.RequestLimitReached,
+            (await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+
+        var snapshot = await store.FindAsync("final-attempt-1", CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(4, snapshot.RequestsUsed);
+
+        // The credential's slice is its own 2; the attempt's ceiling, which the budget arithmetic
+        // reports, is the 2 + 2 the attempt agreed to. SPEC §15.2, ADR-0019.
+        Assert.Equal(2, snapshot.Grant.RequestLimit);
+        Assert.Equal(4, snapshot.Budget.RequestLimit);
+    }
+
+    [Fact]
+    public async Task RegisteringAFinalizationCredential_DoesNotResetRequestSpend()
+    {
+        // Attaching must not hand the attempt a fresh request budget any more than a fresh token
+        // budget: the ordinary credential's count survives the registration. SPEC §15.2, ADR-0019.
+        await fixture.CreateStore().RegisterAsync(Grant(requestLimit: 5, maxConcurrent: 5), Budget(), CancellationToken.None);
+        var store = fixture.CreateStore();
+
+        var claim = await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None);
+        Assert.True(claim.IsAllowed);
+        await store.EndRequestAsync("hash-attempt-1", claim.ClaimId!, CancellationToken.None);
+
+        await store.RegisterAsync(FinalizationCredential(requestLimit: 2), Budget(), CancellationToken.None);
+
+        var snapshot = await store.FindAsync("hash-attempt-1", CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(1, snapshot.CredentialRequestsUsed);
+        Assert.Equal(1, snapshot.RequestsUsed);
     }
 
     [Fact]

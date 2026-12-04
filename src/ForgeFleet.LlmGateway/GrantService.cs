@@ -35,7 +35,18 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         }
 
         var ttl = Clamp(request.TtlMinutes, 1, Policy.AttemptTtlMinutes);
-        var requestLimit = Clamp(request.RequestLimit, 1, Policy.RequestsPerAttempt);
+        var scope = request.Scope ?? GrantScope.Ordinary;
+
+        // The request allowance belongs to the credential, not to the attempt. An ordinary mint's
+        // allowance is the attempt's ordinary cap; a finalization mint's allowance is what
+        // finalization may spend, and the store widens the grant row to ordinary + finalization so
+        // the attempt still has one ceiling neither credential can exceed. Omitting the number on a
+        // finalization mint uses the limited finalization allowance rather than the ordinary maximum,
+        // because §15.2 calls it a *limited* finalization scope; asking for a number still takes
+        // effect, clamped by server policy. SPEC §15.2, ADR-0019.
+        var requestLimit = scope == GrantScope.Finalization
+            ? Clamp(request.RequestLimit ?? Policy.FinalizationRequestAllowance, 1, Policy.RequestsPerAttempt)
+            : Clamp(request.RequestLimit, 1, Policy.RequestsPerAttempt);
         var concurrency = Clamp(request.MaxConcurrentRequests, 1, Policy.MaxConcurrentRequestsPerAttempt);
         var inputLimit = Clamp(request.InputTokenLimit, 1, Policy.InputTokenLimitPerAttempt);
         var outputLimit = Clamp(request.OutputTokenLimit, 1, Policy.OutputTokenLimitPerAttempt);
@@ -43,7 +54,6 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         var token = AttemptToken.Create();
         var now = time.GetUtcNow();
         var expiresAt = now.AddMinutes(ttl);
-        var scope = request.Scope ?? GrantScope.Ordinary;
 
         var grant = new ModelAccessGrant
         {
@@ -60,7 +70,10 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         // token cannot spend it. Registering the finalization credential reuses the same grant row,
         // so it spends the same counters and cannot exceed the one overall hard limit; without this
         // the reserve was subtracted from usable budget that no path could ever spend, which failed
-        // SPEC §15.2 in the safe-but-stuck direction. ADR-0018.
+        // SPEC §15.2 in the safe-but-stuck direction. ADR-0018. The budget's RequestLimit is the
+        // attempt's ceiling: the store recomputes it from the credentials' allowances on every
+        // registration, so a finalization mint widens it by exactly its own request allowance.
+        // SPEC §15.2, ADR-0019.
         var budget = new RunBudgetState
         {
             InputLimit = inputLimit,
