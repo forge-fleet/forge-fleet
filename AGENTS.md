@@ -106,6 +106,28 @@ is [.github/workflows/images.yml](.github/workflows/images.yml) for exactly that
 filtered workflow must not be added to the ruleset's required checks unless it also runs on every
 change.
 
+### The advisory AI review
+
+[.github/workflows/ai-review.yml](.github/workflows/ai-review.yml) runs the
+[Reviewer agent](.github/agents/reviewer.agent.md) on a pull request and posts its findings as a
+comment. It is **advisory and must never become a required check**: a model that posts a wrong
+finding cannot be allowed to block a merge, and a model that fails to run cannot be allowed to
+leave a required check pending. The deterministic gate above is what protects `main`.
+
+Four constraints make it safe to run with a provider key:
+
+- **`pull_request`, never `pull_request_target`.** Under `_target` the job gets base-repository
+  secrets while the tree is the contributor's code, so any fork PR could read the key.
+- **Same-repository branches only.** The `if:` guard skips forks, which never receive secrets.
+- **The key reaches the runner only as `secrets.OLLAMA_API_KEY`**, from an organisation or
+  repository secret. Copilot CLI's `providers.json` stores it as plain text — `$VAR` is not
+  expanded — so the file is written in one step and removed in an `always()` cleanup step.
+- **`timeout-minutes: 20`.** A review is 10–30 model calls at 40–120 s each; an unbounded job
+  silently bills for an hour.
+
+The review procedure itself lives in [.github/skills/pr-review](.github/skills/pr-review/SKILL.md),
+not in the workflow's prompt. Change the skill to change how reviews are done.
+
 ## Non-negotiable rules
 
 1. **No package versions in any `.csproj`.** Versions live only in

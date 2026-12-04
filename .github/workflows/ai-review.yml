@@ -1,0 +1,159 @@
+name: AI review
+
+# Advisory review of a pull request by the repository's Reviewer agent, running on a
+# non-GitHub model through Copilot CLI's BYOK provider config.
+#
+# This job is NOT a required status check and must never become one. It is advisory:
+# a model that posts a wrong finding must be unable to block a merge, and a model that
+# fails to run must not leave a required check pending. Its whole value is the comment;
+# the deterministic gate in ci.yml is what protects main.
+#
+# Trigger is `pull_request`, never `pull_request_target`. `pull_request_target` would run
+# with the base repository's secrets while the checked-out tree is the contributor's
+# code, which lets any fork PR read the Ollama key. The `if:` guard below additionally
+# skips forked PRs, because they do not receive secrets at all and a job that runs
+# without a key only produces noise.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  # Copilot CLI authenticates with the workflow's own GITHUB_TOKEN when this permission
+  # is granted; no personal access token is needed. The org policy must allow Copilot CLI
+  # billed to the organization.
+  copilot-requests: write
+
+jobs:
+  review:
+    name: AI review
+    # Same-repository branches only: fork PRs get no secrets, so a run there can only fail.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The reviewer needs history to diff against the base branch.
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Copilot CLI
+        run: npm install --global @github/copilot
+
+      # providers.json is the only file Copilot CLI reads for a custom endpoint, and it
+      # stores the key as plain text: values like $VAR are treated literally, not expanded
+      # from the environment. So the file is written here and deleted in the next step's
+      # `always()` cleanup. Copilot's own GitHub auth still needs a token to start.
+      - name: Configure Ollama provider
+        env:
+          OLLAMA_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OLLAMA_API_KEY:-}" ]; then
+            echo "::error::OLLAMA_API_KEY is not set. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          mkdir -p "$HOME/.copilot"
+          chmod 700 "$HOME/.copilot"
+          cat > "$HOME/.copilot/providers.json" <<EOF
+          {
+            "providers": [
+              {
+                "name": "ollama",
+                "type": "openai",
+                "baseUrl": "https://ollama.com/v1",
+                "apiKey": "${OLLAMA_API_KEY}"
+              }
+            ],
+            "models": [
+              {
+                "id": "deepseek-v4.1-flash",
+                "provider": "ollama",
+                "maxPromptTokens": 120000,
+                "maxOutputTokens": 16000
+              }
+            ]
+          }
+          EOF
+          chmod 600 "$HOME/.copilot/providers.json"
+
+      # The review prompt delegates the procedure to the repository's own skill, so
+      # there is one source of truth for how a review is done. Findings are posted as
+      # one PR comment, not a GitHub review with inline threads: `gh pr review` cannot
+      # anchor to lines without computing diff positions, and a misplaced anchor is
+      # worse than a plain comment.
+      - name: Run review
+        id: review
+        env:
+          # Copilot CLI authenticates to GitHub with the workflow's own token. No PAT,
+          # nothing long-lived, nothing to rotate.
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_REF"
+          copilot --agent=reviewer \
+            -p "Review the changes on this branch against origin/${BASE_REF}.
+                Follow .github/skills/pr-review/SKILL.md exactly, including its
+                read-only rules: do not edit, commit, stage, or push anything.
+                Post your review body on PR #${PR_NUMBER} using gh pr comment.
+                If you find no P1 issues, say so in the first line." \
+            -s --no-ask-user \
+            --allow-tool='shell(git:*)' \
+            --allow-tool='shell(gh:*)' \
+            --allow-tool='shell(dotnet:*)' \
+            --model=ollama/deepseek-v4.1-flash \
+            > review.md 2> review.err || true
+
+      - name: Post review (fallback when the agent did not post)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -s review.err ]; then
+            echo '::group::review stderr'
+            cat review.err
+            echo '::endgroup::'
+          fi
+          # The agent posts its own comment unless it failed. Only post the captured
+          # output when no comment carries our marker, so a failed run still leaves a
+          # visible trace instead of failing silently.
+          if [ ! -s review.md ]; then
+            echo "::warning::Reviewer produced no output."
+            exit 0
+          fi
+          if gh pr view "$PR_NUMBER" --json comments \
+               --jq '[.comments[].body] | any(startswith("## AI review"))' | grep -q true; then
+            echo "Reviewer posted its own comment."
+            exit 0
+          fi
+          {
+            echo "## AI review"
+            echo
+            echo "<sub>Advisory only — not a required check. \`deepseek-v4.1-flash\` on Ollama.</sub>"
+            echo
+            cat review.md
+          } > comment.md
+          gh pr comment "$PR_NUMBER" --body-file comment.md
+
+      - name: Remove provider credentials
+        if: always()
+        run: rm -f "$HOME/.copilot/providers.json" review.md review.err comment.md
