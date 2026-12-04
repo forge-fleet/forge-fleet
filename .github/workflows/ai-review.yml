@@ -201,12 +201,15 @@ jobs:
           EOF
           )
 
-          # Reuse the previous status comment when there is one. The marker survives edits,
-          # so a comment written by an earlier run is still found after it stops saying
-          # "running".
+          # Reuse the single AI-review comment when there is one.
+          #
+          # Match BOTH markers: once the reviewer has run, the body carries
+          # `<!-- ai-review:findings -->` and the status marker is gone, because the agent
+          # replaces the whole body. Looking only for the status marker meant the next run
+          # created a second comment, and the one after that a third.
           existing=$(gh pr view "$PR" --json comments \
             --jq '[.comments[] | select(.author.login == "github-actions")
-                   | select(.body | contains("<!-- ai-review:status -->"))][0].url // ""')
+                   | select(.body | test("<!-- ai-review:(status|findings) -->"))][0].url // ""')
           if [ -n "$existing" ]; then
             id="${existing##*#issuecomment-}"
             gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" \
