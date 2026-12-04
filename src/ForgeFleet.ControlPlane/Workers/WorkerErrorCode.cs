@@ -23,4 +23,16 @@ public enum WorkerErrorCode
 
     /// <summary>A required field was absent, blank, or of the wrong shape. SPEC §12.3.</summary>
     InvalidRequest,
+
+    /// <summary>
+    /// The worker id is longer than the stored column accepts, so it is refused at the edge rather than
+    /// failing the insert as a <c>500</c>. SPEC §12.3, §16.3.
+    /// </summary>
+    FieldTooLong,
+
+    /// <summary>
+    /// The worker id carries a control character the text column cannot store, refused for the same
+    /// reason as <see cref="FieldTooLong"/>. SPEC §16.3.
+    /// </summary>
+    InvalidCharacter,
 }

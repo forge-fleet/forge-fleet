@@ -282,9 +282,11 @@ to change that rule.
   `Worker.IsReadyAt` / `ReadinessAt` is the one readiness predicate the Control Plane and the Worker
   share; a non-positive timeout throws. A heartbeat moves liveness and never changes the declared
   state — only a fresh registration sets `Ready` — and `Unready` is refused as a registration state
-  because it is the platform's verdict. Expiry is the trigger, not a sweeper: a stale registration
-  stops being ready by the passage of time, and a lease claim from an unknown, draining, unready, or
-  stale worker is `409` rather than served ([ADR-0025](docs/adr/0025-worker-registration-and-readiness.md)).
+  because it is the platform's verdict, then kept sticky against a refresh so the refused party cannot
+  clear it. Nothing writes `Unready` yet; it waits for the registration reconciler. Expiry is the
+  trigger, not a sweeper: a stale registration stops being ready by the passage of time, and a lease
+  claim from an unknown, draining, unready, or stale worker is `409` rather than served
+  ([ADR-0025](docs/adr/0025-worker-registration-and-readiness.md)).
 - **A lease is a row, and the run carries the fence.** `control_plane.leases` has a filtered unique
   index on the live grant (`"EndedAt" IS NULL`), so at most one lease per run is a database
   guarantee; `Lease.CheckWrite` is the one fencing predicate both sides use. Expiry is the trigger,

@@ -46,6 +46,13 @@ public static class WorkerEndpoints
             return refusal;
         }
 
+        // The id is the primary key of a bounded column, so a value the database cannot store is a bad
+        // request here rather than a 500 from the insert. SPEC §12.3, §16.3.
+        if (ValidateWorkerId(workerId) is { } invalidId)
+        {
+            return invalidId;
+        }
+
         if (request?.UnknownFields is { Count: > 0 } unknown)
         {
             return Problem(
@@ -140,6 +147,26 @@ public static class WorkerEndpoints
         await store.DeregisterAsync(workerId, cancellationToken);
         return Results.NoContent();
     }
+
+    private static IResult? ValidateWorkerId(string workerId) =>
+        IdentifierRules.Check(workerId) switch
+        {
+            null => null,
+            IdentifierProblem.TooLong => Problem(
+                $"A worker id must be at most {Persistence.ControlPlaneDbContext.MaxIdentifierLength} characters.",
+                WorkerErrorCode.FieldTooLong,
+                StatusCodes.Status400BadRequest),
+            IdentifierProblem.ControlCharacter => Problem(
+                "A worker id must not contain control characters.",
+                WorkerErrorCode.InvalidCharacter,
+                StatusCodes.Status400BadRequest),
+            // The path segment is non-empty by routing, so Missing cannot arise.
+            IdentifierProblem.Missing => Problem(
+                "A worker id is required.",
+                WorkerErrorCode.InvalidRequest,
+                StatusCodes.Status400BadRequest),
+            var problem => throw new InvalidOperationException($"Unhandled identifier problem {problem}."),
+        };
 
     private static IResult Problem(string detail, WorkerErrorCode code, int statusCode) =>
         Results.Problem(

@@ -67,8 +67,22 @@ ready", because a configuration that can never be satisfied should fail loudly a
 `Draining` is the worker's honest statement that it is finishing and wants no new work.
 
 A heartbeat moves liveness and **nothing else**: it never clears `Draining` (that would cancel a
-shutdown) and never revives an `Unready` worker. Only a fresh registration sets the declared state,
-which is the one path back to `Ready`.
+shutdown) and never revives an `Unready` worker.
+
+A fresh registration is the one path that changes the declared state — with a deliberate exception:
+**`Unready` is sticky against anything a worker can send.** A refresh sets the state to the
+registration's unless the stored row is already `Unready`, in which case it keeps the verdict and only
+moves the heartbeat. That closes the hole this ADR would otherwise leave: refusing `Unready` on
+registration means nothing if the next ordinary registration — or the `WorkerLoop`'s re-registration
+after one unconfirmed beat — silently clears it. The party the gate refused cannot lift the gate.
+
+**`Unready` has no producer yet.** Nothing in this change sets it; it exists as the platform's verdict
+for the `WorkerRegistration` reconciler in [infrastructure management](../architecture/infrastructure-management.md#10-worker-reconciler-design-net)
+to write when a readiness check fails. Until that writer exists, the `Unready` arm of the gate is
+reachable only by a row written directly in the database — which is exactly how it is tested — and
+[§27](../../SPEC.md#27-contract-status) says so rather than claiming a live path. When the reconciler
+lands it also needs the clearing rule: a platform writer sets `Unready → Ready`, and no worker request
+can.
 
 ### The claim gate refuses before reading the queue
 
@@ -134,21 +148,26 @@ back and leaves the registry.
 - `Readiness_IsReadFromTheDatabase_SoASecondInstanceReachesTheSameVerdict` — no in-process state.
 - `Heartbeat_MovesLiveness_ButDoesNotClearDraining` and `Heartbeat_IsNotRegistered_...` — a beat never
   invents or revives an identity.
+- `AnUnreadyVerdict_IsSticky_AgainstBothARefreshAndABeat` — the party the gate refused cannot clear it
+  with an ordinary registration or a heartbeat.
+- `IdentifierRulesTests` and `Register_WithAnOverLongWorkerId_Is400_WithFieldTooLong` — a worker id the
+  column cannot store is a `400`, not an unhandled `500`.
 - `Deregister_RemovesTheRow_AndIsIdempotent` — a shutdown that repeats itself is not an error.
 - `ARegistration_DoesNotWriteAnAgentEvent` — pins the recorded gap.
 
 `WorkerEndpointTests` drives the three routes through HTTP: `201` then `200` for register/refresh, `403`
-when the path id is not the token's subject, `400` for an `Unready` body or an unknown field, `404` for a
-heartbeat with no registration, and `409` from the claim gate with `WorkerNotRegistered`,
-`HeartbeatExpired`, and `Draining` — the last until a fresh `Ready` registration clears it.
+when the path id is not the token's subject, `400` for an `Unready` body, an unknown field, an over-long
+id, or a control character, `404` for a heartbeat with no registration, and `409` from the claim gate
+with `WorkerNotRegistered`, `HeartbeatExpired`, `Draining` (until a fresh `Ready` registration clears it),
+and `Unready` (seeded, since no producer writes it — and which a refresh cannot clear).
 
 `LeaseEndpointTests` and `CommandDeliveryEndpointTests` register the worker before they claim, because a
 claim from an unknown worker is no longer a valid lease path.
 
 `WorkerLoopTests` proves the worker's side against a scripted Control Plane: it registers
-`Ready` before its first claim, refuses to start when registration is refused, stops claiming when the
-platform assigns `Draining` or marks it `Unready`, and on shutdown drains, releases, then deregisters in
-that order.
+`Ready` before its first claim, refuses to start when registration is refused **or is accepted while the
+platform keeps an `Unready` verdict**, stops claiming when the platform assigns `Draining` or marks it
+`Unready`, and on shutdown drains, releases, then deregisters in that order.
 
 What these tests do not prove: capability-based scheduling, mutual TLS or attestation, and behaviour
 against a real cluster, because none of them exists yet.

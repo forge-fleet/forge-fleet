@@ -113,6 +113,38 @@ public sealed class PostgresWorkerStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task AnUnreadyVerdict_IsSticky_AgainstBothARefreshAndABeat()
+    {
+        // Seed a platform verdict directly: nothing in the API produces Unready yet, which is exactly
+        // why the clearing rule must be pinned at the store rather than through an endpoint.
+        await using (var seed = await CreateDbContextAsync())
+        {
+            seed.Workers.Add(new WorkerRecord
+            {
+                WorkerId = "worker-a",
+                RegisteredAt = Now,
+                LastHeartbeatAt = Now,
+                State = WorkerState.Unready,
+                Capabilities = [],
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var store = CreateStore();
+        var (refreshed, created) = await store.RegisterAsync("worker-a", Ready("kubernetes"), Now.AddSeconds(1), default);
+
+        // A worker's own registration must not erase the platform's refusal, or the gate it was refused
+        // by is one request away from being lifted by the refused party. ADR-0025.
+        Assert.False(created);
+        Assert.Equal(WorkerState.Unready, refreshed.State);
+        Assert.Equal(Now.AddSeconds(1), refreshed.LastHeartbeatAt);
+
+        var beaten = await store.HeartbeatAsync("worker-a", Now.AddSeconds(2), default);
+        Assert.Equal(WorkerState.Unready, beaten!.State);
+        Assert.Equal(WorkerReadiness.Unready, await store.ReadinessAsync("worker-a", Now.AddSeconds(2), default));
+    }
+
+    [Fact]
     public async Task Heartbeat_IsNotRegistered_WhenTheWorkerNeverRegistered()
     {
         var store = CreateStore();

@@ -24,7 +24,7 @@ public sealed class ControlPlaneWorkerClient(
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public async Task<WorkerRegistrationOutcome> RegisterAsync(
+    public async Task<RegistrationResult> RegisterAsync(
         WorkerState state,
         CancellationToken cancellationToken)
     {
@@ -41,19 +41,22 @@ public sealed class ControlPlaneWorkerClient(
             using var response = await http.SendAsync(request, cancellationToken);
 
             // 201 on first registration and 200 on a refresh are both success: a restart reuses the
-            // row rather than creating a second worker. SPEC §10.
+            // row rather than creating a second worker. The body still says what state the platform
+            // assigns, because a refresh cannot clear a platform Unready. SPEC §10, ADR-0025.
             if (response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK)
             {
-                return WorkerRegistrationOutcome.Registered;
+                var body = await response.Content.ReadFromJsonAsync<WorkerBody>(Json, cancellationToken);
+                var assigned = ParseState(body?.State) ?? WorkerState.Ready;
+                return new RegistrationResult(WorkerRegistrationOutcome.Registered, assigned);
             }
 
             logger.LogWarning("Worker registration answered {StatusCode}; refusing to start.", (int)response.StatusCode);
-            return WorkerRegistrationOutcome.Refused;
+            return RegistrationResult.Refused;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Control Plane unreachable while registering; refusing to start.");
-            return WorkerRegistrationOutcome.Refused;
+            return RegistrationResult.Refused;
         }
     }
 

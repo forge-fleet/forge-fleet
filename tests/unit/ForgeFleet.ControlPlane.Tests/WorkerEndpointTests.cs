@@ -218,6 +218,82 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Claim_FromAnUnreadyWorker_Is409()
+    {
+        await CreatePendingRunAsync();
+
+        // Nothing in the API sets Unready yet — it is the platform's verdict and only a future
+        // reconciler will write it — so the row is seeded directly to exercise the gate's Unready arm
+        // rather than leave it unreachable and untested. SPEC §19, ADR-0025.
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            db.Workers.Add(new WorkerRecord
+            {
+                WorkerId = WorkerId,
+                RegisteredAt = now,
+                LastHeartbeatAt = now,
+                State = Contracts.Lifecycle.WorkerState.Unready,
+                Capabilities = [],
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await ClaimAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("WorkerNotReady", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("Unready", problem["readiness"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Register_CannotClearAStoredUnreadyVerdict()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            db.Workers.Add(new WorkerRecord
+            {
+                WorkerId = WorkerId,
+                RegisteredAt = now,
+                LastHeartbeatAt = now,
+                State = Contracts.Lifecycle.WorkerState.Unready,
+                Capabilities = [],
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await RegisterAsync(new { state = "Ready" });
+
+        // A worker's registration is accepted but the platform keeps its verdict: otherwise the party
+        // the gate refused could lift the gate with one ordinary request. ADR-0025.
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("Unready", body!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Register_WithAnOverLongWorkerId_Is400_WithFieldTooLong()
+    {
+        // The id is the primary key of a varchar(200) column, so a value past it is a bad request, not
+        // an unhandled 500 from the insert. The path id must equal the token subject, so the factory
+        // authenticates as that same long id rather than the endpoint answering 403 first.
+        // SPEC §12.3, §16.3.
+        var overLong = new string('w', 201);
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString, subject: overLong);
+        using var client = factory.CreateClient();
+
+        var response = await client.PutAsJsonAsync($"/v1/workers/{overLong}", new { });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("FieldTooLong", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Register_RequiresAnAuthenticatedWorker()
     {
         using var anonymous = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
