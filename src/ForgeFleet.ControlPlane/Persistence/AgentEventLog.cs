@@ -31,7 +31,10 @@ internal static class AgentEventLog
     /// <summary>
     /// The next free sequence for a run: one past the highest written. Two transactions that compute
     /// the same value collide on the unique index, so the database, not the read, is what serializes
-    /// them. Callers that already hold the run's row lock get the number without a race at all.
+    /// them. Holding the run's row lock does **not** make the read race-free: a rejected command
+    /// submission writes only <c>commands</c> and <c>agent_events</c> and never updates <c>agent_runs</c>,
+    /// so it takes neither the lock nor the version token. Every writer therefore treats a collision as
+    /// an ordinary retry via <see cref="IsSequenceCollision"/>. ADR-0023.
     /// </summary>
     public static async Task<long> NextSequenceAsync(
         ControlPlaneDbContext db,

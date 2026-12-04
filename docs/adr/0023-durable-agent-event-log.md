@@ -63,13 +63,31 @@ property of the write rather than of a timestamp two writers can tie, and the un
 `(RunId, Sequence)` makes "no two writers produce the same number" a database guarantee rather than
 an application convention. This is the same shape `commands` already uses.
 
-Two writers of one run's stream exist: a command submission, and a lease claim or delivery transition.
-The lease and delivery paths already hold the run's row lock, so their sequence read cannot race. A
-command submission does **not** hold that lock (it relies on the `Version` concurrency token), so it
-can read the highest sequence and collide on insert. That collision is an ordinary retry, not a
-server fault: `AgentEventLog.IsSequenceCollision` recognizes the index violation and the store
-retries the whole submission once. A second collision is surfaced, because it would mean something
-other than the known interleaving is wrong.
+Two kinds of writer share one run's stream: a command submission, and a lease claim or delivery
+transition. They can collide, and holding the run's row lock does not prevent it:
+
+- a lease claim or delivery transition holds the run row, so other *run* writers wait for it;
+- a **rejected** command submission never updates `agent_runs` (`AgentCommandApplier` returns before
+  touching the run), so it takes neither the row lock nor the `Version` token, and writes only
+  `commands` and `agent_events`. It can therefore read the same next sequence a claim already read and
+  insert it first.
+
+That collision is an ordinary retry, not a server fault: `AgentEventLog.IsSequenceCollision` recognizes
+the index violation and **every** writer — submit, pull, acknowledge, and claim — rolls back and retries
+once. A second collision is surfaced, because it would mean something other than the known
+interleaving is wrong. `PostgresLeaseStoreTests.Claim_ThatLosesTheEventSequenceToARejectedCommand_RetriesInsteadOfFailing`
+reproduces the interleaving and fails without the claim's retry.
+
+### One state change emits no event, and that is recorded rather than hidden
+
+Every writer above appends an event, with **one** exception: `PostgresLeaseStore.RequeueIfNeverStarted`
+moves a run from `Starting` back to `Pending` and writes no event. The vocabulary in `AgentEventNames`
+has no name for a requeue, and adding one is a SPEC change ([AGENTS.md](../../AGENTS.md): the type names
+come from that one place, and a contract change goes to the spec first). Rather than emit an event under
+an invented name — the silent substitution [SPEC §16.3](../../SPEC.md#163-error-semantics) forbids — the
+gap is stated here, in the code, and in [§27](../../SPEC.md#27-contract-status). It is the one event an
+operator reading a stalled run's history would want, so it is a candidate for the next vocabulary
+addition.
 
 ### The event is written in the same transaction as the change it describes
 
@@ -156,6 +174,10 @@ not discovered during an incident.
   submit), and a forced failure in the delivery path leaves no delivery row;
 - two direct inserts at the same `(RunId, Sequence)` — with no run lock — collide on the unique
   index, which fails if the index is dropped;
+- a lease claim that loses the sequence to a concurrent rejected command retries and is granted,
+  rather than surfacing the index violation; the test interleaves the two writers and fails without
+  the claim's retry;
+- the page size defaults to 50 and clamps `?max=1000` to 200 against 202 seeded rows;
 - an unauthenticated caller is `401`, an unknown run is `404`, an empty run is an empty page, and a
   negative cursor or `max` is `400`;
 - a `SelfReported` event is returned with its source and is not authoritative, so a consumer can tell

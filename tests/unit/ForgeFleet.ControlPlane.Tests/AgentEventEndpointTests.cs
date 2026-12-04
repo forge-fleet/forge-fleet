@@ -1,7 +1,7 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Events;
+using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -126,6 +126,26 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
         // The two pages together are the three distinct sequences with no repeat at the boundary.
         var all = firstEvents.Concat(restEvents).Select(e => e!["sequence"]!.GetValue<long>()).ToList();
         Assert.Equal([1L, 2L, 3L], all);
+    }
+
+    [Fact]
+    public async Task ThePageSize_DefaultsToFifty_AndIsCappedAtTwoHundred()
+    {
+        // Seed 201 events directly so the bounds, not the run's own history, decide the page size.
+        var runId = await CreateRunAsync();
+        _factory.SeedEvents(runId, 201);
+
+        // No 'max': the default page is 50, and there is more beyond it.
+        var defaulted = await (await GetAsync(runId)).Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(AgentEventEndpoints.DefaultPageSize, defaulted!["events"]!.AsArray().Count);
+        Assert.True(defaulted["hasMore"]!.GetValue<bool>());
+
+        // 'max=1000' is clamped to the cap of 200, which is still fewer than the 202 rows present
+        // (the create's RunStarted plus 201 seeded). Dropping the clamp would return all of them.
+        var capped = await (await GetAsync(runId, "?max=1000")).Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(AgentEventEndpoints.MaxPageSize, capped!["events"]!.AsArray().Count);
+        Assert.Equal(AgentEventEndpoints.MaxPageSize, capped["events"]!.AsArray()[^1]!["sequence"]!.GetValue<long>());
+        Assert.True(capped["hasMore"]!.GetValue<bool>());
     }
 
     [Fact]

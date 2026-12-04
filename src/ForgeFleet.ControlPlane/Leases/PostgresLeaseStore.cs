@@ -34,6 +34,29 @@ public sealed class PostgresLeaseStore(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
 
+        try
+        {
+            return await ClaimOnceAsync(workerId, now, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            // The run row lock does not exclude every event writer. A rejected command submission
+            // never updates agent_runs, so it takes neither the row lock nor the version token and
+            // can insert the per-run sequence this claim already read. Losing that race is an
+            // ordinary retry (ADR-0023): roll back and claim again, which re-reads the run and takes
+            // a fresh sequence. A second collision is surfaced rather than looped on.
+            db.ChangeTracker.Clear();
+            LogSequenceCollision(ex, workerId);
+
+            return await ClaimOnceAsync(workerId, now, cancellationToken);
+        }
+    }
+
+    private async Task<LeaseClaim> ClaimOnceAsync(
+        string workerId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         await ExpireLapsedLeasesAsync(now, cancellationToken);
@@ -92,8 +115,10 @@ public sealed class PostgresLeaseStore(
         db.Leases.Add(lease);
 
         // The grant and the transition it caused are one fact, so they share a commit with the
-        // event that announces them. The run row is locked here, so the next sequence has no race.
-        // SPEC §16.4 step 1.
+        // event that announces them. The run row is locked here, which excludes the other *run*
+        // writers, but not a rejected command submission — that one writes only commands and events
+        // and never updates agent_runs — so this read can still lose the sequence and the caller
+        // retries it. SPEC §16.4 step 1, ADR-0023.
         var eventSequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
         AgentEventLog.Append(
             db,
@@ -114,8 +139,17 @@ public sealed class PostgresLeaseStore(
                 expiresAt = lease.ExpiresAt,
             });
 
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            throw;
+        }
 
         return new LeaseClaim.Granted(lease.ToDomain());
     }
@@ -296,6 +330,12 @@ public sealed class PostgresLeaseStore(
     /// left alone: it may have done work, so only the reconciler may end it, and no component
     /// produces one yet. SPEC §11.3, ADR-0021.
     /// </summary>
+    /// <remarks>
+    /// This is the one state change in this service that writes no event: the vocabulary
+    /// (<see cref="AgentEventNames"/>) has no name for a requeue, and inventing one is a SPEC change.
+    /// It is recorded as a deliberate gap in ADR-0023 and §27 rather than emitted under a name that
+    /// does not exist (SPEC §16.3). SPEC §11.3, ADR-0021, ADR-0023.
+    /// </remarks>
     private static void RequeueIfNeverStarted(AgentRunRecord runRecord, DateTimeOffset now)
     {
         if (runRecord.State != AgentRunState.Starting)
@@ -336,5 +376,13 @@ public sealed class PostgresLeaseStore(
             .ToListAsync(cancellationToken);
 
         return rows.Count == 0 ? null : rows[0];
+    }
+
+    private void LogSequenceCollision(DbUpdateException exception, string workerId)
+    {
+        if (logger.IsEnabled(LogLevel.Debug))
+        {
+            logger.LogDebug(exception, "Retrying a lease claim for worker {WorkerId} after an event sequence collision.", workerId);
+        }
     }
 }

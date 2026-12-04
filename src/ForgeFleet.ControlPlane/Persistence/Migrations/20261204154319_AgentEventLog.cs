@@ -60,12 +60,17 @@ public partial class _20261204154319_AgentEventLog : Migration
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// `Down` projects the event log back into the outbox before dropping it, so a rollback carries the
+    /// history forward instead of destroying what `Up` preserved. Rows written after `Up` — a run that
+    /// started, commands accepted, deliveries — are as much history as the ones `Up` moved, and a
+    /// downgrade that silently discarded them would be a sharper loss than the asymmetry suggests.
+    /// The projection cannot round-trip `Source` or the per-run `Sequence`: the outbox has no column for
+    /// either, and `Id` is a fresh identity, so ordering is re-derived from `OccurredAt` on a rollback.
+    /// That is acceptable for a downgrade and is stated rather than implied. ADR-0023.
+    /// </remarks>
     protected override void Down(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.DropTable(
-            name: "agent_events",
-            schema: "control_plane");
-
         migrationBuilder.CreateTable(
             name: "outbox",
             schema: "control_plane",
@@ -89,5 +94,19 @@ public partial class _20261204154319_AgentEventLog : Migration
             schema: "control_plane",
             table: "outbox",
             column: "DispatchedAt");
+
+        // Carry the history back before the source table is dropped. Ordered so the outbox's monotone
+        // identity follows the run's own sequence within each run, the closest the outbox shape allows.
+        migrationBuilder.Sql(
+            """
+            INSERT INTO control_plane.outbox ("EventType", "RunId", "OccurredAt", "PayloadJson", "DispatchedAt")
+            SELECT e."Type", e."RunId", e."OccurredAt", COALESCE(e."PayloadJson", '{}'), NULL
+            FROM control_plane.agent_events e
+            ORDER BY e."RunId", e."Sequence";
+            """);
+
+        migrationBuilder.DropTable(
+            name: "agent_events",
+            schema: "control_plane");
     }
 }

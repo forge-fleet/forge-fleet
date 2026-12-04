@@ -91,4 +91,32 @@ public sealed class ControlPlaneFactory(string connectionString, bool authentica
         db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
         db.SaveChanges();
     }
+
+    /// <summary>
+    /// Seeds <paramref name="count"/> extra events after any the run already has, one per sequence, so a
+    /// test can pin the endpoint's page-size bound without driving that many writes through the API.
+    /// </summary>
+    public void SeedEvents(string runId, int count)
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+
+        var start = db.AgentEvents.Where(e => e.RunId == runId).Select(e => (long?)e.Sequence).Max() ?? 0;
+        var now = DateTimeOffset.UtcNow;
+
+        for (var i = 1; i <= count; i++)
+        {
+            db.AgentEvents.Add(new AgentEventRecord
+            {
+                EventId = $"evt-{Guid.NewGuid():n}",
+                RunId = runId,
+                Sequence = start + i,
+                Type = Contracts.Events.AgentEventNames.CommandAccepted,
+                Source = Contracts.Events.AgentEventSource.Observed,
+                OccurredAt = now.AddTicks(i),
+            });
+        }
+
+        db.SaveChanges();
+    }
 }
