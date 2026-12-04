@@ -115,14 +115,16 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "Reviewing PR #$pr ($head against $base)"
 
-      # A command needs an acknowledgement, or the person who typed it cannot tell whether
-      # the run started. This is the only comment the workflow posts on its own behalf;
-      # the review itself goes to the PR from the next steps.
-      # Every trigger gets an acknowledgement, not just `/ai-review`: without one the person
-      # who started a review cannot tell whether it began, and the run link is the only way
-      # to watch a job that takes minutes. The comment is edited in place by later steps
-      # (via the PR_STICKY_COMMENT_ID this step stores), so a reviewer reads one status line
-      # that moves from "running" to the verdict instead of a thread of run notices.
+      # One comment per pull request, not one per run.
+      #
+      # There is a gap between "triggered" and "review ready" — minutes of model work — so
+      # the person who triggered it needs a run link immediately. But that notice must not
+      # accumulate: the body carries a marker, so a later run finds the same comment and
+      # edits it instead of adding another.
+      #
+      # This step owns the comment id and passes it to the reviewer, which PATCHes the same
+      # comment with its findings. That is why the review is not posted with `gh pr comment`:
+      # a pull request reviewed ten times should show one comment, not twenty.
       - name: Acknowledge start
         id: ack
         env:
@@ -134,7 +136,9 @@ jobs:
           HEAD: ${{ steps.pr.outputs.head }}
         run: |
           set -euo pipefail
+          marker='<!-- ai-review:status -->'
           body=$(cat <<EOF
+          ${marker}
           ### AI review: running…
 
           | | |
@@ -148,10 +152,23 @@ jobs:
           <sub>Advisory only — not a required check. This comment is updated in place.</sub>
           EOF
           )
-          url=$(gh pr comment "$PR" --body "$body")
-          # The comment id is what lets a later step edit this same comment instead of
-          # stacking a new one. gh prints the comment URL, not the id.
-          id="${url##*#issuecomment-}"
+
+          # Reuse the previous status comment when there is one. The marker survives edits,
+          # so a comment written by an earlier run is still found after it stops saying
+          # "running".
+          existing=$(gh pr view "$PR" --json comments \
+            --jq '[.comments[] | select(.author.login == "github-actions")
+                   | select(.body | contains("<!-- ai-review:status -->"))][0].url // ""')
+          if [ -n "$existing" ]; then
+            id="${existing##*#issuecomment-}"
+            gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" \
+              --method PATCH -f body="$body" > /dev/null
+            echo "Updated status comment ${id}."
+          else
+            url=$(gh pr comment "$PR" --body "$body")
+            id="${url##*#issuecomment-}"
+            echo "Created status comment ${id}."
+          fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
       # The comment trigger needs a checkout of the PR head, which is not what the event's
@@ -224,6 +241,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
           BASE_REF: ${{ steps.pr.outputs.base }}
+          # The status comment this run created or reused. The reviewer edits this comment
+          # instead of posting a new one, so a pull request keeps one review thread.
+          COMMENT_ID: ${{ steps.ack.outputs.id }}
+          REVIEW_MARKER: '<!-- ai-review:findings -->'
           # Scratch paths live outside the checkout. The agent has shell(git:*), so a file
           # in the working tree could be staged by a later command and committed.
           REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
@@ -236,11 +257,9 @@ jobs:
           # `$REVIEW_SECONDS` was unbound here under `set -u` and aborted the step exactly
           # when `copilot` failed — the case this fallback exists for.
           review_start=$(date +%s)
-          # The exit status is captured, not swallowed: the agent's own `gh pr comment` is
-          # the only posting path, so "did it run" is the only honest signal that a review
-          # exists. The old guard asked whether *any* comment started with the marker, which
-          # the agent was never told to emit — so it always found nothing and always posted
-          # a duplicate.
+          # The exit status is captured, not swallowed. The agent edits the status comment
+          # (by id, via the API), so a successful exit is the signal that the review is in
+          # place. Nothing else posts: the fallback runs only when this step fails.
           status=0
           copilot --agent=reviewer \
             -p "$(cat .github/prompts/ai-review.prompt.md)" \
@@ -265,6 +284,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          COMMENT_ID: ${{ steps.ack.outputs.id }}
           REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
           REVIEW_ERR: ${{ runner.temp }}/ai-review/review.err
         run: |
@@ -278,15 +298,19 @@ jobs:
             echo "::warning::Reviewer produced no output and no review was posted. See the log above."
             exit 0
           fi
+          # Edit the same comment the review would have edited. A failed run must not add a
+          # second comment to the pull request either.
           {
+            echo "<!-- ai-review:findings -->"
             echo "## AI review ❌"
             echo
-            echo "<sub>Advisory only — not a required check. The reviewer run failed; this is"
-            echo "its captured output, not a completed review.</sub>"
+            echo "<sub>The reviewer run failed; this is its captured output, not a completed"
+            echo "review.</sub>"
             echo
             cat "$REVIEW_MD"
           } > "$RUNNER_TEMP/comment.md"
-          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/comment.md"
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+            --method PATCH -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
 
       # The job summary is the run's own record: what was reviewed, how long the model
       # took, and the finding counts. It is written even when the review failed, so a
@@ -296,8 +320,12 @@ jobs:
       # the same comment is rewritten with the outcome and a link to the review comment.
       # Editing beats posting a second comment — a review thread that grows by one notice
       # per run is noise, and the status line is what people actually look at.
+      # On success the reviewer has already replaced the comment body with the review, so
+      # there is nothing to do here — rewriting it would erase the findings. This step
+      # exists only to make a failed or skipped run legible in the same place, instead of
+      # leaving the comment stuck on "running…" forever.
       - name: Finalize status comment
-        if: always()
+        if: always() && steps.review.outcome != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pr }}
@@ -307,7 +335,6 @@ jobs:
           BASE: ${{ steps.pr.outputs.base }}
           HEAD: ${{ steps.pr.outputs.head }}
           REVIEW_SECONDS: ${{ env.REVIEW_SECONDS }}
-          REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
         run: |
           set -euo pipefail
           if [ -z "${COMMENT_ID:-}" ]; then
@@ -316,54 +343,28 @@ jobs:
           fi
 
           case "${REVIEW_OUTCOME:-}" in
-            success) state="complete" ;;
             failure) state="failed" ;;
             *)       state="skipped" ;;
           esac
 
-          # Point at the review the agent posted, not this status line. The agent's comment
-          # is the one that is neither the status comment nor any earlier status comment,
-          # so exclude anything that still says "running" or "complete"/"failed".
-          review_url=$(gh pr view "$PR" --json comments \
-            --jq '[.comments[] | select(.author.login == "github-actions")
-                   | select(.body | startswith("### AI review:") | not)][-1].url // ""' \
-            2>/dev/null || true)
-          review_body=$(gh pr view "$PR" --json comments \
-            --jq '[.comments[] | select(.author.login == "github-actions")
-                   | select(.body | startswith("### AI review:") | not)][-1].body // ""' \
-            2>/dev/null || true)
-          if [ -z "$review_url" ]; then
-            review_line="no review comment — see the [run log](${RUN_URL})"
-          else
-            review_line="[read the review](${review_url})"
-          fi
-
-          # Carry the verdict emoji into the status line so the outcome is visible without
-          # opening the review.
-          first_line=$(printf '%s' "$review_body" | head -1)
-          case "$first_line" in
-            *"❌"*) icon="❌" ;;
-            *"✅"*) icon="✅" ;;
-            *)      icon="" ;;
-          esac
-
           body=$(cat <<EOF
-          ### AI review: ${state} ${icon}
+          <!-- ai-review:status -->
+          ## AI review \u274c
+
+          **The review did not complete.** ${state} after ${REVIEW_SECONDS:-?} s.
 
           | | |
           | --- | --- |
           | Model | \`deepseek-v4.1-flash\` on Ollama |
-          | Result | ${review_line} |
-          | Time | ${REVIEW_SECONDS:-?} s |
           | Base | \`${BASE}\` |
           | Head | \`${HEAD:0:7}\` |
           | Run | [logs](${RUN_URL}) |
 
-          <sub>Advisory only — not a required check.</sub>
+          <sub>Advisory only — not a required check. Re-trigger with \`/ai-review\`.</sub>
           EOF
           )
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
-            --method PATCH -f body="$body" > /dev/null
+            --method PATCH -F body="$body" > /dev/null
 
       - name: Write job summary
         if: always()
@@ -384,12 +385,11 @@ jobs:
               | head -1 | grep -oE '[0-9]+' | head -1 || true
           }
 
-          # The review is a PR comment the agent posted, so read the newest one that is not
-          # a status comment. review.md is only a fallback: on the normal path it is the
-          # CLI's stdout, which is not the same text as the comment.
+          # The review is the single AI-review comment on the pull request: the status
+          # comment the reviewer replaced. review.md is only a fallback for a failed run.
           body=$(gh pr view "$PR_NUMBER" --json comments \
             --jq '[.comments[] | select(.author.login == "github-actions")
-                   | select(.body | startswith("### AI review:") | not)] | last | .body // ""' \
+                   | select(.body | contains("<!-- ai-review:"))][0].body // ""' \
             2>/dev/null || true)
           if [ -z "$body" ] && [ -s "$REVIEW_MD" ]; then
             body=$(cat "$REVIEW_MD")
