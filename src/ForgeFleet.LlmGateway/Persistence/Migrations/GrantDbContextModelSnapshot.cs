@@ -16,7 +16,7 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201170346_ClaimReservationRelease";
+    public override string LastMigrationId => "20261201203807_GrantCredentialsAndScope";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -56,6 +56,32 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("TokenHash", "ExpiresAt");
 
                 b.ToTable("llm_grant_claims", "llm_gateway");
+            });
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantCredentialRecord", b =>
+            {
+                b.Property<string>("TokenHash")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<DateTimeOffset?>("RevokedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Scope")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("TokenHashOfGrant")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.HasKey("TokenHash");
+
+                b.HasIndex("TokenHashOfGrant");
+
+                b.ToTable("llm_grant_credentials", "llm_gateway");
             });
 
         modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantRecord", b =>
@@ -187,6 +213,15 @@ partial class GrantDbContextModelSnapshot : ModelSnapshot
                 b.HasOne("ForgeFleet.LlmGateway.Persistence.GrantRecord", null)
                     .WithMany()
                     .HasForeignKey("TokenHash")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantCredentialRecord", b =>
+            {
+                b.HasOne("ForgeFleet.LlmGateway.Persistence.GrantRecord", null)
+                    .WithMany()
+                    .HasForeignKey("TokenHashOfGrant")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
             });

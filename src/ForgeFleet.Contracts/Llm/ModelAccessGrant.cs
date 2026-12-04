@@ -26,6 +26,16 @@ public sealed class ModelAccessGrant
     public required int MaxConcurrentRequests { get; init; }
 
     /// <summary>
+    /// Whether this credential may spend the finalization reserve. An ordinary token — the one the
+    /// agent holds — cannot, so the reserve stays unreachable to it. Only the finalization token,
+    /// minted on the run's transition to finalizing, can. SPEC §15.2.
+    /// </summary>
+    public GrantScope Scope { get; init; } = GrantScope.Ordinary;
+
+    /// <summary>True when this credential may reserve against the finalization reserve. SPEC §15.2.</summary>
+    public bool MayUseFinalizationReserve => Scope == GrantScope.Finalization;
+
+    /// <summary>
     /// Set when the grant is withdrawn before its TTL, for example because the run's hard
     /// budget limit was reached. Revocation must work regardless of agent state. SPEC LLM-04.
     /// </summary>
@@ -45,8 +55,31 @@ public sealed class ModelAccessGrant
         ExpiresAt = ExpiresAt,
         RequestLimit = RequestLimit,
         MaxConcurrentRequests = MaxConcurrentRequests,
+        Scope = Scope,
         RevokedAt = revokedAt,
     };
+
+    /// <summary>
+    /// A copy scoped to the credential that presented the request, rather than to the grant row's
+    /// own token. One attempt has two credentials over one ledger — an ordinary token and, once it
+    /// is finalizing, a finalization token — so the snapshot a request is admitted against must
+    /// carry that credential's hash, scope, and revocation, not the grant row's.
+    /// SPEC §15.2, ADR-0018.
+    /// </summary>
+    public ModelAccessGrant WithCredential(
+        string tokenHash,
+        GrantScope scope,
+        DateTimeOffset? revokedAt) => new()
+        {
+            AttemptId = AttemptId,
+            TokenHash = tokenHash,
+            AllowedModels = AllowedModels,
+            ExpiresAt = ExpiresAt,
+            RequestLimit = RequestLimit,
+            MaxConcurrentRequests = MaxConcurrentRequests,
+            Scope = scope,
+            RevokedAt = revokedAt,
+        };
 
     /// <summary>
     /// Checks only the time-dependent conditions and the two counters. The model allowlist is a

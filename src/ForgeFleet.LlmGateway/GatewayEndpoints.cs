@@ -59,6 +59,7 @@ public static class GatewayEndpoints
 
     private static async Task<IResult> RevokeAsync(
         string attemptId,
+        string? scope,
         HttpRequest http,
         IOptions<GatewayOptions> options,
         GrantService service,
@@ -72,7 +73,24 @@ public static class GatewayEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        return await service.RevokeAsync(attemptId, cancellationToken).ConfigureAwait(false)
+        // A named scope withdraws only that credential — the transition to finalizing passes
+        // Ordinary to end ordinary access while the finalization token stays usable. Omitting it
+        // withdraws every credential for the attempt. An unknown scope is refused rather than
+        // silently treated as "all", because quietly widening a revoke is a security change of the
+        // wrong kind. SPEC §15.2, LLM-04, §16.3, ADR-0018.
+        GrantScope? parsed = null;
+        if (!string.IsNullOrEmpty(scope))
+        {
+            if (!Enum.TryParse<GrantScope>(scope, ignoreCase: true, out var requested)
+                || !Enum.IsDefined(requested))
+            {
+                return Results.BadRequest(new { error = $"Unknown scope '{scope}'." });
+            }
+
+            parsed = requested;
+        }
+
+        return await service.RevokeAsync(attemptId, parsed, cancellationToken).ConfigureAwait(false)
             ? Results.NoContent()
             : Results.NotFound(new { error = $"No live grant for attempt '{attemptId}'." });
     }

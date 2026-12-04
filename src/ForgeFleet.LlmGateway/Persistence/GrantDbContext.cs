@@ -12,6 +12,12 @@ public sealed class GrantDbContext(DbContextOptions<GrantDbContext> options) : D
 {
     public DbSet<GrantRecord> Grants => Set<GrantRecord>();
 
+    /// <summary>
+    /// The issued credentials for each grant. Two credentials over one grant row is how an attempt
+    /// has an ordinary token and a finalization token that share one ledger. SPEC §15.2, ADR-0018.
+    /// </summary>
+    public DbSet<GrantCredentialRecord> Credentials => Set<GrantCredentialRecord>();
+
     public DbSet<GrantClaimRecord> Claims => Set<GrantClaimRecord>();
 
     public DbSet<UsageRecord> Usage => Set<UsageRecord>();
@@ -36,6 +42,23 @@ public sealed class GrantDbContext(DbContextOptions<GrantDbContext> options) : D
 
         // Revocation and expiry sweeps look rows up by attempt, not by token.
         grant.HasIndex(g => g.AttemptId);
+
+        // Credentials are looked up by the presented token's hash, which is the only thing a request
+        // carries. The row holds the scope so one attempt can have an ordinary credential and a
+        // finalization credential that share the grant's budget. Cascading from the grant keeps a
+        // credential from outliving the ledger it spends. SPEC §15.2, ADR-0018.
+        var credential = modelBuilder.Entity<GrantCredentialRecord>();
+        credential.ToTable("llm_grant_credentials");
+        credential.HasKey(c => c.TokenHash);
+        credential.Property(c => c.TokenHash).HasMaxLength(64);
+        credential.Property(c => c.TokenHashOfGrant).HasMaxLength(64).IsRequired();
+        credential.Property(c => c.Scope).HasConversion<string>().HasMaxLength(32);
+        credential.HasIndex(c => c.TokenHashOfGrant);
+        credential
+            .HasOne<GrantRecord>()
+            .WithMany()
+            .HasForeignKey(c => c.TokenHashOfGrant)
+            .OnDelete(DeleteBehavior.Cascade);
 
         // Live request slots, one row per claim. A row disappearing means the slot is free, so a
         // claim whose owner dies is cleaned up by deleting expired rows rather than by decrementing

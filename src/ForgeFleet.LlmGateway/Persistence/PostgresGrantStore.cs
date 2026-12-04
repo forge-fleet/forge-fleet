@@ -44,51 +44,93 @@ public sealed class PostgresGrantStore(
         ArgumentNullException.ThrowIfNull(grant);
 
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await db.Database
+            .BeginTransactionAsync(cancellationToken)
+            .ConfigureAwait(false);
 
-        // A repeat registration for the same hash replaces the row, and doing it as one statement
-        // keeps a retried mint from racing itself. `Update` would emit an UPDATE and fail when the
-        // row does not exist yet, so this is an explicit upsert. Accounting counters are not reset
-        // and live claims are left untouched, so a retried mint cannot free a slot in use.
+        var ledgerKey = grant.Scope == GrantScope.Finalization
+            ? await FindLedgerKeyAsync(db, grant, cancellationToken).ConfigureAwait(false)
+            : grant.TokenHash;
+
+        // Attaching to a ledger another credential already opened must not redefine that ledger. The
+        // attempt's limits and accounting were fixed when it was minted; a finalization credential
+        // only brings its own token and the right to spend the reserve. Re-upserting here would let a
+        // mint that asks for smaller limits shrink them. SPEC §15.2, ADR-0018.
+        if (ledgerKey == grant.TokenHash)
+        {
+            // A repeat registration for the same attempt replaces the row, and doing it as one
+            // statement keeps a retried mint from racing itself. `Update` would emit an UPDATE and
+            // fail when the row does not exist yet, so this is an explicit upsert. Accounting
+            // counters are not reset and live claims are left untouched, so a retried mint cannot
+            // free a slot in use.
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                INSERT INTO llm_gateway.llm_grants (
+                    "TokenHash", "AttemptId", "AllowedModels", "ExpiresAt", "RevokedAt",
+                    "RequestLimit", "MaxConcurrentRequests", "RequestsUsed",
+                    "InputLimit", "OutputLimit",
+                    "ReservedFinalizationInput", "ReservedFinalizationOutput",
+                    "ActualInputTokens", "ActualOutputTokens", "ActualRequests",
+                    "OutstandingInputReservations", "OutstandingOutputReservations",
+                    "OutstandingRequestReservations", "UnknownInputTokens", "UnknownOutputTokens")
+                VALUES (
+                    {ledgerKey}, {grant.AttemptId}, {string.Join(',', grant.AllowedModels.Order(StringComparer.Ordinal))},
+                    {grant.ExpiresAt}, {grant.RevokedAt}, {grant.RequestLimit}, {grant.MaxConcurrentRequests}, 0,
+                    {budget.InputLimit}, {budget.OutputLimit},
+                    {budget.ReservedFinalizationInput}, {budget.ReservedFinalizationOutput},
+                    {budget.ActualInputTokens}, {budget.ActualOutputTokens}, {budget.ActualRequests},
+                    {budget.OutstandingInputReservations}, {budget.OutstandingOutputReservations},
+                    {budget.OutstandingRequestReservations}, {budget.UnknownInputTokens}, {budget.UnknownOutputTokens})
+                ON CONFLICT ("TokenHash") DO UPDATE SET
+                    "AttemptId" = EXCLUDED."AttemptId",
+                    "AllowedModels" = EXCLUDED."AllowedModels",
+                    "ExpiresAt" = EXCLUDED."ExpiresAt",
+                    "RevokedAt" = EXCLUDED."RevokedAt",
+                    "RequestLimit" = EXCLUDED."RequestLimit",
+                    "MaxConcurrentRequests" = EXCLUDED."MaxConcurrentRequests",
+                    "InputLimit" = EXCLUDED."InputLimit",
+                    "OutputLimit" = EXCLUDED."OutputLimit",
+                    "ReservedFinalizationInput" = EXCLUDED."ReservedFinalizationInput",
+                    "ReservedFinalizationOutput" = EXCLUDED."ReservedFinalizationOutput"
+                """,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // The credential is the presented token, separate from the grant it spends, and it points at
+        // the ledger resolved above. Revocation state lives on the grant row, so the credential's own
+        // RevokedAt is only a mirror used to find rows to withdraw on the cheap. SPEC LLM-04,
+        // SPEC §15.2, ADR-0018.
         await db.Database.ExecuteSqlAsync(
             $"""
-            INSERT INTO llm_gateway.llm_grants (
-                "TokenHash", "AttemptId", "AllowedModels", "ExpiresAt", "RevokedAt",
-                "RequestLimit", "MaxConcurrentRequests", "RequestsUsed",
-                "InputLimit", "OutputLimit",
-                "ReservedFinalizationInput", "ReservedFinalizationOutput",
-                "ActualInputTokens", "ActualOutputTokens", "ActualRequests",
-                "OutstandingInputReservations", "OutstandingOutputReservations",
-                "OutstandingRequestReservations", "UnknownInputTokens", "UnknownOutputTokens")
-            VALUES (
-                {grant.TokenHash}, {grant.AttemptId}, {string.Join(',', grant.AllowedModels.Order(StringComparer.Ordinal))},
-                {grant.ExpiresAt}, {grant.RevokedAt}, {grant.RequestLimit}, {grant.MaxConcurrentRequests}, 0,
-                {budget.InputLimit}, {budget.OutputLimit},
-                {budget.ReservedFinalizationInput}, {budget.ReservedFinalizationOutput},
-                {budget.ActualInputTokens}, {budget.ActualOutputTokens}, {budget.ActualRequests},
-                {budget.OutstandingInputReservations}, {budget.OutstandingOutputReservations},
-                {budget.OutstandingRequestReservations}, {budget.UnknownInputTokens}, {budget.UnknownOutputTokens})
+            INSERT INTO llm_gateway.llm_grant_credentials ("TokenHash", "TokenHashOfGrant", "Scope", "RevokedAt")
+            VALUES ({grant.TokenHash}, {ledgerKey}, {grant.Scope.ToString()}, {grant.RevokedAt})
             ON CONFLICT ("TokenHash") DO UPDATE SET
-                "AttemptId" = EXCLUDED."AttemptId",
-                "AllowedModels" = EXCLUDED."AllowedModels",
-                "ExpiresAt" = EXCLUDED."ExpiresAt",
-                "RevokedAt" = EXCLUDED."RevokedAt",
-                "RequestLimit" = EXCLUDED."RequestLimit",
-                "MaxConcurrentRequests" = EXCLUDED."MaxConcurrentRequests",
-                "InputLimit" = EXCLUDED."InputLimit",
-                "OutputLimit" = EXCLUDED."OutputLimit",
-                "ReservedFinalizationInput" = EXCLUDED."ReservedFinalizationInput",
-                "ReservedFinalizationOutput" = EXCLUDED."ReservedFinalizationOutput"
+                "TokenHashOfGrant" = EXCLUDED."TokenHashOfGrant",
+                "Scope" = EXCLUDED."Scope",
+                "RevokedAt" = EXCLUDED."RevokedAt"
             """,
             cancellationToken).ConfigureAwait(false);
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<GrantSnapshot?> FindAsync(string tokenHash, CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
 
+        var credential = await db.Credentials
+            .AsNoTracking()
+            .SingleOrDefaultAsync(c => c.TokenHash == tokenHash, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (credential is null)
+        {
+            return null;
+        }
+
         var record = await db.Grants
             .AsNoTracking()
-            .SingleOrDefaultAsync(g => g.TokenHash == tokenHash, cancellationToken)
+            .SingleOrDefaultAsync(g => g.TokenHash == credential.TokenHashOfGrant, cancellationToken)
             .ConfigureAwait(false);
 
         if (record is null)
@@ -98,13 +140,16 @@ public sealed class PostgresGrantStore(
 
         // Expired claims are returned too; they are inert because liveness is decided against the
         // caller's clock. That keeps the store from owning a clock of its own.
+        // Claims are keyed by the grant, not by whichever credential is making this call, so a
+        // finalization request is counted against the same concurrency cap as ordinary work.
+        // SPEC §15.2, ADR-0018.
         var claims = await db.Claims
             .AsNoTracking()
-            .Where(c => c.TokenHash == tokenHash)
+            .Where(c => c.TokenHash == credential.TokenHashOfGrant)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return Snapshot(record, claims);
+        return Snapshot(record, credential, claims);
     }
 
     public async Task<RequestClaim> TryBeginRequestAsync(
@@ -119,30 +164,44 @@ public sealed class PostgresGrantStore(
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
-        if (record is null)
+        var credential = await LockCredentialAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var record = credential is null
+            ? null
+            : await LockAsync(db, credential.TokenHashOfGrant, cancellationToken).ConfigureAwait(false);
+
+        if (credential is null || record is null)
         {
             return RequestClaim.Deny(ModelAccessDenial.TokenUnknown);
         }
 
-        // Prune abandoned claims, in the same locked transaction that takes the slot. A claim stops
-        // counting against the concurrency cap the moment its lease passes; its reservation is
-        // returned only once the longer hold past that lease has passed, so a request that is still
-        // running can still settle what it reserved. The grant row is already locked, so this is a
-        // single atomic read-modify-write rather than a read here and a write elsewhere, with no
-        // separate reaper. SPEC §15.2, ADR-0012, ADR-0015, ADR-0017.
+        // Claims belong to the grant, so both credentials see the same slots. Prune abandoned ones in
+        // the same locked transaction that takes the slot. A claim stops counting against the
+        // concurrency cap the moment its lease passes; its reservation is returned only once the
+        // longer hold past that lease has passed, so a request that is still running can still settle
+        // what it reserved. The grant row is already locked, so this is a single atomic
+        // read-modify-write rather than a read here and a write elsewhere, with no separate reaper.
+        // SPEC §15.2, ADR-0012, ADR-0015, ADR-0017.
+        var grantHash = credential.TokenHashOfGrant;
         await PruneAbandonedClaimsAsync(
-            db, record, tokenHash, now, leaseOptions.LapsedHoldDuration, cancellationToken).ConfigureAwait(false);
+            db, record, grantHash, now, leaseOptions.LapsedHoldDuration, cancellationToken).ConfigureAwait(false);
 
         var live = await db.Claims
             .AsNoTracking()
-            .Where(c => c.TokenHash == tokenHash)
+            .Where(c => c.TokenHash == grantHash)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
         var leases = live.ToLeaseSet();
+
+        // Admission is decided against the credential that presented the request, not the grant row:
+        // revocation is per credential, so a finalization token must stay usable after the ordinary
+        // one is withdrawn for the transition to finalizing. SPEC §15.2, ADR-0018.
         var decision = record
             .ToGrant()
+            .WithCredential(
+                credential.TokenHash,
+                Enum.Parse<GrantScope>(credential.Scope),
+                credential.RevokedAt)
             .EvaluateAnyModel(now, record.RequestsUsed, leases.LiveCountAt(now));
 
         if (!decision.IsAllowed)
@@ -159,8 +218,12 @@ public sealed class PostgresGrantStore(
 
         // Reserve in the claiming transaction, not in a separate call afterwards: the claim then
         // owns the reservation from the start and its expiry can return it. A refusal here leaves
-        // no claim and no counter behind, so a request that cannot fit costs nothing. SPEC §15.2.
-        var budget = record.ToBudget().TryReserve(inputTokens, outputTokens);
+        // no claim and no counter behind, so a request that cannot fit costs nothing. Whether the
+        // finalization reserve is reachable is decided by the credential's scope, not by the caller,
+        // so an ordinary token cannot spend the budget held back for finalization. SPEC §15.2,
+        // ADR-0018.
+        var budget = record.ToBudget().TryReserve(
+            inputTokens, outputTokens, credential.Scope == nameof(GrantScope.Finalization));
         if (!budget.IsAllowed)
         {
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -173,7 +236,7 @@ public sealed class PostgresGrantStore(
         db.Claims.Add(new GrantClaimRecord
         {
             ClaimId = claimId,
-            TokenHash = tokenHash,
+            TokenHash = grantHash,
             ExpiresAt = now.Add(leaseOptions.LeaseDuration),
             ReservedInput = inputTokens,
             ReservedOutput = outputTokens,
@@ -213,10 +276,13 @@ public sealed class PostgresGrantStore(
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var credential = await LockCredentialAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var record = credential is null
+            ? null
+            : await LockAsync(db, credential.TokenHashOfGrant, cancellationToken).ConfigureAwait(false);
         var claim = record is null
             ? null
-            : await FindClaimAsync(db, tokenHash, claimId, cancellationToken).ConfigureAwait(false);
+            : await FindClaimAsync(db, credential!.TokenHashOfGrant, claimId, cancellationToken).ConfigureAwait(false);
 
         // Releasing a claim that is already gone is a no-op, which is what makes this safe on every
         // path, including a cancelled request, a repeated delivery, and after a settle that already
@@ -247,10 +313,13 @@ public sealed class PostgresGrantStore(
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var credential = await LockCredentialAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var record = credential is null
+            ? null
+            : await LockAsync(db, credential.TokenHashOfGrant, cancellationToken).ConfigureAwait(false);
         var claim = record is null
             ? null
-            : await FindClaimAsync(db, tokenHash, claimId, cancellationToken).ConfigureAwait(false);
+            : await FindClaimAsync(db, credential!.TokenHashOfGrant, claimId, cancellationToken).ConfigureAwait(false);
 
         // The amounts reconciled are the ones the claim row recorded, never caller-supplied ones, so
         // settle and expiry release exactly what was reserved. Removing the row here is what stops a
@@ -282,10 +351,13 @@ public sealed class PostgresGrantStore(
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var record = await LockAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var credential = await LockCredentialAsync(db, tokenHash, cancellationToken).ConfigureAwait(false);
+        var record = credential is null
+            ? null
+            : await LockAsync(db, credential.TokenHashOfGrant, cancellationToken).ConfigureAwait(false);
         var claim = record is null
             ? null
-            : await FindClaimAsync(db, tokenHash, claimId, cancellationToken).ConfigureAwait(false);
+            : await FindClaimAsync(db, credential!.TokenHashOfGrant, claimId, cancellationToken).ConfigureAwait(false);
 
         // The provider was handed this request, so the reservation it held is the conservative
         // estimate of what was billed and is charged rather than returned. A missing row means the
@@ -306,6 +378,7 @@ public sealed class PostgresGrantStore(
 
     public async Task<bool> RevokeAsync(
         string attemptId,
+        GrantScope? scope,
         DateTimeOffset revokedAt,
         CancellationToken cancellationToken)
     {
@@ -316,14 +389,22 @@ public sealed class PostgresGrantStore(
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        // Lock every live row for the attempt so a request cannot claim a slot between the scan
-        // and the write. Ordering by key also prevents two concurrent revocations deadlocking.
-        var records = await db.Grants
+        // Revocation is credential-scoped so the transition to finalizing can withdraw ordinary
+        // access while the finalization token remains usable; SPEC §15.2 replaces ordinary access
+        // rather than keeping both. A null scope revokes every credential, which is what the hard
+        // limit and the operator want. Rows are locked in key order so two revocations cannot
+        // deadlock, and the grant row is not touched: the ledger, its counters, and any live claim
+        // outlive a credential being withdrawn. SPEC LLM-04, ADR-0018.
+        var records = await db.Credentials
             .FromSql($"""
-                SELECT * FROM llm_gateway.llm_grants
-                WHERE "AttemptId" = {attemptId} AND "RevokedAt" IS NULL
-                ORDER BY "TokenHash"
-                FOR UPDATE
+                SELECT c.* FROM llm_gateway.llm_grant_credentials c
+                JOIN llm_gateway.llm_grants g ON g."TokenHash" = c."TokenHashOfGrant"
+                WHERE g."AttemptId" = {attemptId}
+                  AND c."RevokedAt" IS NULL
+                  AND (CAST({scope?.ToString()} AS character varying(32)) IS NULL
+                       OR c."Scope" = {scope?.ToString()})
+                ORDER BY c."TokenHash"
+                FOR UPDATE OF c
                 """)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -333,11 +414,62 @@ public sealed class PostgresGrantStore(
             record.RevokedAt = revokedAt;
         }
 
+        // A revoke that names a scope withdraws only that credential, so the grant row stays live and
+        // the other credential keeps working — that is what lets the transition to finalizing end
+        // ordinary access without ending the attempt's ability to finalize. A revoke with no scope is
+        // the hard limit and the operator withdrawing everything, so the grant row records it too and
+        // a later registration cannot resurrect access that was withdrawn. SPEC LLM-04, ADR-0018.
+        if (scope is null)
+        {
+            var grants = await db.Grants
+                .FromSql($"""
+                    SELECT * FROM llm_gateway.llm_grants
+                    WHERE "AttemptId" = {attemptId} AND "RevokedAt" IS NULL
+                    ORDER BY "TokenHash"
+                    FOR UPDATE
+                    """)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            foreach (var grant in grants)
+            {
+                grant.RevokedAt = revokedAt;
+            }
+        }
+
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return records.Count > 0;
     }
+
+    /// <summary>
+    /// The grant row an attempt already spends, so a finalization credential can attach to it rather
+    /// than open a second ledger. An ordinary credential is preferred because it is the one minted at
+    /// attempt start; if only a finalization credential exists, its own row is reused.
+    /// </summary>
+    private static async Task<string> FindLedgerKeyAsync(
+        GrantDbContext db,
+        ModelAccessGrant grant,
+        CancellationToken cancellationToken)
+    {
+        var existing = await db.Grants
+            .Where(g => g.AttemptId == grant.AttemptId)
+            .Select(g => g.TokenHash)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return existing ?? grant.TokenHash;
+    }
+
+    private static async Task<GrantCredentialRecord?> LockCredentialAsync(
+        GrantDbContext db,
+        string tokenHash,
+        CancellationToken cancellationToken) =>
+        await db.Credentials
+            .FromSql($"""SELECT * FROM llm_gateway.llm_grant_credentials WHERE "TokenHash" = {tokenHash} FOR UPDATE""")
+            .SingleOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
 
     private static async Task<GrantRecord?> LockAsync(
         GrantDbContext db,
@@ -405,11 +537,21 @@ public sealed class PostgresGrantStore(
         db.Claims.RemoveRange(abandoned);
     }
 
-    private static GrantSnapshot Snapshot(GrantRecord record, IEnumerable<GrantClaimRecord> claims) => new()
-    {
-        Grant = record.ToGrant(),
-        Budget = record.ToBudget(),
-        RequestsUsed = record.RequestsUsed,
-        InFlight = claims.ToLeaseSet(),
-    };
+    private static GrantSnapshot Snapshot(
+        GrantRecord record,
+        GrantCredentialRecord credential,
+        IEnumerable<GrantClaimRecord> claims) => new()
+        {
+            // The grant carries the scope of the credential that presented it, so the caller's
+            // admission decision and reservation both see the token it actually used. The hash is
+            // this credential's, not the grant row's, which is what keeps two tokens on one ledger
+            // distinguishable. SPEC §15.2, ADR-0018.
+            Grant = record.ToGrant().WithCredential(
+                credential.TokenHash,
+                Enum.Parse<GrantScope>(credential.Scope),
+                credential.RevokedAt),
+            Budget = record.ToBudget(),
+            RequestsUsed = record.RequestsUsed,
+            InFlight = claims.ToLeaseSet(),
+        };
 }

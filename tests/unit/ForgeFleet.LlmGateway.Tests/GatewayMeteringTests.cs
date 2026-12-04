@@ -745,4 +745,84 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
         options.Converters.Add(new JsonStringEnumConverter());
         Assert.Empty((await response.Content.ReadFromJsonAsync<ModelRequestRecord[]>(options))!);
     }
+
+    [Fact]
+    public async Task TheFinalizationReserve_IsReachableOnlyWithTheFinalizationToken()
+    {
+        // Issue #15's adjacent finding, end to end through the operator and wire surfaces. An
+        // attempt minted with a small ceiling has its finalization reserve subtracted from ordinary
+        // usable budget, and the ordinary token is refused before reaching it. The operator then
+        // mints the finalization token on the transition to finalizing, revokes ordinary access, and
+        // the same request succeeds — so the reserve is neither spent by the agent nor stuck unspent.
+        // SPEC §15.2, ADR-0018.
+        using var factory = new GatewayFactory(fixture);
+        factory.Provider.RespondSuccess();
+
+        var ordinary = await factory.MintAsync(
+            attemptId: "attempt-finalize", inputTokenLimit: 5_000, outputTokenLimit: 2_200);
+        Assert.Equal(GrantScope.Ordinary, ordinary.Scope);
+        using var agent = factory.CreateAgentClient(ordinary.Token);
+
+        // The reserve is min(policy, ceiling/10) = 220 output, leaving 1,980 usable. The request
+        // below reserves the test clamp of 2,048 output, which therefore cannot fit for the agent.
+        using var refused = await agent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest(maxTokens: 2_048));
+        Assert.Equal(HttpStatusCode.TooManyRequests, refused.StatusCode);
+        Assert.Empty(factory.Provider.Calls);
+
+        // The trusted operator mints the finalization credential, then withdraws ordinary access.
+        var finalization = await factory.MintAsync(
+            attemptId: "attempt-finalize",
+            inputTokenLimit: 5_000,
+            outputTokenLimit: 2_200,
+            scope: GrantScope.Finalization);
+        Assert.Equal(GrantScope.Finalization, finalization.Scope);
+
+        using var operatorClient = factory.CreateClient();
+        using var revoke = new HttpRequestMessage(
+            HttpMethod.Delete,
+            "/v1/attempt-grants/attempt-finalize?scope=Ordinary");
+        revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+        using var revoked = await operatorClient.SendAsync(revoke);
+        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+
+        using var finalizingAgent = factory.CreateAgentClient(finalization.Token);
+        using var allowed = await finalizingAgent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest(maxTokens: 2_048));
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+
+        // Ordinary access is gone: the transition replaced it rather than adding to it.
+        using var replaced = await agent.PostAsync(
+            "/v1/chat/completions",
+            GatewayFactory.ChatRequest(maxTokens: 100));
+        Assert.Equal(HttpStatusCode.Unauthorized, replaced.StatusCode);
+
+        // One ledger: the finalization spend is visible on the attempt, and it is the same row the
+        // ordinary credential was minted against rather than a second budget. SPEC §15.2.
+        var store = factory.Services.GetRequiredService<IGrantStore>();
+        var session = await store.FindAsync(AttemptToken.Hash(finalization.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal("attempt-finalize", session.Grant.AttemptId);
+        Assert.Equal(1, session.Budget.ActualRequests);
+    }
+
+    [Fact]
+    public async Task AnUnknownRevokeScope_IsRefusedRatherThanTreatedAsRevokeEverything()
+    {
+        // SPEC §16.3: an unsupported value is an explicit error, never a quiet substitution. Quietly
+        // widening a revoke to "everything" would kill finalization a caller meant to keep.
+        using var factory = new GatewayFactory(fixture);
+        await factory.MintAsync(attemptId: "attempt-bad-scope");
+        using var operatorClient = factory.CreateClient();
+        using var revoke = new HttpRequestMessage(
+            HttpMethod.Delete,
+            "/v1/attempt-grants/attempt-bad-scope?scope=Everything");
+        revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
+
+        using var response = await operatorClient.SendAsync(revoke);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
 }
