@@ -48,6 +48,11 @@ permissions:
 jobs:
   review:
     name: AI review
+    # Set at job level, not per step: `Resolve pull request` runs before the checkout, so
+    # `gh` has no working tree to infer a repository from. Without this it fails with
+    # "failed to run git: fatal: not a git repository" and every field comes back empty.
+    env:
+      GH_REPO: ${{ github.repository }}
     # A single expression covering all three triggers, because each event carries the PR
     # number in a different field and only some carry a base ref:
     #   issue_comment    -> the comment must start with /ai-review AND be on a PR
@@ -87,9 +92,16 @@ jobs:
           fi
           # Read from the API rather than the event payload: an issue_comment event has no
           # pull_request object, so this is the only source common to all three triggers.
-          read -r head base same_repo draft state <<< "$(gh pr view "$pr" --json \
+          # GH_REPO is set at job level; without it this call runs before the checkout and
+          # has no repository to work against.
+          fields=$(gh pr view "$pr" --json \
             headRefOid,baseRefName,headRepositoryOwner,isDraft,state \
-            --jq '"\(.headRefOid) \(.baseRefName) \(.headRepositoryOwner.login) \(.isDraft) \(.state)"')"
+            --jq '[.headRefOid, .baseRefName, (.headRepositoryOwner.login // ""), (.isDraft|tostring), .state] | join(" ")')
+          read -r head base same_repo draft state <<< "$fields"
+          if [ -z "${state:-}" ]; then
+            echo "::error::Could not read PR #$pr. Check the number, and that GH_TOKEN can see it."
+            exit 1
+          fi
           if [ "$state" != "OPEN" ]; then
             echo "::error::PR #$pr is $state, not open."
             exit 1
