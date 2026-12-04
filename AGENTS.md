@@ -267,3 +267,14 @@ if you change the output layout, update the `program` fields too. Launch configs
 `Development` so `appsettings.local.json` loads, and set `cwd` to the project directory
 because the file is resolved relative to it. Supply local keys per project in that
 project's `appsettings.local.json` ([docs/dev-setup.md](docs/dev-setup.md)).
+
+## Reviewing a pull request
+
+[.github/skills/pr-review](.github/skills/pr-review/SKILL.md) is the review procedure: run the same
+gate as CI, trace every claim in the PR body to a test that would fail without the change, probe the
+paths the tests do not cover, and post the findings as one review plus inline threads.
+
+A reviewer is **read-only**. It does not edit, fix, commit, stage, or push anything — not the defect
+it found, not its test, not a typo in the doc under review. The branch is left exactly at the PR head,
+and any throwaway probe used to prove a finding is deleted before the review is posted. Fixing is a
+separate task for whoever owns the change.
