@@ -304,31 +304,19 @@ public static class AgentRunEndpoints
     /// SPEC §12.3, §16.3.
     /// </summary>
     /// <returns>The refusal to return, or <see langword="null"/> when the value is acceptable.</returns>
-    private static IResult? ValidateIdentifier(string name, string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
+    private static IResult? ValidateIdentifier(string name, string? value) =>
+        IdentifierRules.Check(value) switch
         {
-            return Invalid($"A '{name}' is required.", AgentRunErrorCode.RequiredFieldMissing);
-        }
-
-        if (value.Trim().Length > ControlPlaneDbContext.MaxIdentifierLength)
-        {
-            return Invalid(
+            null => null,
+            IdentifierProblem.Missing => Invalid($"A '{name}' is required.", AgentRunErrorCode.RequiredFieldMissing),
+            IdentifierProblem.TooLong => Invalid(
                 $"'{name}' must be at most {ControlPlaneDbContext.MaxIdentifierLength} characters.",
-                AgentRunErrorCode.FieldTooLong);
-        }
-
-        // Judged on the trimmed value, because that is what gets stored: incidental padding is
-        // harmless, but a control character inside the identifier is not something to write.
-        var stored = value.Trim();
-        if (stored.AsSpan().IndexOfAnyInRange('\0', '\u001f') >= 0
-            || stored.Contains('\u007f', StringComparison.Ordinal))
-        {
-            return Invalid($"'{name}' must not contain control characters.", AgentRunErrorCode.InvalidCharacter);
-        }
-
-        return null;
-    }
+                AgentRunErrorCode.FieldTooLong),
+            IdentifierProblem.ControlCharacter => Invalid(
+                $"'{name}' must not contain control characters.",
+                AgentRunErrorCode.InvalidCharacter),
+            var problem => throw new InvalidOperationException($"Unhandled identifier problem {problem}."),
+        };
 
     private static IResult Invalid(string detail, AgentRunErrorCode code) =>
         Results.Problem(

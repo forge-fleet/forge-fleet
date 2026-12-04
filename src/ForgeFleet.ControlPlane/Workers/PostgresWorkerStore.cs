@@ -77,7 +77,15 @@ public sealed class PostgresWorkerStore(
             // the identity. The declared state is the worker's to set on registration, which is how a
             // worker that was Draining comes back Ready. ADR-0025.
             record.LastHeartbeatAt = now;
-            record.State = registration.State;
+
+            // Unready is the platform's verdict and a worker's own registration may not clear it, or a
+            // worker (or one transient blip that makes the loop re-register) would erase the very gate
+            // it was refused by. Only a platform writer clears it, and none exists yet. ADR-0025.
+            if (record.State is not WorkerState.Unready)
+            {
+                record.State = registration.State;
+            }
+
             record.Capabilities = [.. registration.Capabilities];
             record.EgressPolicyRevision = registration.EgressPolicyRevision;
         }

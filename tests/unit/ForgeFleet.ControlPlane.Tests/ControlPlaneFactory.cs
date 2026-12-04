@@ -13,7 +13,10 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// the in-memory-free store, and the Contracts applier are the production wiring; only the
 /// authentication scheme and the connection string are substituted.
 /// </summary>
-public sealed class ControlPlaneFactory(string connectionString, bool authenticated = true)
+public sealed class ControlPlaneFactory(
+    string connectionString,
+    bool authenticated = true,
+    string subject = TestAuthHandler.Subject)
     : WebApplicationFactory<Program>
 {
     /// <summary>
@@ -44,9 +47,11 @@ public sealed class ControlPlaneFactory(string connectionString, bool authentica
 
             if (authenticated)
             {
-                authentication.AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
+                // The subject is carried per factory, so a test can authenticate as an id of a chosen
+                // length without a static that a parallel test class would share.
+                authentication.AddScheme<TestAuthOptions, TestAuthHandler>(
                     TestAuthHandler.SchemeName,
-                    configureOptions: null);
+                    options => options.Subject = subject);
             }
             else
             {

@@ -12,9 +12,11 @@ public interface IWorkerClient
     /// <summary>
     /// Registers this Worker with the Control Plane, or refreshes an existing registration. Called
     /// once before the first claim, and again on any re-registration the loop needs. A refusal is
-    /// <see cref="WorkerRegistrationOutcome.Refused"/>, never a silent success.
+    /// <see cref="RegistrationResult.Refused"/>, never a silent success, and the result also carries
+    /// the state the platform assigns, so an accepted call that keeps an <c>Unready</c> verdict does
+    /// not look like permission to claim. SPEC §19, ADR-0025.
     /// </summary>
-    Task<WorkerRegistrationOutcome> RegisterAsync(WorkerState state, CancellationToken cancellationToken);
+    Task<RegistrationResult> RegisterAsync(WorkerState state, CancellationToken cancellationToken);
 
     /// <summary>
     /// Reports liveness and returns the state the Control Plane assigns, or <see langword="null"/> when

@@ -12,11 +12,16 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// with <see cref="AnonymousAuthHandler"/> rather than a static switch here, because a static flag
 /// is shared by every test class running in parallel.
 /// </summary>
+/// <remarks>
+/// The subject comes from <see cref="TestAuthOptions"/>, set per factory rather than from a static,
+/// so one test can authenticate as an id of a particular length without changing what a parallel test
+/// sees.
+/// </remarks>
 public sealed class TestAuthHandler(
-    IOptionsMonitor<AuthenticationSchemeOptions> options,
+    IOptionsMonitor<TestAuthOptions> options,
     ILoggerFactory logger,
     UrlEncoder encoder)
-    : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    : AuthenticationHandler<TestAuthOptions>(options, logger, encoder)
 {
     public const string SchemeName = "TestOperator";
     public const string Subject = "operator-42";
@@ -24,9 +29,15 @@ public sealed class TestAuthHandler(
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
         var identity = new ClaimsIdentity(
-            [new Claim(ClaimTypes.NameIdentifier, Subject)],
+            [new Claim(ClaimTypes.NameIdentifier, Options.Subject)],
             SchemeName);
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
         return Task.FromResult(AuthenticateResult.Success(ticket));
     }
+}
+
+/// <summary>The subject <see cref="TestAuthHandler"/> authenticates as, one per factory.</summary>
+public sealed class TestAuthOptions : AuthenticationSchemeOptions
+{
+    public string Subject { get; set; } = TestAuthHandler.Subject;
 }

@@ -112,19 +112,30 @@ public sealed class WorkerLoop(
     /// </summary>
     private async Task RegisterAtStartupAsync(CancellationToken stoppingToken)
     {
-        if (await workers.RegisterAsync(WorkerState.Ready, stoppingToken) is WorkerRegistrationOutcome.Registered)
-        {
-            if (logger.IsEnabled(LogLevel.Information))
-            {
-                logger.LogInformation("Registered as {WorkerId}.", options.WorkerId);
-            }
+        var registration = await workers.RegisterAsync(WorkerState.Ready, stoppingToken);
 
-            return;
+        if (registration.Outcome is WorkerRegistrationOutcome.Refused)
+        {
+            logger.LogError("Could not register with the Control Plane; refusing to start. SPEC §19 LC-09.");
+            throw new InvalidOperationException(
+                $"Worker '{options.WorkerId}' could not register with the Control Plane, so it must not start and pretend to take work (SPEC §19 LC-09).");
         }
 
-        logger.LogError("Could not register with the Control Plane; refusing to start. SPEC §19 LC-09.");
-        throw new InvalidOperationException(
-            $"Worker '{options.WorkerId}' could not register with the Control Plane, so it must not start and pretend to take work (SPEC §19 LC-09).");
+        // Accepted but not Ready means the platform kept an Unready verdict. Starting a worker that can
+        // never be offered work is the same silent failure as starting unregistered, so it stops too.
+        if (!registration.CanClaim)
+        {
+            logger.LogError(
+                "Registered but the platform assigns {State}; refusing to start. SPEC §19 LC-09, ADR-0025.",
+                registration.State);
+            throw new InvalidOperationException(
+                $"Worker '{options.WorkerId}' registered but the Control Plane assigns {registration.State}, so it must not start and pretend to take work (SPEC §19 LC-09, ADR-0025).");
+        }
+
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation("Registered as {WorkerId}.", options.WorkerId);
+        }
     }
 
     /// <summary>
@@ -139,10 +150,13 @@ public sealed class WorkerLoop(
 
         if (state is null)
         {
+            // Re-registration answers with the assigned state, not just success: the platform may have
+            // kept an Unready verdict, and the loop must not read acceptance as permission to claim.
+            // ADR-0025.
             var reRegistered = await workers.RegisterAsync(WorkerState.Ready, stoppingToken);
-            if (reRegistered is WorkerRegistrationOutcome.Refused)
+            if (!reRegistered.CanClaim)
             {
-                logger.LogWarning("Registration heartbeat and re-registration both failed; taking no new work.");
+                logger.LogWarning("Registration heartbeat and re-registration did not confirm readiness; taking no new work.");
                 return RegistrationBeatOutcome.Unavailable;
             }
 

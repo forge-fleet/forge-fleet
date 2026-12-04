@@ -21,6 +21,11 @@ public interface IWorkerStore
     /// The write is one transaction. It appends no <c>AgentEvent</c>: that log is a per-run stream and
     /// registration belongs to no run, so the gap is recorded in ADR-0023 and §27 rather than filled
     /// with an invented name (SPEC §16.3). SPEC §10, ADR-0025.
+    /// <para>
+    /// A refresh sets the declared state to <paramref name="registration"/>'s except that a stored
+    /// <see cref="WorkerState.Unready"/> is sticky: a worker's registration never clears the platform's
+    /// verdict (ADR-0025).
+    /// </para>
     /// </summary>
     /// <returns>
     /// The stored row as the platform now reports it, and whether this call created it. A refresh is

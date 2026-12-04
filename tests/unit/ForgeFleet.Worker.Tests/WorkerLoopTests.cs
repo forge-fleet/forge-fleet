@@ -259,12 +259,30 @@ public sealed class WorkerLoopTests
     public async Task ARegistrationThatCannotBeConfirmed_StopsTheWorkerInsteadOfIdling()
     {
         var leases = new FakeLeaseClient();
-        var workers = new FakeWorkerClient { RegistrationOutcome = WorkerRegistrationOutcome.Refused };
+        var workers = new FakeWorkerClient { Outcome = WorkerRegistrationOutcome.Refused };
         var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _);
 
         // Starting must fail rather than leave a process that looks healthy and claims nothing.
         // The exception surfaces on the loop's own task because a BackgroundService's ExecuteAsync is
         // what the host watches. SPEC §19 LC-09, ADR-0025.
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await loop.StartAsync(CancellationToken.None);
+            await (loop.ExecuteTask ?? Task.CompletedTask);
+        });
+
+        Assert.Equal(0, leases.ClaimCount);
+    }
+
+    [Fact]
+    public async Task AWorkerThePlatformKeptUnready_DoesNotStartEvenThoughRegistrationWasAccepted()
+    {
+        var leases = new FakeLeaseClient();
+        var workers = new FakeWorkerClient { Unready = true };
+        var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _);
+
+        // Acceptance is not permission: the platform kept its Unready verdict, so there is no work this
+        // worker can be offered. Starting would be the silent failure LC-09 names. ADR-0025.
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
             await loop.StartAsync(CancellationToken.None);

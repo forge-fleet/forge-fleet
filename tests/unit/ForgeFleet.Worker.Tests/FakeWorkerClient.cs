@@ -11,7 +11,10 @@ public sealed class FakeWorkerClient : IWorkerClient
 {
     public List<WorkerState> Registered { get; } = [];
 
-    public WorkerRegistrationOutcome RegistrationOutcome { get; set; } = WorkerRegistrationOutcome.Registered;
+    /// <summary>The state a successful registration reports; also the outcome's default Ready.</summary>
+    public WorkerState RegistrationState { get; set; } = WorkerState.Ready;
+
+    public WorkerRegistrationOutcome Outcome { get; set; } = WorkerRegistrationOutcome.Registered;
 
     /// <summary>The state each heartbeat reports; <see langword="null"/> models an unconfirmed beat.</summary>
     public Queue<WorkerState?> Heartbeats { get; } = new();
@@ -26,12 +29,23 @@ public sealed class FakeWorkerClient : IWorkerClient
     /// </summary>
     public List<string> Sequence { get; } = [];
 
-    public Task<WorkerRegistrationOutcome> RegisterAsync(WorkerState state, CancellationToken cancellationToken)
+    public Task<RegistrationResult> RegisterAsync(WorkerState state, CancellationToken cancellationToken)
     {
         Registered.Add(state);
         Sequence.Add($"register:{state}");
-        return Task.FromResult(RegistrationOutcome);
+
+        // A successful registration reports the state the platform assigns. Once an Unready row exists
+        // the platform keeps it, so a registration that would have cleared it still answers Unready,
+        // and a test can pin that even asking again does not help. ADR-0025.
+        var assigned = Outcome is WorkerRegistrationOutcome.Registered && Unready
+            ? WorkerState.Unready
+            : (Outcome is WorkerRegistrationOutcome.Registered ? RegistrationState : WorkerState.Unready);
+
+        return Task.FromResult(new RegistrationResult(Outcome, assigned));
     }
+
+    /// <summary>Models a stored platform verdict: a refresh is accepted but cannot clear it.</summary>
+    public bool Unready { get; set; }
 
     public Task<WorkerState?> HeartbeatAsync(CancellationToken cancellationToken)
     {
