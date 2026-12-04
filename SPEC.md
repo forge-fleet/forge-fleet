@@ -443,7 +443,7 @@ Finalization:
 
 Finalization parameters are constrained by server policy. The operation does not permit arbitrary shell commands with Controller privileges.
 
-**Run creation is idempotent per attempt.** `POST /v1/agent-runs` carries `Idempotency-Key` and an attempt has at most one run. A retry with the same key, task, and agent returns the original run with `200`; a create for an attempt that already has a run is `409`, even under a fresh key, because a client that lost its key has still spent the attempt. The server assigns `RunId`, the initial `Pending` state, version, and lease epoch; none of them is expressible in the body, and an unknown field is a `400` rather than being ignored. Creation only persists — assigning a lease and starting the run is the Worker's job ([§11.3](#113-leases-and-fencing)).
+**Run creation is idempotent per attempt.** `POST /v1/agent-runs` carries `Idempotency-Key` and an attempt has at most one run. A retry with the same key, task, and agent returns the original run with `200`, or `409` if that run is already past its deadline — a run's lifetime does not restart, so an expired run is reported rather than revived; a create for an attempt that already has a run is `409`, even under a fresh key, because a client that lost its key has still spent the attempt. The server assigns `RunId`, the initial `Pending` state, version, and lease epoch; none of them is expressible in the body, and an unknown field is a `400` rather than being ignored. Creation only persists — assigning a lease and starting the run is the Worker's job ([§11.3](#113-leases-and-fencing)).
 
 Additional endpoints:
 

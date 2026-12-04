@@ -20,10 +20,18 @@ public partial class _20261204111928_BoundRunIdentifiers : Migration
             DECLARE
                 offending text;
             BEGIN
-                SELECT string_agg(format('%s=%s chars', "RunId", length("AttemptId")), ', ')
+                SELECT string_agg(problem, ', ')
                 INTO offending
-                FROM control_plane.agent_runs
-                WHERE length("TaskId") > 200 OR length("AgentId") > 200 OR length("AttemptId") > 200;
+                FROM (
+                    SELECT format('RunId=%s TaskId=%s chars', "RunId", length("TaskId")) AS problem
+                    FROM control_plane.agent_runs WHERE length("TaskId") > 200
+                    UNION ALL
+                    SELECT format('RunId=%s AgentId=%s chars', "RunId", length("AgentId"))
+                    FROM control_plane.agent_runs WHERE length("AgentId") > 200
+                    UNION ALL
+                    SELECT format('RunId=%s AttemptId=%s chars', "RunId", length("AttemptId"))
+                    FROM control_plane.agent_runs WHERE length("AttemptId") > 200
+                ) AS overlong;
 
                 IF offending IS NOT NULL THEN
                     RAISE EXCEPTION

@@ -281,6 +281,68 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("\0")]
+    [InlineData("ab\0cd")]
+    [InlineData("tab\there")]
+    public async Task Create_ControlCharacterInIdentifier_Is400_NotAnEncodingError(string attemptId)
+    {
+        // PostgreSQL's text type refuses a NUL (22021), which surfaced as an unhandled 500. A control
+        // character is a bad request, refused before the insert. SPEC §16.3.
+        var response = await PostAsync(Body(attemptId), $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("InvalidCharacter", problem["reason"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_MissingField_Is400_WithAStableReason()
+    {
+        var response = await PostAsync(
+            new { taskId = "task-1", agentId = "developer", durationMinutes = 10 },
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("RequiredFieldMissing", problem["reason"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_OverLongIdentifier_Is400_WithFieldTooLong()
+    {
+        var response = await PostAsync(
+            Body($"attempt-{new string('x', 300)}"),
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("FieldTooLong", problem["reason"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_UnknownBodyField_Is400_WithUnsupportedField()
+    {
+        var response = await PostAsync(
+            new
+            {
+                taskId = "task-1",
+                agentId = "developer",
+                attemptId = $"attempt-{Guid.NewGuid():n}",
+                durationMinutes = 10,
+                state = "Running",
+            },
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("UnsupportedField", problem["reason"]?.GetValue<string>());
+    }
+
     [Fact]
     public async Task Create_DurationBeyondPolicyMaximum_Is400()
     {
@@ -324,28 +386,24 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 
         var clock = _factory.Clock;
 
-        var first = await SendWithKeyAsync(
-            new
-            {
-                taskId = "task-1",
-                agentId = "developer",
-                attemptId,
-                deadline = clock.GetUtcNow().AddSeconds(2),
-            },
-            key);
+        // Captured once and resent verbatim. Recomputing it from the advanced clock would leave the
+        // second request's own deadline in the future, which passes even with the old pre-lookup
+        // check restored — so it would not pin the regression this test names.
+        var deadline = clock.GetUtcNow().AddSeconds(2);
+        var body = new
+        {
+            taskId = "task-1",
+            agentId = "developer",
+            attemptId,
+            deadline,
+        };
+
+        var first = await SendWithKeyAsync(body, key);
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
 
         clock.Advance(TimeSpan.FromSeconds(3));
 
-        var replay = await SendWithKeyAsync(
-            new
-            {
-                taskId = "task-1",
-                agentId = "developer",
-                attemptId,
-                deadline = clock.GetUtcNow().AddSeconds(2),
-            },
-            key);
+        var replay = await SendWithKeyAsync(body, key);
 
         // Same key, an expired run: a conflict with an explanation, never a silently revived run.
         Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);

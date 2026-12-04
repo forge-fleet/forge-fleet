@@ -26,10 +26,11 @@ public sealed record AgentRunInspectionResponse(
     bool HasBudget)
 {
     /// <summary>
-    /// <see cref="HasBudget"/> is always <see langword="false"/> today: nothing attaches a ledger to
-    /// a run, and the Gateway keys its ledger by attempt in another schema. A constant is the honest
-    /// answer; guessing one would be worse. When creation starts attaching a ledger this becomes a
-    /// lookup and the field begins to mean something.
+    /// <see cref="HasBudget"/> is always <see langword="false"/> today because no code attaches a
+    /// budget ledger to a run. The Gateway's ledger (<c>llm_gateway.llm_grants</c>, keyed by
+    /// <c>TokenHash</c> with <c>AttemptId</c> indexed) is reachable, so this is not an access
+    /// limitation: presence should not be inferred from another service's table before anything
+    /// writes it. When creation starts attaching a ledger this becomes a lookup. ADR-0020.
     /// </summary>
     public static AgentRunInspectionResponse FromRecord(AgentRunRecord record) => new(
         record.RunId,
