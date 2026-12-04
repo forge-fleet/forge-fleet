@@ -8,17 +8,33 @@ name: AI review
 # fails to run must not leave a required check pending. Its whole value is the comment;
 # the deterministic gate in ci.yml is what protects main.
 #
-# Trigger is `pull_request`, never `pull_request_target`. `pull_request_target` would run
-# with the base repository's secrets while the checked-out tree is the contributor's
-# code, which lets any fork PR read the Ollama key. The `if:` guard below additionally
-# skips forked PRs, because they do not receive secrets at all and a job that runs
-# without a key only produces noise.
+# Triggered deliberately, not on every push.
+#
+# Three ways to start a review, all of which appear as a check run on the pull request:
+#   * comment `/ai-review` on the PR              (issue_comment, below)
+#   * apply the `ai-review` label to the PR       (pull_request labeled)
+#   * Actions > AI review > Run workflow, with a PR number  (workflow_dispatch)
+#
+# `pull_request` still fires for `labeled` and `ready_for_review` only, so a push never
+# starts a review by itself. `issue_comment` is used instead of `pull_request_review_comment`
+# because a slash command is an ordinary conversation comment.
+#
+# Never `pull_request_target`: it runs with the base repository's secrets while the
+# checked-out tree is the contributor's code, so a fork PR could read the Ollama key.
 on:
+  issue_comment:
+    types: [created]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [labeled, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+        type: string
 
 concurrency:
-  group: ai-review-${{ github.event.pull_request.number }}
+  group: ai-review-${{ github.event.issue.number || github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 permissions:
@@ -32,18 +48,81 @@ permissions:
 jobs:
   review:
     name: AI review
-    # Same-repository branches only: fork PRs get no secrets, so a run there can only fail.
+    # A single expression covering all three triggers, because each event carries the PR
+    # number in a different field and only some carry a base ref:
+    #   issue_comment    -> the comment must start with /ai-review AND be on a PR
+    #   pull_request     -> only the `ai-review` label, drafts excluded
+    #   workflow_dispatch-> the supplied number must name an open PR
+    # Fork PRs are excluded throughout: they receive no secrets, so a run there can only
+    # fail and post noise.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.draft == false
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request != null &&
+       startsWith(github.event.comment.body, '/ai-review')) ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'ai-review') &&
+       github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.pr != '')
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
-      - name: Checkout
+      # Every trigger must end with the same three values: the PR number, the head SHA and
+      # the base branch. Resolving them once here keeps the rest of the job independent of
+      # which event started it.
+      - name: Resolve pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_INPUT: ${{ inputs.pr }}
+          PR_FROM_EVENT: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          pr="${PR_FROM_EVENT:-${PR_INPUT:-}}"
+          if [ -z "$pr" ]; then
+            echo "::error::No pull request number could be resolved."
+            exit 1
+          fi
+          # Read from the API rather than the event payload: an issue_comment event has no
+          # pull_request object, so this is the only source common to all three triggers.
+          read -r head base same_repo draft state <<< "$(gh pr view "$pr" --json \
+            headRefOid,baseRefName,headRepositoryOwner,isDraft,state \
+            --jq '"\(.headRefOid) \(.baseRefName) \(.headRepositoryOwner.login) \(.isDraft) \(.state)"')"
+          if [ "$state" != "OPEN" ]; then
+            echo "::error::PR #$pr is $state, not open."
+            exit 1
+          fi
+          if [ "$draft" = "true" ]; then
+            echo "::error::PR #$pr is a draft; marking it ready starts a review."
+            exit 1
+          fi
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "Reviewing PR #$pr ($head against $base)"
+
+      # A command needs an acknowledgement, or the person who typed it cannot tell whether
+      # the run started. This is the only comment the workflow posts on its own behalf;
+      # the review itself goes to the PR from the next steps.
+      - name: Acknowledge command
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.pr }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh pr comment "$PR" --body \
+            "AI review started: ${RUN_URL}. It appears as the **AI review** check."
+
+      # The comment trigger needs a checkout of the PR head, which is not what the event's
+      # default branch checkout provides.
+      - name: Checkout pull request head
         uses: actions/checkout@v7
         with:
-          # The reviewer needs history to diff against the base branch.
+          ref: ${{ steps.pr.outputs.head }}
           fetch-depth: 0
 
       - name: Set up Node
@@ -104,8 +183,8 @@ jobs:
           # nothing long-lived, nothing to rotate.
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          BASE_REF: ${{ steps.pr.outputs.base }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin "$BASE_REF"
@@ -124,7 +203,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr }}
         run: |
           set -euo pipefail
           if [ -s review.err ]; then
@@ -159,10 +238,10 @@ jobs:
       - name: Write job summary
         if: always()
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          BASE_REF: ${{ steps.pr.outputs.base }}
           REVIEW_SECONDS: ${{ env.REVIEW_SECONDS }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
         run: |
           set -euo pipefail
           # The heading is "N x P1, N x P2, N x P3"; take the first match per level.
