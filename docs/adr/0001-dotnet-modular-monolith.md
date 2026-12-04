@@ -5,7 +5,8 @@
 | **Status**  | Accepted                                                                                                                                                                                                                                                             |
 | **Date**    | 2026-12-01                                                                                                                                                                                                                                                           |
 | **Spec**    | [§3 Required properties](../../SPEC.md#3-required-properties) · [§6 System context](../../SPEC.md#6-system-context) · [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [§22 Repository layout](../../SPEC.md#22-repository-layout-and-engineering-approach) |
-| **Related** | [ADR index](README.md) · [ADR-0006 runtime adapter](README.md) (blocked) · [Dev setup](../dev-setup.md)                                                                                                                                                              |
+| **Related** | [ADR index](README.md) · [ADR-0006 runtime adapter](README.md) (open) · [Dev setup](../dev-setup.md)                                                                                                                                                              |
+| **Verification** | `dotnet build ForgeFleet.sln -warnaserror` and `dotnet test ForgeFleet.sln`; the [Contracts unit tests](../../tests/unit/ForgeFleet.Contracts.Tests) exercise the state machine, precedence, and budget rules. The dependency-free rule is a review gate, not a build error — nothing fails the build when a `PackageReference` is added to [Contracts](../../src/ForgeFleet.Contracts/ForgeFleet.Contracts.csproj) |
 
 ## Context
 

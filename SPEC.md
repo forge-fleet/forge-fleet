@@ -233,6 +233,8 @@ Any Linux distribution supported by Kubernetes works as the worker host. AMD64 a
 
 The cloud server is weaker; its CPU/RAM/disk are unknown. Run a load test before purchasing resources.
 
+**Services are stateless.** Every service MUST be able to run as several instances behind a load balancer: no request may depend on which instance served it or on an earlier request having reached the same one. Request state, counters, and ledgers MUST live in PostgreSQL, and each read-modify-write MUST be one transaction with the row locked. An in-process cache is acceptable only when it is derivable from the database and its loss changes no decision.
+
 ## 8. Trust boundaries
 
 | Component         | Responsibility                                                    | Trust                         |
@@ -375,7 +377,7 @@ spec:
 
 The `AgentDefinition`, `EgressProfile`, and `ServiceTemplate` CRDs are our own schemas, not Kubernetes standards, and every Forge Fleet resource uses the `forgefleet.io` API group so there is one group rather than one per subsystem. The cloud holds desired state and revision; the worker applies a controlled copy.
 
-**CRDs are adopted.** Earlier revisions deferred them until a GitOps need was demonstrated; the need is now demonstrated by the Argo CD decision ([ADR-0013](docs/adr/0013-argocd-gitops.md)). The profile catalogue is declared as `EgressProfile` objects under `deploy/egress-profiles/`, and their schema is `deploy/crds/egressprofile.yaml`. Profile *assignments* remain Control Plane state, never catalogued in Git: a running agent's grant must change without a commit. See [egress profiles](docs/egress-profiles.md) for the model and [§18](#18-egress-profiles-and-credentials) for the enforcement summary.
+**CRDs are adopted.** The policy catalogue — egress profiles and the lifecycle policies of [§16.9](#169-declarative-policy) — is declarative, versioned, and reviewed like any other manifest, so it is declared as `forgefleet.io/v1alpha1` objects rather than held in an application database that a reviewer cannot diff. The profile catalogue lives under `deploy/egress-profiles/` and its schema is `deploy/crds/egressprofile.yaml`. Profile *assignments* remain Control Plane state, never catalogued in Git: a running agent's grant must change without a commit. See [egress profiles](docs/egress-profiles.md) for the model and [§18](#18-egress-profiles-and-credentials) for the enforcement summary. The GitOps controller that reconciles these objects is [ADR-0013](docs/adr/0013-argocd-gitops.md).
 
 There is one source of truth; conflicting manual edits are rejected or explicitly imported.
 
@@ -441,15 +443,18 @@ Finalization:
 
 Finalization parameters are constrained by server policy. The operation does not permit arbitrary shell commands with Controller privileges.
 
+**Run creation is idempotent per attempt.** `POST /v1/agent-runs` carries `Idempotency-Key` and an attempt has at most one run. A retry with the same key, task, and agent returns the original run with `200`; a create for an attempt that already has a run is `409`, even under a fresh key, because a client that lost its key has still spent the attempt. The server assigns `RunId`, the initial `Pending` state, version, and lease epoch; none of them is expressible in the body, and an unknown field is a `400` rather than being ignored. Creation only persists — assigning a lease and starting the run is the Worker's job ([§11.3](#113-leases-and-fencing)).
+
 Additional endpoints:
 
-| Endpoint                                       | Purpose                               |
-| ---------------------------------------------- | ------------------------------------- |
-| `GET /v1/agent-runs/{id}`                      | State, budget, deadline, capabilities |
-| `GET /v1/agent-runs/{id}/commands/{commandId}` | Command status                        |
-| `GET /v1/agent-runs/{id}/events`               | History or SSE with cursor            |
-| `GET /v1/agent-runs/{id}/checkpoints`          | Available checkpoints                 |
-| `POST /v1/agent-runs/{id}/commands`            | Single control entry point            |
+| Endpoint                                       | Purpose                                                   |
+| ---------------------------------------------- | --------------------------------------------------------- |
+| `POST /v1/agent-runs`                          | Create one run for an attempt; `201`, replay `200`, `409` |
+| `GET /v1/agent-runs/{id}`                      | State, budget, deadline, capabilities                     |
+| `GET /v1/agent-runs/{id}/commands/{commandId}` | Command status                                            |
+| `GET /v1/agent-runs/{id}/events`               | History or SSE with cursor                                |
+| `GET /v1/agent-runs/{id}/checkpoints`          | Available checkpoints                                     |
+| `POST /v1/agent-runs/{id}/commands`            | Single control entry point                                |
 
 Errors: `401/403` (auth), `404` (run not accessible), `409` (state/version conflict), `422` (unsupported capability), `429` (command rate limit).
 
@@ -964,7 +969,7 @@ exists yet — [AGENTS.md](AGENTS.md) and [§27](#27-contract-status) record wha
 
 A modular monolith with clear trust boundaries, plus separate processes for functions that hold sensitive credentials where necessary.
 
-Write ADRs for .NET, sandbox runtime, auth, storage, and policy ownership. Do not rewrite ready-made infrastructure components.
+Write ADRs for .NET, sandbox runtime, auth, storage, and policy ownership, following the criteria in [the ADR policy](docs/adr/README.md#when-to-write-one) — an ADR records a decision SPEC leaves open, never a contradiction of it. Do not rewrite ready-made infrastructure components.
 
 ---
 
@@ -1016,7 +1021,7 @@ Lifecycle ADR backlog:
 - Command transport Controller ↔ Supervisor (polling, stream, mTLS).
 - Format and location of checkpoint artifacts, encryption, and retention.
 - GitHub credential model for checkpoint publication.
-- Research access: a bounded gateway rather than open hostnames ([ADR-0014](docs/adr/0014-bounded-research-gateway.md), Proposed).
+- Research access: a bounded gateway rather than open hostnames ([§18](#18-egress-profiles-and-credentials)); the design is [ADR-0014](docs/adr/0014-bounded-research-gateway.md), Proposed.
 - Exact streaming usage accounting per provider and the reservation mechanism.
 - Pause semantics for background processes and shell tools.
 - Behavior under network partition and prolonged worker-host disconnection.

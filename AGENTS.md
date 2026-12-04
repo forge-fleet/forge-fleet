@@ -5,8 +5,10 @@ Guidance for AI agents and new contributors working in this repository.
 **Read [SPEC.md](SPEC.md) first.** It is the source of truth for requirements. This file
 only covers how to work in the codebase; it does not restate the specification.
 
-Architectural decisions are recorded in [docs/adr](docs/adr/README.md). If a decision here
-conflicts with an accepted ADR, the ADR wins and this file is wrong.
+Architectural decisions are recorded in [docs/adr](docs/adr/README.md). Order of authority:
+**SPEC wins, then an accepted ADR, then this file.** If this file conflicts with either, this
+file is wrong. An ADR may never contradict a MUST, and a security, trust, or behavioural rule
+stated here must exist in SPEC first — see [the ADR policy](docs/adr/README.md#when-to-write-one).
 
 ## Current state — read this before writing code
 
@@ -17,7 +19,7 @@ the spec describes it.
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                                                                                                                                                                                                                                                                                                                                      |
 | `src/ForgeFleet.ControlPlane`  | Run creation and inspection (`POST /v1/agent-runs`, `GET /v1/agent-runs/{id}`) and command submission (`POST /v1/agent-runs/{id}/commands`) persisted in PostgreSQL with a transactional outbox. Development-only JWT authentication; no production issuer/authorization, scheduler, or outbox consumer, so a created run stays `Pending`.                                                                                                            |
-| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants, usage, and claim-scoped budget reservations in PostgreSQL (`docs/adr/0011`, `docs/adr/0012`, `docs/adr/0015`, `docs/adr/0017`, `docs/adr/0018`, `docs/adr/0019`). No streaming, no project attribution.                                                                                                                       |
+| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants, usage, and claim-scoped budget reservations in PostgreSQL ([ADR-0011](docs/adr/0011-stateless-services-and-grant-persistence.md), [ADR-0012](docs/adr/0012-crash-safe-in-flight-request-accounting.md), [ADR-0015](docs/adr/0015-claim-scoped-budget-reservations.md), [ADR-0017](docs/adr/0017-lapsed-lease-holds-the-reservation.md), [ADR-0018](docs/adr/0018-finalization-credential-spends-the-reserve.md), [ADR-0019](docs/adr/0019-per-credential-request-counting.md)). No streaming, no project attribution.                                                                                                                       |
 | `src/ForgeFleet.Worker`        | Stub. Idles forever. No leases, no Kubernetes.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -102,8 +104,8 @@ change.
    project, only the keys that project needs) or in user-secrets; see
    [docs/dev-setup.md](docs/dev-setup.md). Never print a key, echo it in an endpoint, or
    log it.
-4. **Services are stateless. Request state belongs in PostgreSQL.** Every service runs as
-   several instances behind a load balancer, so a field on a singleton, a `static`
+4. **Services are stateless. Request state belongs in PostgreSQL** ([SPEC §7](SPEC.md#7-deployment-topology-and-sizing)).
+   A service MUST be able to run as several instances behind a load balancer, so a field on a singleton, a `static`
    dictionary, `IMemoryCache`, or a `ConcurrentDictionary` of live state is a bug, not an
    optimization: the next request may land on another instance and see a different ledger.
    Persist to PostgreSQL and make each read-modify-write one transaction with the row locked.
@@ -179,7 +181,9 @@ re-deriving them:
 2. Put shared vocabulary and invariants in `Contracts`, with tests.
 3. Put I/O in the owning host project.
 4. Update the §27 status table **only** when the behavior is actually tested.
-5. Write an ADR in [docs/adr](docs/adr) for architectural decisions. Supersede, do not
+5. Write an ADR in [docs/adr](docs/adr) only for decisions the criteria in
+   [the ADR policy](docs/adr/README.md#when-to-write-one) admit. If a decision would contradict
+   SPEC, propose the SPEC edit instead of writing the ADR — SPEC changes first. Supersede, do not
    rewrite, prior ADRs.
 
 ## Design principles
@@ -236,8 +240,8 @@ it. When you write or edit a doc, link — do not just name.
   rather than writing "SPEC §11.3".
 - **Cite requirement IDs as links** the first time they appear in a section. After that,
   plain text is fine.
-- **Every ADR** ends with `Spec`, `Related`, and `Verification` rows in its header table,
-  and links its own tests. Use [docs/adr/0001](docs/adr/0001-dotnet-modular-monolith.md) as
+- **Every ADR** opens with the `Spec`, `Related`, and `Verification` rows in its header table,
+  and links its own tests. Use [ADR-0001](docs/adr/0001-dotnet-modular-monolith.md) as
   the template.
 - **Docs point at code; code points at spec.** Source comments cite the rule's spec section
   by number (a code comment cannot carry a working relative link — use `SPEC §11.2`), while

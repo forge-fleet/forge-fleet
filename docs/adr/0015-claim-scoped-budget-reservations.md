@@ -1,8 +1,8 @@
-# ADR-0015: Claim-scoped budget reservations, released when the claim expires
+# ADR-0015: Claim-scoped budget reservations, released when the claim expires (superseded in part)
 
 |                  |                                                                                                                                                                                                                                                                                                                   |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (PoC scope; the expiry-releases-always consequence is superseded by [ADR-0017](0017-lapsed-lease-holds-the-reservation.md))                                                                                                                                                                              |
+| **Status**       | Accepted (PoC scope; **superseded in part** — see [ADR-0017](0017-lapsed-lease-holds-the-reservation.md), which replaces the expiry-releases-always rule)                                                                                                                                                        |
 | **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                                        |
 | **Gap closed**   | Closes the budget-reservation half of the crash-fragility [ADR-0012](0012-crash-safe-in-flight-request-accounting.md) fixed for the concurrency slot, and the reservation gap noted in [ADR-0011](0011-stateless-services-and-grant-persistence.md).                                                              |
 | **Spec**         | [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [LLM-01, LLM-02, LLM-03](../../SPEC.md#151-functional-requirements)                                                                                                                                                                 |
@@ -40,8 +40,10 @@ trigger for "released" is the expiry of the claim that held it.
 
 ## Decision
 
-**A reservation is scoped to the claim that holds it, and released by the same transaction that
-prunes the expired claim.**
+~~**A reservation is scoped to the claim that holds it, and released by the same transaction that
+prunes the expired claim.**~~ *(The second half is superseded by
+[ADR-0017](0017-lapsed-lease-holds-the-reservation.md): the prune releases the reservation only once
+a longer hold past the lease expiry passes, because a lapsed lease is not necessarily abandoned.)*
 
 - `GrantClaimRecord` gains `ReservedInput`, `ReservedOutput` and `ReservedRequests`. The claiming
   transaction reserves the budget and writes those amounts onto the row it inserts, so the
@@ -58,7 +60,10 @@ prunes the expired claim.**
   recorded on the row. `EndRequestAsync` and `SettleAsync` both remove the claim row in the same
   transaction that releases its reservation, so a request that actually ran can never be released a
   second time by a later prune: the row it would have released is already gone.
-- **The prune releases as it deletes.** `TryBeginRequestAsync` already deleted expired claims before
+- ~~**The prune releases as it deletes.**~~ *(Superseded by
+  [ADR-0017](0017-lapsed-lease-holds-the-reservation.md): the prune still deletes and releases in
+  one atomic step, but the trigger is now the hold deadline rather than the lease expiry.)*
+  `TryBeginRequestAsync` already deleted expired claims before
   counting. It now first folds each expired claim's recorded reservation back into the grant row via
   the same locked row, then deletes the rows. Deletion and release are one atomic step under the
   grant lock. The prune is persisted even when the new claim is then refused, so a refused request
