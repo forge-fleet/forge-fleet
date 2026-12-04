@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Shared;
 
 namespace ForgeFleet.Worker;
@@ -34,6 +35,18 @@ public sealed class ControlPlaneLeaseClient(
             if (response.StatusCode == HttpStatusCode.NoContent)
             {
                 return new LeaseAcquisition.NothingAvailable();
+            }
+
+            // 409 is the platform's readiness verdict, not an outage: the gate answers a stable reason
+            // and a readiness field precisely so the caller can say what happened and recover by
+            // re-beating. Every other non-success is a failure to treat as unavailable. SPEC §19, ADR-0025.
+            if (response.StatusCode == HttpStatusCode.Conflict)
+            {
+                var readiness = await ReadReadinessAsync(response, cancellationToken);
+                logger.LogWarning(
+                    "Claim refused because this worker is {Readiness}; taking no new work until re-registered.",
+                    readiness);
+                return new LeaseAcquisition.NotReady(readiness);
             }
 
             if (response.StatusCode != HttpStatusCode.Created)
@@ -115,6 +128,33 @@ public sealed class ControlPlaneLeaseClient(
         }
     }
 
+    /// <summary>
+    /// The <c>readiness</c> extension of a refusal, or <see cref="WorkerReadiness.NotRegistered"/> when
+    /// the body does not carry one this client understands. A body this client cannot read must not
+    /// become an outage, and must not become readiness either — an unknown reason is treated as the
+    /// closed case, so the worker re-beats and asks again. ADR-0025.
+    /// </summary>
+    private static async Task<WorkerReadiness> ReadReadinessAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var problem = await response.Content.ReadFromJsonAsync<ProblemBody>(Json, cancellationToken);
+            return problem?.Readiness switch
+            {
+                nameof(WorkerReadiness.Draining) => WorkerReadiness.Draining,
+                nameof(WorkerReadiness.Unready) => WorkerReadiness.Unready,
+                nameof(WorkerReadiness.HeartbeatExpired) => WorkerReadiness.HeartbeatExpired,
+                _ => WorkerReadiness.NotRegistered,
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or HttpRequestException)
+        {
+            return WorkerReadiness.NotRegistered;
+        }
+    }
+
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {
         var request = new HttpRequestMessage(method, EndpointUrl.Resolve(options.BaseUrl!, path.TrimStart('/')));
@@ -123,4 +163,6 @@ public sealed class ControlPlaneLeaseClient(
     }
 
     private sealed record LeaseBody(string LeaseId, string RunId, long LeaseEpoch, DateTimeOffset ExpiresAt);
+
+    private sealed record ProblemBody(string? Reason, string? Readiness);
 }
