@@ -1,0 +1,65 @@
+name: Egress chart
+
+# Gate for the enforcing egress proxy chart (charts/forgefleet-egress, issue #23). It renders the
+# chart, asserts every property the security case depends on, proves each assertion rejects a
+# deliberately broken manifest, and boots the rendered base config to show it denies with no
+# compiled ACL. See scripts/egress/verify-egress-chart.sh.
+#
+# A separate workflow from ci.yml, and filtered by `paths`, for the reason recorded in
+# images.yml: the check only matters when the chart, its assertions, or the profile manifests it
+# will enforce change, and it must NOT be a required check in the main ruleset. A filtered
+# workflow reports no status on an unrelated change, so making it required would leave every
+# other PR pending forever. ci.yml must not gain a `paths` filter for the same reason in reverse.
+
+on:
+  pull_request:
+    paths:
+      - charts/forgefleet-egress/**
+      - scripts/egress/**
+      - deploy/crds/egressprofile.yaml
+      - deploy/egress-profiles/**
+      - deploy/egress-limits.yaml
+      - .github/workflows/egress-chart.yml
+  push:
+    branches: [main]
+    paths:
+      - charts/forgefleet-egress/**
+      - scripts/egress/**
+      - deploy/crds/egressprofile.yaml
+      - deploy/egress-profiles/**
+      - deploy/egress-limits.yaml
+      - .github/workflows/egress-chart.yml
+
+concurrency:
+  group: egress-chart-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    name: Egress chart check
+    runs-on: ubuntu-latest
+    # Rendering is instant; the live Squid run is a pull and a few probes. Bounded so a hang
+    # fails rather than occupies a runner.
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # helm and ruby are preinstalled on the hosted runner; docker is required for the live
+      # fail-closed check. Pull by digest — the reference the Deployment actually runs — so an
+      # unreachable registry surfaces here as an honest tooling error rather than a chart
+      # failure. Fail loudly rather than reporting a false pass.
+      - name: Verify the tooling the check needs
+        run: |
+          helm version --short
+          ruby --version
+          python3 --version
+          docker info >/dev/null
+          docker pull ubuntu/squid@sha256:51e524f1b8c72b5ce15c288ba0b1618771cee09dc1a317b0dd7d81dc4f441312 >/dev/null
+
+      - name: Render and verify the egress chart
+        run: make egress-chart-check

@@ -1,0 +1,22 @@
+Forge Fleet egress proxy installed as release {{ .Release.Name }} in namespace {{ .Values.namespace }}.
+
+The proxy listens on :{{ .Values.proxy.port }} and is reachable only from the namespaces in
+egress.clientNamespaces, through NetworkPolicies this chart owns.
+
+Compiled policy: {{ .Values.compiledAcls.defaultProfile }} (ConfigMap {{ .Values.compiledAcls.configMapName | default "<none>" }}).
+Until a compiled ACL is mounted the base policy denies every request. That is intended.
+
+{{- if not .Values.egress.internetDestinations }}
+
+WARNING: egress.internetDestinations is empty, so the proxy has no rule to reach the
+internet. It can resolve names but connect to nothing. Set the destinations this install
+is allowed to reach before expecting an approved host to work.
+{{- end }}
+
+Check what was applied:
+
+  kubectl get deploy,svc,networkpolicy,configmap -n {{ .Values.namespace }} \
+    -l app.kubernetes.io/instance={{ .Release.Name }}
+  kubectl logs -n {{ .Values.namespace }} deploy/{{ include "forgefleet-egress.fullname" . }}
+
+See charts/forgefleet-egress/README.md for what this does and does not prove.

@@ -1,0 +1,108 @@
+# Default values for the Forge Fleet egress proxy chart.
+#
+# This chart deploys the enforcing proxy only. It does NOT assign profiles to workloads:
+# an assignment is Control Plane state, and putting one here would give a chart and a
+# controller the same object (docs/egress-profiles.md §9.1, EG-17). The proxy loads
+# compiled ACLs from a separate ConfigMap that the reconciler owns; until that exists
+# the base policy below denies every request, which is the safe default (EG-14).
+
+namespace: platform
+
+image:
+  # Digest-pinned (SEC-08): a tag re-point must not change which Squid runs. The digest
+  # names the multi-arch index, so amd64 and arm64 each resolve to their own child.
+  # `scripts/m0/check-base-images.sh` reports whether the tag has moved since the pin.
+  repository: ubuntu/squid
+  tag: "7.2-26.04"
+  digest: sha256:51e524f1b8c72b5ce15c288ba0b1618771cee09dc1a317b0dd7d81dc4f441312
+  pullPolicy: IfNotPresent
+
+# Replicas of the proxy. One is enough for the PoC; the Deployment is stateless, so it
+# can be scaled once a Service fronts it.
+replicaCount: 1
+
+proxy:
+  # Must match the `http_port` line in files/squid.conf. It is a value so the Service, the
+  # NetworkPolicy and the probes agree; changing it also requires editing that file, which
+  # is why the two are asserted to agree by make egress-chart-check.
+  port: 3128
+  service:
+    # ClusterIP only: the proxy is reached by workloads inside the cluster and must never
+    # be exposed outside it. A NodePort/LoadBalancer would widen the one workload that may
+    # reach the internet into a public relay.
+    type: ClusterIP
+
+resources:
+  # Bounded, matching the platform LimitRange defaults in charts/forgefleet. Squid for a
+  # single small node is small; raise after measuring (§14).
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Compiled ACLs. This proxy serves ONE policy, not one per workload: SquidAclCompiler emits a
+# terminal `http_access deny all`, so a second compiled file could never be reached. The
+# proxy therefore has one slot, and `defaultProfile` names which profile fills it. The
+# reconciler (a later issue) writes `configMapName`; until it exists the slot is empty and
+# the base policy denies every request (EG-14). See README §"One policy per proxy".
+compiledAcls:
+  # The designated default profile this proxy enforces. `offline` means "no external
+  # destination", i.e. the installed default. Changing this value does not itself generate
+  # an ACL — the reconciler compiles the profile — it records which single profile the
+  # install intends this proxy to serve.
+  defaultProfile: offline
+  # ConfigMap holding that profile's compiled ACL. Mounted optionally: absent is safe.
+  configMapName: forgefleet-egress-acls
+  mountPath: /etc/squid/acl.d
+
+# The proxy's own egress is the deliberate exception in this chart: it is the one
+# workload that must reach the internet. Keep it narrow — the proxy needs DNS to resolve
+# destinations and TCP 443 to reach approved hosts, and nothing else.
+egress:
+  # Namespaces whose pods may connect to the proxy's port. The Worker/attempt namespaces
+  # are created at runtime; for the PoC only the platform namespace is listed, and the
+  # reconciler/Worker chart adds the attempt peers it owns.
+  clientNamespaces:
+    - platform
+  # Cluster DNS. Without an egress rule for it the platform namespace's default-deny
+  # leaves the proxy unable to resolve anything, including approved hosts.
+  dns:
+    namespace: kube-system
+    port: 53
+  # External destinations. An empty list renders no egress-to-internet rule, so the proxy
+  # cannot reach anything until an operator states what it may reach. A broad 0.0.0.0/0
+  # allow is never the default.
+  internetDestinations: []
+  #  - cidr: 0.0.0.0/0
+  #    except:
+  #      - 10.0.0.0/8
+  #      - 172.16.0.0/12
+  #      - 192.168.0.0/16
+  #      - 169.254.0.0/16
+
+# Pod Security labels the proxy's pods must satisfy, restated here so a value change is
+# visible next to the workload it constrains (SPEC §17 SEC-02).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 13
+  runAsGroup: 13
+  # Makes the emptyDir-backed scratch volume writable by uid 13 deterministically, rather
+  # than relying on the default 0777 mode an emptyDir happens to get.
+  fsGroup: 13
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+commonLabels: {}

@@ -1,0 +1,20 @@
+{{- /*
+ClusterIP only. The proxy is a cluster-internal service; exposing it would turn the one
+workload allowed to reach the internet into a public relay (docs/egress-profiles.md §2.1).
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "forgefleet-egress.fullname" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.proxy.service.type }}
+  selector:
+    {{- include "forgefleet-egress.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: proxy
+      port: {{ .Values.proxy.port }}
+      targetPort: proxy
+      protocol: TCP

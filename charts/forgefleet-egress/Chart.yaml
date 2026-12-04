@@ -1,0 +1,20 @@
+apiVersion: v2
+name: forgefleet-egress
+description: The enforcing egress proxy for a Forge Fleet execution cluster — a deny-by-default Squid that loads compiled workload ACLs.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - forgefleet
+  - kubernetes
+  - egress
+  - squid
+home: https://github.com/forge-fleet/forge-fleet
+sources:
+  - https://github.com/forge-fleet/forge-fleet
+maintainers:
+  - name: Forge Fleet
+annotations:
+  # P1 of docs/architecture/infrastructure-management.md §14. Installs into the `platform`
+  # namespace that charts/forgefleet creates; it does not create the namespace itself.
+  forgefleet.io/phase: P1

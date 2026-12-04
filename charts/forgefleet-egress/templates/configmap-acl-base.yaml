@@ -1,0 +1,24 @@
+{{- /*
+The compiled-ACL directory's fallback content.
+
+Squid treats `include /etc/squid/acl.d/*.conf` as a fatal error when the glob matches
+nothing, so an install with no compiled policy would crash rather than deny. This ConfigMap
+is always mounted and always supplies one file, which is why the base policy can install
+deny without depending on the reconciler having run (EG-14).
+
+The real compiled ACLs come from .Values.compiledAcls.configMapName, written by the
+reconciler. Ordering is lexical, and this placeholder is comments only, so it neither
+allows nor denies anything by position.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "forgefleet-egress.placeholderAclName" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+data:
+  00-no-compiled-acls.conf: |
+    # No compiled ACL is installed for this proxy. The base policy in squid.conf denies
+    # every request; this file exists only so the include glob matches. Written by
+    # charts/forgefleet-egress, do not edit.

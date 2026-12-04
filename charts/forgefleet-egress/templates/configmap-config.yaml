@@ -1,0 +1,18 @@
+{{- /*
+The proxy's base configuration, read from files/squid.conf verbatim.
+
+It is a real file rather than an inline template so the verification script can extract the
+exact bytes a cluster would run and boot the same image with them. A chart value must not be
+able to replace this text wholesale: the deny-by-default rules are the security case, not a
+knob.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "forgefleet-egress.fullname" . }}-config
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+data:
+  squid.conf: |
+    {{- .Files.Get "files/squid.conf" | nindent 4 }}

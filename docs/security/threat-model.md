@@ -38,12 +38,15 @@ what crosses each one in the current code.
 | Control Plane → Worker          | —                                      | Worker opens the only connection          | Outbound-initiated; the cloud never dials in                                           |
 | Worker → Kubernetes API         | Worker's service account               | Agent workloads                           | Namespace-scoped RBAC ([§6.2](../../SPEC.md#62-what-talks-to-what))                    |
 | Agent Pod → LLM Gateway         | Gateway holds the key                  | Agent holds only an opaque attempt token  | Attempt token; key never crosses ([LLM-01](../../SPEC.md#151-functional-requirements)) |
-| Agent Pod → internet            | —                                      | Everything                                | Mandatory egress proxy; **not built**                                                  |
+| Agent Pod → internet            | —                                      | Everything                                | Deny-by-default proxy chart; identity **not built** ([chart](../../charts/forgefleet-egress/README.md)) |
 | Agent Pod → Workspace API       | API creates fixed templates            | Agent requests                            | Attempt-scoped token, server-side authorization; **not built**                         |
 
-The Worker and the Workspace API are stubs, and there is no egress proxy or admission policy in
-this repository yet. Until those exist, the only boundary that is actually enforced is the LLM
-Gateway's, and it is enforced by code with tests.
+The Worker and the Workspace API are stubs, and there is no admission policy in this repository
+yet. The egress proxy exists as a chart with an asserted deny-by-default base
+([charts/forgefleet-egress](../../charts/forgefleet-egress/README.md)), but nothing deploys it to
+a cluster, and without per-workload identity it serves one policy rather than one per run. Until
+the Worker and the reconciler exist, the only boundary enforced by running code is the LLM
+Gateway's, and it is enforced with tests.
 
 ## Threats and controls
 
@@ -60,7 +63,7 @@ Each row names the threat, the control, and its real status. "Design" means spec
 | T6  | Agent reads the GitHub App private key                            | Key outside the checkout, `0600`, group/world-readable refused, not mounted into workloads                                              | Key guard PoC and tested ([ADR-0010](../adr/0010-github-app-installation-tokens.md)); mount exclusion Design                              |
 | T7  | Agent requests broader GitHub permissions than needed             | Allowlisted permission set, empty repository list refused before any network call                                                       | PoC, tested (`GitHubInstallationTokenTests`)                                                                                              |
 | T8  | Agent escapes its Pod, reads another workspace, or hits the node  | PSA restricted, no hostPath/hostNetwork/hostPID, no service-account token, default-deny NetworkPolicy                                   | Design ([SEC-02](../../SPEC.md#17-security-and-managed-egress), [SEC-03](../../SPEC.md#17-security-and-managed-egress)); no Worker exists |
-| T9  | Agent exfiltrates through an allowed domain                       | Domain ACL proxy, CONNECT validation, private-range and IP-literal denial, audited decisions ([egress profiles](../egress-profiles.md)) | Model and Squid compiler in Contracts; proxy Design; residual risk below                                                                  |
+| T9  | Agent exfiltrates through an allowed domain                       | Domain ACL proxy, CONNECT validation, private-range and IP-literal denial, audited decisions ([egress profiles](../egress-profiles.md)) | Model and Squid compiler in Contracts; proxy chart renders and its base policy denies, asserted by `make egress-chart-check` ([chart](../../charts/forgefleet-egress/README.md)); per-workload identity and a cluster run Design; residual risk below |
 | T10 | Untrusted build input escapes the builder                         | Rootless BuildKit, no daemon socket, no host mount, forced network mode, refused insecure entitlements                                  | PoC, tested against Docker only ([M0 Gate 4](../m0-poc.md#gate-4--buildkit-sandbox))                                                      |
 | T11 | A command is applied twice by a duplicate delivery                | Idempotency key unique per run, optimistic version, applier decides legality                                                            | PoC, tested (`PostgresAgentRunStoreTests`, `CommandAcceptanceTests`)                                                                      |
 | T12 | A client claims an identity or priority the server did not assign | Actor, priority, and source come from the authenticated identity, never client JSON                                                     | Design in [§9.1](../../SPEC.md#91-command-authorization-and-precedence); Development JWT only                                             |
