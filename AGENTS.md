@@ -224,10 +224,12 @@ to change that rule.
   is the one durable history — the outbox was retired into it ([ADR-0023](docs/adr/0023-durable-agent-event-log.md)).
   `Sequence` is a per-run stream, dense from 1, unique by index, so ordering is the write's property, not a
   timestamp's. Every writer appends through `AgentEventLog.Append` in the same transaction as its state
-  change: an event without its change, or a change without its event, is the bug. `Source` distinguishes
+  change: an event without its change, or a change without its event, is the bug — except the
+  `Starting → Pending` lease requeue, which emits none because no vocabulary name exists for it. `Source` distinguishes
   `Observed` (the platform's own record) from `SelfReported` (an agent's claim, never proof of state) —
   a consumer uses `AgentEvent.IsAuthoritative`. A command submission does not hold the run lock, so a
-  sequence collision is an ordinary retry (`AgentEventLog.IsSequenceCollision`), not a fault. The log is
+  sequence race with a claim or delivery can present as a unique violation or a deadlock; both are an
+  ordinary retry (`AgentEventLog.IsSequenceCollision`), not a fault. The log is
   unbounded: no retention policy exists yet, and that gap is recorded rather than implied.
 - **A lease is a row, and the run carries the fence.** `control_plane.leases` has a filtered unique
   index on the live grant (`"EndedAt" IS NULL`), so at most one lease per run is a database

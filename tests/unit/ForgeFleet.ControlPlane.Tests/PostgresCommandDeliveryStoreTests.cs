@@ -97,6 +97,61 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         new(lease.RunId, lease.WorkerId, lease.LeaseId, lease.LeaseEpoch, afterSequence, Max: 50);
 
     [Fact]
+    public async Task Pull_ThatDeadlocksWithACommandSubmission_RetriesRatherThanFailing()
+    {
+        // EF batches a submission as INSERT agent_events -> UPDATE agent_runs -> INSERT commands, so a
+        // submission and a pull can each plant the other's blocking resource: the pull holds the run row
+        // and is about to insert its event; the submission inserts the sequence the pull read, then
+        // blocks on the row lock. PostgreSQL aborts one side with 40P01. That is the same lost-race case
+        // as a unique violation, so the pull must retry, not surface a 500. SPEC §16.11, ADR-0023.
+        await using var db = await CreateDbContextAsync();
+        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+
+        // The pull is paused with the run row held, just before its event insert.
+        var pause = new PauseBeforeEventSaveInterceptor();
+        var pullStore = CreateStore(new ControlPlaneDbContext(fixture.BuildOptions(pause)));
+        var pullTask = Task.Run(() => pullStore.PullAsync(PullRequest(lease), Now, CancellationToken.None));
+        await pause.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // The run is Running, so a distinct Steer applies and its submission issues the batch: event
+        // insert first (uncommitted), then the run UPDATE, which blocks on the pull's lock.
+        var runRecord = await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == "run-1");
+        var submitStore = new PostgresAgentRunStore(
+            new ControlPlaneDbContext(fixture.BuildOptions()),
+            NullLogger<PostgresAgentRunStore>.Instance);
+        var submitTask = Task.Run(() => submitStore.SubmitAsync(
+            new AgentCommand
+            {
+                CommandId = "cmd-race",
+                RunId = "run-1",
+                Sequence = 0,
+                Type = AgentCommandType.Steer,
+                ActorId = "owner-1",
+                IdempotencyKey = "race-key",
+                ExpectedRunVersion = runRecord.Version,
+                CreatedAt = Now,
+                ExpiresAt = Now.AddMinutes(5),
+                Message = "race",
+            },
+            Now,
+            CancellationToken.None));
+
+        // Let the submission reach its blocked UPDATE, then release the pull so both proceed and the
+        // cycle is complete. The detector aborts one side; the pull must recover from either outcome.
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        pause.Resume();
+
+        var pulled = await pullTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.IsType<CommandPullResult.Pulled>(pulled);
+
+        // Whichever side the detector aborted, both facts must exist in the end.
+        await submitTask.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Single(await verify.Commands.Where(c => c.RunId == "run-1" && c.CommandId == "cmd-race").ToListAsync());
+    }
+
+    [Fact]
     public async Task Pull_HandsOverOnOneRow_AndWritesTheDeliveredEventInTheSameCommit()
     {
         await using var db = await CreateDbContextAsync();

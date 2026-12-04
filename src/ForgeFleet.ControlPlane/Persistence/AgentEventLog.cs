@@ -19,14 +19,36 @@ internal static class AgentEventLog
 
     /// <summary>
     /// Whether a failed write lost the race for a per-run sequence rather than failing for another
-    /// reason. A writer that reads the highest sequence and then inserts can interleave with another
-    /// writer of the same run — a command submission does not hold the run's row lock — so this
-    /// collision is an ordinary retry, not a server fault. SPEC §16.11, ADR-0023.
+    /// reason, and so should be retried once.
     /// </summary>
+    /// <remarks>
+    /// Two writers of one run's stream can interleave in two shapes, and both are ordinary retries:
+    /// <list type="bullet">
+    /// <item>
+    /// <b>Unique violation (<c>23505</c>)</b> on <see cref="SequenceIndex"/> — the second writer read
+    /// the same free number and inserted after the first committed. This is the shape a rejected
+    /// command submission produces, because it writes only <c>commands</c> and <c>agent_events</c> and
+    /// never updates <c>agent_runs</c>, so it takes neither the row lock nor the version token.
+    /// </item>
+    /// <item>
+    /// <b>Deadlock (<c>40P01</c>)</b> — the two writers already hold one piece each of the other's
+    /// need. EF batches a submission as <c>INSERT agent_events</c> → <c>UPDATE agent_runs</c> →
+    /// <c>INSERT commands</c>, so a submission can insert the sequence a lock-holding pull or claim is
+    /// about to insert and then block on that holder's <c>agent_runs</c> row, while the holder's insert
+    /// blocks on the submission's uncommitted tuple. PostgreSQL resolves that cycle by aborting one
+    /// side with <c>40P01</c>. A deadlock is exactly the lost-race case, so it is retried; the retry
+    /// re-reads and recomputes the sequence, which succeeds now that the other writer has finished.
+    /// </item>
+    /// </list>
+    /// A second collision is surfaced rather than looped on, because it would mean something other
+    /// than this known interleaving is wrong. SPEC §16.11, ADR-0023.
+    /// </remarks>
     public static bool IsSequenceCollision(DbUpdateException exception) =>
-        exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } postgres
-        && (string.Equals(postgres.ConstraintName, SequenceIndex, StringComparison.Ordinal)
-            || postgres.Detail?.Contains(SequenceIndex, StringComparison.Ordinal) == true);
+        exception.InnerException is PostgresException postgres
+        && (postgres.SqlState == PostgresErrorCodes.DeadlockDetected
+            || (postgres.SqlState == PostgresErrorCodes.UniqueViolation
+                && (string.Equals(postgres.ConstraintName, SequenceIndex, StringComparison.Ordinal)
+                    || postgres.Detail?.Contains(SequenceIndex, StringComparison.Ordinal) == true)));
 
     /// <summary>
     /// The next free sequence for a run: one past the highest written. Two transactions that compute
