@@ -9,10 +9,11 @@ namespace ForgeFleet.ControlPlane;
 /// SPEC §12.3, §16.3.
 /// </summary>
 /// <remarks>
-/// Length and control characters are judged on the **raw** value: that is what the caller sent, and a
-/// value wider than the column cannot be made storable by trimming when the route stores what it was
-/// given. Storage then uses the trimmed form, so incidental padding is not part of the identity — but
-/// padding cannot buy an identifier extra characters past the column width.
+/// Control characters are judged on the raw value wherever they appear. Length is judged on the value
+/// that will be stored, because padding that the caller's route trims cannot overflow the column and
+/// refusing it would tighten an API for no gain. A route where the value *is* the identity (the worker
+/// id) additionally refuses a non-canonical padded form, because there the raw and trimmed forms must
+/// not both address one row.
 /// </remarks>
 public static class IdentifierRules
 {
@@ -31,12 +32,6 @@ public static class IdentifierRules
             return null;
         }
 
-        if (value.Length > ControlPlaneDbContext.MaxIdentifierLength)
-        {
-            problem = IdentifierProblem.TooLong;
-            return null;
-        }
-
         // PostgreSQL's UTF-8 text type refuses a NUL or another control character (22021). Padding is
         // harmless and is trimmed, but a control character anywhere in the value is not to write.
         if (value.AsSpan().IndexOfAnyInRange('\0', '\u001f') >= 0
@@ -46,7 +41,14 @@ public static class IdentifierRules
             return null;
         }
 
-        return value.Trim();
+        var stored = value.Trim();
+        if (stored.Length > ControlPlaneDbContext.MaxIdentifierLength)
+        {
+            problem = IdentifierProblem.TooLong;
+            return null;
+        }
+
+        return stored;
     }
 
     /// <summary>What is wrong with <paramref name="value"/>, or <see langword="null"/> when acceptable.</summary>

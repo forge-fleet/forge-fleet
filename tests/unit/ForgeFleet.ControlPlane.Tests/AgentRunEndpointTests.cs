@@ -311,6 +311,26 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_PaddedButStorableIdentifier_IsAccepted_ThenStoredTrimmed()
+    {
+        // Length is judged on the stored value, so incidental padding that trims within the column is
+        // accepted and stored trimmed, exactly as before the shared identifier rule. Refusing it would
+        // tighten the run API for no gain. SPEC §12.3.
+        var taskId = "  " + new string('t', 200) + "  ";
+        var response = await PostAsync(Body(taskId: taskId), $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.StartsWith("run-", body!["runId"]!.GetValue<string>());
+
+        // Stored trimmed, so the read-back matches what the client sent minus the padding.
+        var get = await _client.GetAsync($"/v1/agent-runs/{body["runId"]!.GetValue<string>()}");
+        get.EnsureSuccessStatusCode();
+        var run = await get.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(taskId.Trim(), run!["taskId"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Create_OverLongIdentifier_Is400_WithFieldTooLong()
     {
         var response = await PostAsync(

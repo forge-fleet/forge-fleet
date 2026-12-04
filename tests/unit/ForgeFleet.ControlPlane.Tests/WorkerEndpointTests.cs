@@ -37,7 +37,9 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Puts one pending run in the queue, so a refused claim is refused for readiness, not emptiness.</summary>
-    private async Task CreatePendingRunAsync()
+    private Task CreatePendingRunAsync() => CreatePendingRunViaAsync(_client);
+
+    private static async Task CreatePendingRunViaAsync(HttpClient client)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -47,7 +49,7 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
                 "application/json"),
         };
         request.Headers.Add("Idempotency-Key", $"key-{Guid.NewGuid():n}");
-        (await _client.SendAsync(request)).EnsureSuccessStatusCode();
+        (await client.SendAsync(request)).EnsureSuccessStatusCode();
     }
 
     private Task<HttpResponseMessage> RegisterAsync(object? body = null, string? workerId = null) =>
@@ -299,16 +301,42 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Register_WithAPaddedWorkerId_Is403_BecauseIdentityIsExact()
+    public async Task Register_WithAPaddedSubjectAndPath_Is400_BecauseTheIdIsTheIdentity()
     {
-        // A percent-encoded space in the path decodes before routing, and the identity check compares
-        // the raw path against the token subject — so a padded id is not this worker. That also means
-        // the padded form can never reach the store, which is why padding cannot widen the row.
-        var response = await _client.PutAsJsonAsync(
-            $"/v1/workers/%20{WorkerId}%20",
-            new { capabilities = new[] { "kubernetes" } });
+        // The padded subject and the padded path are the same string, so identity passes; the id is then
+        // refused as non-canonical. Storing its trimmed form instead would write the row "w" that this
+        // caller's own claims — which read the raw " w " — could never find, and would make "w" and
+        // " w " two identities over one row. SPEC §9.1, ADR-0025.
+        var padded = $" {TestAuthHandler.Subject} ";
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString, subject: padded);
+        using var client = factory.CreateClient();
 
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var response = await client.PutAsJsonAsync($"/v1/workers/{Uri.EscapeDataString(padded)}", new { });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("NonCanonicalWorkerId", problem!["reason"]!.GetValue<string>());
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.Workers.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Claim_WithAPaddedSubjectAndPath_Is400_NotAConfusing409()
+    {
+        // The same string on subject and path so identity passes; the id is then refused as
+        // non-canonical rather than reading readiness for " w " and answering 409 NotRegistered.
+        var padded = $" {TestAuthHandler.Subject} ";
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString, subject: padded);
+        using var client = factory.CreateClient();
+        await CreatePendingRunViaAsync(client);
+
+        var response = await client.PostAsync($"/v1/workers/{Uri.EscapeDataString(padded)}/leases", content: null);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("NonCanonicalWorkerId", problem!["reason"]!.GetValue<string>());
     }
 
     [Fact]

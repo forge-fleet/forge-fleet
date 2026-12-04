@@ -41,17 +41,9 @@ public static class WorkerEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
+        if (WorkerIdentity.AuthorizeCanonical(user, workerId, out var authorizedWorkerId) is { } refusal)
         {
             return refusal;
-        }
-
-        // The id is the primary key of a bounded column, so a value the database cannot store is a bad
-        // request here rather than a 500 from the insert. The normalized form is what is stored and what
-        // identity was compared on, so padding cannot slip a longer value past the column. SPEC §12.3.
-        if (NormalizeWorkerId(workerId, out var invalidId) is not { } normalizedWorkerId)
-        {
-            return invalidId!;
         }
 
         if (request?.UnknownFields is { Count: > 0 } unknown)
@@ -92,7 +84,7 @@ public static class WorkerEndpoints
         };
 
         var (stored, created) = await store.RegisterAsync(
-            normalizedWorkerId,
+            authorizedWorkerId,
             registration,
             timeProvider.GetUtcNow(),
             cancellationToken);
@@ -116,19 +108,12 @@ public static class WorkerEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
+        if (WorkerIdentity.AuthorizeCanonical(user, workerId, out var authorizedWorkerId) is { } refusal)
         {
             return refusal;
         }
 
-        // A heartbeat never creates a row, so a value that could never have been registered is refused
-        // on the same rule rather than looked up under a form the store would never have written.
-        if (NormalizeWorkerId(workerId, out var invalidId) is not { } normalizedWorkerId)
-        {
-            return invalidId!;
-        }
-
-        var stored = await store.HeartbeatAsync(normalizedWorkerId, timeProvider.GetUtcNow(), cancellationToken);
+        var stored = await store.HeartbeatAsync(authorizedWorkerId, timeProvider.GetUtcNow(), cancellationToken);
 
         return stored is null
             ? Problem(
@@ -149,62 +134,25 @@ public static class WorkerEndpoints
         IWorkerStore store,
         CancellationToken cancellationToken)
     {
-        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
+        if (WorkerIdentity.AuthorizeCanonical(user, workerId, out var authorizedWorkerId) is { } refusal)
         {
             return refusal;
         }
 
-        if (NormalizeWorkerId(workerId, out var invalidId) is not { } normalizedWorkerId)
-        {
-            return invalidId!;
-        }
-
-        await store.DeregisterAsync(normalizedWorkerId, cancellationToken);
+        await store.DeregisterAsync(authorizedWorkerId, cancellationToken);
         return Results.NoContent();
     }
 
     /// <summary>
-    /// The stored form of the path id, or the refusal when it is unacceptable. Identity is checked raw
-    /// by <see cref="WorkerIdentity"/> before this runs, so a padded path is already <c>403</c>; this
-    /// still normalizes defence-in-depth and enforces the column width on the raw value, so no route
-    /// can store something the column would reject. SPEC §12.3, §16.3.
+    /// Refuses a capability the stored <c>text[]</c> cannot hold, or one this API will not.
     /// </summary>
-    private static string? NormalizeWorkerId(string rawWorkerId, out IResult? refusal)
-    {
-        refusal = null;
-        var normalized = IdentifierRules.Normalize(rawWorkerId, out var problem);
-
-        if (normalized is not null)
-        {
-            return normalized;
-        }
-
-        refusal = problem switch
-        {
-            IdentifierProblem.TooLong => Problem(
-                $"A worker id must be at most {Persistence.ControlPlaneDbContext.MaxIdentifierLength} characters.",
-                WorkerErrorCode.FieldTooLong,
-                StatusCodes.Status400BadRequest),
-            IdentifierProblem.ControlCharacter => Problem(
-                "A worker id must not contain control characters.",
-                WorkerErrorCode.InvalidCharacter,
-                StatusCodes.Status400BadRequest),
-            // The path segment is non-empty by routing, so Missing cannot arise.
-            IdentifierProblem.Missing => Problem(
-                "A worker id is required.",
-                WorkerErrorCode.InvalidRequest,
-                StatusCodes.Status400BadRequest),
-            var other => throw new InvalidOperationException($"Unhandled identifier problem {other}."),
-        };
-
-        return null;
-    }
-
-    /// <summary>
-    /// Refuses a capability the stored <c>text[]</c> cannot hold. Blank is meaningless rather than
-    /// harmful; a control character is a <c>22021</c> the insert would surface as a <c>500</c>; an
-    /// over-long name is a <c>22001</c> — all refused at the edge with a stable reason. SPEC §16.3.
-    /// </summary>
+    /// <remarks>
+    /// The column is an unbounded <c>text[]</c>, so only a control character is a hard database
+    /// rejection (<c>22021</c>). The length bound is a product limit borrowed from
+    /// <see cref="Persistence.ControlPlaneDbContext.MaxIdentifierLength"/> so one advertised name cannot
+    /// bloat the row or the response, not a column necessity. Both are refused at the edge with a stable
+    /// reason rather than a <c>500</c>. SPEC §16.3.
+    /// </remarks>
     private static IResult? ValidateCapabilities(IReadOnlyList<string> capabilities)
     {
         foreach (var capability in capabilities)

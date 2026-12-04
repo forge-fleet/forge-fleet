@@ -69,6 +69,14 @@ ready", because a configuration that can never be satisfied should fail loudly a
 A heartbeat moves liveness and **nothing else**: it never clears `Draining` (that would cancel a
 shutdown) and never revives an `Unready` worker.
 
+**The path id is the identity, and it must already be canonical.** `WorkerIdentity.AuthorizeCanonical`
+compares the raw path to the token subject and then refuses a value that is not its own trimmed form
+(`400`, `NonCanonicalWorkerId`) or that the column cannot store. Normalizing *after* authorization
+would let `"w"` and `" w "` be two identities over one row — the substitution the identity check
+exists to prevent — and would write a row the caller's own readiness read could never find. Refusing a
+padded id keeps the authorized identity and the stored key the same string, and a worker misconfigured
+with padding fails at startup with a diagnosable `400` rather than registering a row it can never use.
+
 A fresh registration is the one path that changes the declared state, and its read-modify-write takes
 the row lock (`FOR UPDATE`) so it cannot decide from state a concurrent platform writer has already
 replaced — the lost update [AGENTS.md](../../AGENTS.md) rule 4 forbids. With a deliberate exception:
@@ -158,6 +166,9 @@ back and leaves the registry.
   (`Register_WithAControlCharacterInACapability_Is400...`, `Register_WithAnOverLongCapability_Is400...`).
 - `ARefresh_TakesTheRowLock_SoItsReadCannotGoStale` — a refresh reads under `FOR UPDATE`, so it cannot
   decide from state a concurrent platform verdict has already replaced. Removing the lock fails it.
+- `Register_WithAPaddedSubjectAndPath_Is400_BecauseTheIdIsTheIdentity` and
+  `Claim_WithAPaddedSubjectAndPath_Is400_NotAConfusing409` — a padded id is refused rather than trimmed
+  into the key, so one identity never addresses a row it could not read. Removing the refusal fails both.
 - `ControlPlaneWorkerClientTests` — a 2xx body whose `state` is absent, unknown, or numeric is
   `Refused`, never "Ready by default", and a state of `Unready` is not permission to claim.
 - `Deregister_RemovesTheRow_AndIsIdempotent` — a shutdown that repeats itself is not an error.
