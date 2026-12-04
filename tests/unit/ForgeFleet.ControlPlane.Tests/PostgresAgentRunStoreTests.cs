@@ -20,9 +20,11 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
     public Task DisposeAsync() => Task.CompletedTask;
 
-    private async Task<PostgresAgentRunStore> CreateStoreAsync()
+    private async Task<PostgresAgentRunStore> CreateStoreAsync(DbContextOptions<ControlPlaneDbContext>? options = null)
     {
-        var db = await fixture.CreateDbContextAsync();
+        var db = options is null
+            ? await fixture.CreateDbContextAsync()
+            : new ControlPlaneDbContext(options);
         return new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
     }
 
@@ -226,6 +228,37 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.Commands.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConcurrentDistinctCommands_OneApplies_OneConflicts_AndTheRunAdvancesOnce()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+
+        // Both writes are held until each has read version 2, so neither can win by reading the
+        // other's commit. The loser must answer a version conflict, not throw. This fails if the
+        // concurrency exception is rethrown, which is the bug the test exists to catch.
+        var barrier = new CommandSaveRaceBarrier(participants: 2);
+        var options = fixture.BuildOptions(barrier);
+
+        var first = await CreateStoreAsync(options);
+        var second = await CreateStoreAsync(options);
+
+        var results = await Task.WhenAll(
+            first.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-a", "cmd-a"), Now, default),
+            second.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-b", "cmd-b"), Now, default));
+
+        Assert.Single(results, r => r.Acceptance!.Result is CommandApplyResult.Applied);
+        var conflict = Assert.Single(results, r => r.Acceptance!.Result is CommandApplyResult.Conflict);
+        Assert.Equal(
+            new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
+            conflict.Acceptance!.Result);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Single(await verify.Commands.ToListAsync());
+        Assert.Single(await verify.Outbox.ToListAsync());
+        Assert.Equal(3, (await verify.AgentRuns.SingleAsync()).Version);
     }
 
     [Fact]

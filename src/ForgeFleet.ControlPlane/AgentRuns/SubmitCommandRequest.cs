@@ -12,8 +12,11 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 public sealed class SubmitCommandRequest
 {
     /// <summary>
-    /// Sent as the <c>Idempotency-Key</c> header. Required: without it a retried request cannot
-    /// be told apart from a second instruction. SPEC §16.4.
+    /// The idempotency key, accepted in the body as a compatibility path. The
+    /// <c>Idempotency-Key</c> header SPEC §12.3 documents is authoritative; when both are sent they
+    /// must agree, and a disagreement is a <c>400</c> rather than one silently winning. Required in
+    /// some form: without a key a retried request cannot be told apart from a second instruction.
+    /// SPEC §12.3, §16.3, §16.4.
     /// </summary>
     public string? IdempotencyKey { get; init; }
 

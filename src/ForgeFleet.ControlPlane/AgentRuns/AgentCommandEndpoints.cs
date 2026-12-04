@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
@@ -21,6 +22,7 @@ public static class AgentCommandEndpoints
 
     private static async Task<IResult> SubmitCommandAsync(
         string runId,
+        [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         SubmitCommandRequest? request,
         ClaimsPrincipal user,
         IAgentRunStore store,
@@ -54,9 +56,9 @@ public static class AgentCommandEndpoints
             return Invalid("A command 'type' is required.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.IdempotencyKey))
+        if (ResolveIdempotencyKey(idempotencyKey, request.IdempotencyKey, out var resolvedKey) is { } keyRefusal)
         {
-            return Invalid("An 'idempotencyKey' is required; a retry without one cannot be recognized. SPEC §16.4.");
+            return keyRefusal;
         }
 
         var now = timeProvider.GetUtcNow();
@@ -67,7 +69,7 @@ public static class AgentCommandEndpoints
             RunId = runId,
             Sequence = 0,
             ActorId = actorId,
-            IdempotencyKey = request.IdempotencyKey.Trim(),
+            IdempotencyKey = resolvedKey,
             Type = type,
             ExpectedRunVersion = request.ExpectedRunVersion,
             Mode = request.Mode,
@@ -91,6 +93,34 @@ public static class AgentCommandEndpoints
             { Acceptance: { } acceptance } => MapAcceptance(acceptance),
             { Status: var status } => throw new InvalidOperationException($"Unhandled submission status {status}."),
         };
+    }
+
+    /// <summary>
+    /// The idempotency key for a command, resolved from the two places a client may put it. The
+    /// <c>Idempotency-Key</c> header SPEC §12.3 documents is authoritative; a body field is still
+    /// accepted so an existing caller keeps working. When both are present they must name the same
+    /// key: choosing one silently is the substitution SPEC §16.3 forbids, so a disagreement is a
+    /// <c>400</c>. SPEC §12.3, §16.3, §16.4.
+    /// </summary>
+    /// <returns>The refusal to return, or <see langword="null"/> when <paramref name="key"/> is the key to store.</returns>
+    private static IResult? ResolveIdempotencyKey(string? headerKey, string? bodyKey, out string key)
+    {
+        var header = headerKey?.Trim();
+        var body = bodyKey?.Trim();
+
+        if (!string.IsNullOrEmpty(header) && !string.IsNullOrEmpty(body)
+            && !string.Equals(header, body, StringComparison.Ordinal))
+        {
+            key = string.Empty;
+            return Invalid(
+                "The 'Idempotency-Key' header and the body's 'idempotencyKey' disagree; send one key or the same key in both. SPEC §12.3, §16.3.");
+        }
+
+        key = !string.IsNullOrEmpty(header) ? header : body ?? string.Empty;
+
+        return string.IsNullOrEmpty(key)
+            ? Invalid("An 'Idempotency-Key' header is required; a retry without one cannot be recognized. SPEC §16.4.")
+            : null;
     }
 
     private static IResult MapAcceptance(CommandAcceptance acceptance) => acceptance.Result switch
