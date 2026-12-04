@@ -27,6 +27,20 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
         await fixture.ResetAsync();
         _factory = new ControlPlaneFactory(fixture.ConnectionString);
         _client = _factory.CreateClient();
+        await RegisterWorkerAsync();
+    }
+
+    /// <summary>
+    /// Registers the worker before every claim: a claim from a worker the platform does not know is
+    /// refused, so the lease surface is exercised as a registered worker actually uses it.
+    /// SPEC §19, ADR-0025.
+    /// </summary>
+    private async Task RegisterWorkerAsync()
+    {
+        var response = await _client.PutAsJsonAsync(
+            $"/v1/workers/{WorkerId}",
+            new { capabilities = Array.Empty<string>() });
+        response.EnsureSuccessStatusCode();
     }
 
     public Task DisposeAsync()
@@ -178,6 +192,36 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
         var response = await _client.DeleteAsync($"/v1/workers/{WorkerId}/leases/{leaseId}");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Claim_AfterDeregistering_Is409()
+    {
+        await CreatePendingRunAsync();
+
+        var unregister = await _client.DeleteAsync($"/v1/workers/{WorkerId}");
+        Assert.Equal(HttpStatusCode.NoContent, unregister.StatusCode);
+
+        var response = await ClaimAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("WorkerNotRegistered", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("NotRegistered", problem["readiness"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Claim_FromADrainingWorker_Is409()
+    {
+        await CreatePendingRunAsync();
+        await _client.PutAsJsonAsync($"/v1/workers/{WorkerId}", new { state = "Draining" });
+
+        var response = await ClaimAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("WorkerNotReady", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("Draining", problem["readiness"]!.GetValue<string>());
     }
 
     [Fact]

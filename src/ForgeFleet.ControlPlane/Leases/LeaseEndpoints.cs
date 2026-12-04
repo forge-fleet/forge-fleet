@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Workers;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.Leases;
@@ -29,10 +30,18 @@ public static class LeaseEndpoints
     /// <c>201</c> with the granted lease, or <c>204</c> when there is nothing to claim so a polling
     /// worker is not handed an error for an empty queue. SPEC §11.3.
     /// </summary>
+    /// <remarks>
+    /// A worker the platform cannot vouch for is refused before the queue is even read: unknown,
+    /// draining, unready, or past the heartbeat timeout is <c>409</c>, never a silently served lease.
+    /// That is the fail-closed rule of SPEC §19 — no new work to a worker the platform cannot vouch
+    /// for (ADR-0025). The readiness read and the claim are not one transaction; a worker that
+    /// deregisters between them loses a lease it can simply release, which is the harmless direction.
+    /// </remarks>
     private static async Task<IResult> ClaimAsync(
         string workerId,
         ClaimsPrincipal user,
         ILeaseStore store,
+        IWorkerStore workers,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
@@ -41,7 +50,14 @@ public static class LeaseEndpoints
             return refusal;
         }
 
-        var claim = await store.ClaimAsync(workerId, timeProvider.GetUtcNow(), cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var readiness = await workers.ReadinessAsync(workerId, now, cancellationToken);
+        if (readiness is not WorkerReadiness.Ready)
+        {
+            return NotReady(workerId, readiness);
+        }
+
+        var claim = await store.ClaimAsync(workerId, now, cancellationToken);
 
         return claim switch
         {
@@ -164,6 +180,36 @@ public static class LeaseEndpoints
             },
             statusCode: StatusCodes.Status409Conflict,
             extensions: Reason(fence.ToString()));
+
+    /// <summary>
+    /// <c>409</c> for a worker that may not be offered work. The <c>reason</c> extension carries the
+    /// stable code the worker branches on, and <c>readiness</c> names the specific verdict so "I am
+    /// draining" is distinguishable from "my heartbeat lapsed". SPEC §19, ADR-0025.
+    /// </summary>
+    private static IResult NotReady(string workerId, WorkerReadiness readiness)
+    {
+        var code = readiness is WorkerReadiness.NotRegistered
+            ? WorkerErrorCode.WorkerNotRegistered
+            : WorkerErrorCode.WorkerNotReady;
+
+        return Results.Problem(
+            title: "Worker not ready for work",
+            detail: readiness switch
+            {
+                WorkerReadiness.NotRegistered => $"Worker '{workerId}' is not registered; register before claiming work.",
+                WorkerReadiness.Draining => $"Worker '{workerId}' is draining and takes no new work.",
+                WorkerReadiness.Unready => $"Worker '{workerId}' is marked unready by the platform and takes no new work.",
+                WorkerReadiness.HeartbeatExpired => $"Worker '{workerId}' has missed its heartbeat timeout and takes no new work.",
+                WorkerReadiness.Ready => throw new InvalidOperationException("Ready is not a refusal."),
+                _ => throw new InvalidOperationException($"Unhandled readiness {readiness}."),
+            },
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: new Dictionary<string, object?>
+            {
+                ["reason"] = code.ToString(),
+                ["readiness"] = readiness.ToString(),
+            });
+    }
 
     private static Dictionary<string, object?> Reason(string reason) => new() { ["reason"] = reason };
 

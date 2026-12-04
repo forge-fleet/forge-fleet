@@ -129,10 +129,30 @@ cd src/ForgeFleet.Worker
 dotnet run
 ```
 
-Create a run with the Control Plane running and the Worker logs the claim at lease epoch `1`; a
-second claim for the same run returns `204` until the lease lapses or is released. The Worker releases
-its lease on `Ctrl+C`. It refuses to start without a URL and a token rather than idling as if
-healthy ([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+On start the Worker registers with the Control Plane, then claims. Create a run with the Control
+Plane running and the Worker logs the claim at lease epoch `1`; a second claim for the same run
+returns `204` until the lease lapses or is released. The Worker marks itself `Draining` on `Ctrl+C`,
+releases its lease, then deregisters. It refuses to start without a URL and a token, and also when it
+cannot register, rather than idling as if healthy
+([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+
+A claim is refused `409` to a worker the platform cannot vouch for: register first, and keep the
+registration heartbeat inside `ControlPlane:Worker:HeartbeatTimeout` (default 45 s). Drive the
+registration by hand with the worker token (`$WORKER_TOKEN`):
+
+```bash
+# Register or refresh; a restart returns the same worker with 200, not a second one.
+curl -s -X PUT http://localhost:5031/v1/workers/worker-local \
+  -H "Authorization: Bearer $WORKER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"capabilities":["kubernetes"]}'
+# Liveness; returns the state the Control Plane assigns.
+curl -s -X POST http://localhost:5031/v1/workers/worker-local/heartbeat -H "Authorization: Bearer $WORKER_TOKEN"
+# Deregister; idempotent.
+curl -s -X DELETE http://localhost:5031/v1/workers/worker-local -H "Authorization: Bearer $WORKER_TOKEN"
+```
+
+`state` in the body may be `Ready` or `Draining`; `Unready` is refused because it is the platform's
+verdict, not the worker's ([ADR-0025](adr/0025-worker-registration-and-readiness.md)).
 
 The worker id must equal the token's subject, because the Control Plane refuses a worker acting under
 another identity; this is Development authentication, not a production worker identity
@@ -252,10 +272,30 @@ cd src/ForgeFleet.Worker
 dotnet run
 ```
 
-Create a run with the Control Plane running and the Worker logs the claim at lease epoch `1`; a
-second claim for the same run returns `204` until the lease lapses or is released. The Worker releases
-its lease on `Ctrl+C`. It refuses to start without a URL and a token rather than idling as if
-healthy ([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+On start the Worker registers with the Control Plane, then claims. Create a run with the Control
+Plane running and the Worker logs the claim at lease epoch `1`; a second claim for the same run
+returns `204` until the lease lapses or is released. The Worker marks itself `Draining` on `Ctrl+C`,
+releases its lease, then deregisters. It refuses to start without a URL and a token, and also when it
+cannot register, rather than idling as if healthy
+([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+
+A claim is refused `409` to a worker the platform cannot vouch for: register first, and keep the
+registration heartbeat inside `ControlPlane:Worker:HeartbeatTimeout` (default 45 s). Drive the
+registration by hand with the worker token (`$WORKER_TOKEN`):
+
+```bash
+# Register or refresh; a restart returns the same worker with 200, not a second one.
+curl -s -X PUT http://localhost:5031/v1/workers/worker-local \
+  -H "Authorization: Bearer $WORKER_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"capabilities":["kubernetes"]}'
+# Liveness; returns the state the Control Plane assigns.
+curl -s -X POST http://localhost:5031/v1/workers/worker-local/heartbeat -H "Authorization: Bearer $WORKER_TOKEN"
+# Deregister; idempotent.
+curl -s -X DELETE http://localhost:5031/v1/workers/worker-local -H "Authorization: Bearer $WORKER_TOKEN"
+```
+
+`state` in the body may be `Ready` or `Draining`; `Unready` is refused because it is the platform's
+verdict, not the worker's ([ADR-0025](adr/0025-worker-registration-and-readiness.md)).
 
 The worker id must equal the token's subject, because the Control Plane refuses a worker acting under
 another identity; this is Development authentication, not a production worker identity

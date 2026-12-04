@@ -30,6 +30,11 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         await fixture.ResetAsync();
         _factory = new ControlPlaneFactory(fixture.ConnectionString);
         _client = _factory.CreateClient();
+
+        // A claim is refused to a worker the platform cannot vouch for, so the worker registers first,
+        // exactly as the real Worker does before its first claim. SPEC §19, ADR-0025.
+        var registration = await _client.PutAsJsonAsync($"/v1/workers/{WorkerId}", new { });
+        registration.EnsureSuccessStatusCode();
     }
 
     public Task DisposeAsync()

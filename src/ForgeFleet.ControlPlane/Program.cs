@@ -4,6 +4,7 @@ using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -49,6 +50,17 @@ builder.Services
         "ControlPlane:Lease:LeaseDuration must be positive, or every granted lease would be born lapsed.");
 builder.Services.AddScoped<ILeaseStore, PostgresLeaseStore>();
 
+// A worker is a row, not just a token subject: it registers, heartbeats, and can be refused work.
+// A lease claim is gated on that readiness, so the platform never offers a run to a worker it cannot
+// vouch for. SPEC §10, §19, ADR-0025.
+builder.Services
+    .AddOptions<WorkerOptions>()
+    .Bind(builder.Configuration.GetSection(WorkerOptions.SectionName))
+    .Validate(
+        options => options.HeartbeatTimeout > TimeSpan.Zero,
+        "ControlPlane:Worker:HeartbeatTimeout must be positive, or every registration would be born stale.");
+builder.Services.AddScoped<IWorkerStore, PostgresWorkerStore>();
+
 // Command delivery: the worker pulls the commands for a run it leases and reports back what it
 // received. This makes SPEC §16.4 steps 1-2 real; acting on the command is a later step. ADR-0022.
 builder.Services.AddScoped<ICommandDeliveryStore, PostgresCommandDeliveryStore>();
@@ -65,6 +77,7 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
 app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
+app.MapWorkerEndpoints();
 app.MapLeaseEndpoints();
 app.MapCommandDeliveryEndpoints();
 app.MapAgentRunEventEndpoints();

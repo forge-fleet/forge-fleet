@@ -1,0 +1,192 @@
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.ControlPlane.Workers;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Exercises worker registration against real PostgreSQL, because the guarantees under test are the
+/// database's: the row is unique by worker id so a restart refreshes rather than duplicates, each
+/// write is one transaction, and readiness is read from the row rather than from process memory — a
+/// second Control Plane instance must reach the same verdict. SPEC §10, §19, ADR-0025.
+/// </summary>
+public sealed class PostgresWorkerStoreTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public async Task InitializeAsync() => await fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
+
+    private PostgresWorkerStore CreateStore(ControlPlaneDbContext? db = null, TimeSpan? timeout = null) =>
+        new(
+            db ?? new ControlPlaneDbContext(fixture.BuildOptions()),
+            Options.Create(new WorkerOptions { HeartbeatTimeout = timeout ?? TimeSpan.FromSeconds(45) }));
+
+    private static WorkerRegistration Ready(params string[] capabilities) => new()
+    {
+        State = WorkerState.Ready,
+        Capabilities = capabilities,
+    };
+
+    [Fact]
+    public async Task Register_CreatesTheRow_AndReportsItCreated()
+    {
+        var store = CreateStore();
+
+        var (worker, created) = await store.RegisterAsync("worker-a", Ready("kubernetes", "buildkit"), Now, default);
+
+        Assert.True(created);
+        Assert.Equal("worker-a", worker.WorkerId);
+        Assert.Equal(Now, worker.RegisteredAt);
+        Assert.Equal(Now, worker.LastHeartbeatAt);
+        Assert.Equal(WorkerState.Ready, worker.State);
+        Assert.Equal(["kubernetes", "buildkit"], worker.Capabilities);
+
+        await using var verify = await CreateDbContextAsync();
+        var row = await verify.Workers.SingleAsync();
+        Assert.Equal(["kubernetes", "buildkit"], row.Capabilities);
+    }
+
+    [Fact]
+    public async Task Register_IsIdempotent_AndKeepsTheOriginalRegistrationInstant()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", Ready("kubernetes"), Now, default);
+
+        var later = Now.AddHours(1);
+        var (worker, created) = await store.RegisterAsync("worker-a", Ready("kubernetes", "buildkit"), later, default);
+
+        // A restart is the same worker: the row is refreshed, not duplicated, and its first appearance
+        // is preserved so the identity's age is honest. ADR-0025.
+        Assert.False(created);
+        Assert.Equal(Now, worker.RegisteredAt);
+        Assert.Equal(later, worker.LastHeartbeatAt);
+        Assert.Equal(["kubernetes", "buildkit"], worker.Capabilities);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(1, await verify.Workers.CountAsync());
+    }
+
+    [Fact]
+    public async Task Register_AsDraining_ReportsDraining_AndAFreshRegistrationCanClearIt()
+    {
+        var store = CreateStore();
+        var (draining, _) = await store.RegisterAsync(
+            "worker-a",
+            new WorkerRegistration { State = WorkerState.Draining },
+            Now,
+            default);
+
+        Assert.Equal(WorkerState.Draining, draining.State);
+        Assert.Equal(WorkerReadiness.Draining, await store.ReadinessAsync("worker-a", Now, default));
+
+        // Registration is the only path back to Ready, which is why a shutdown drains and never beats.
+        var (ready, _) = await store.RegisterAsync("worker-a", Ready(), Now.AddSeconds(1), default);
+        Assert.Equal(WorkerState.Ready, ready.State);
+    }
+
+    [Fact]
+    public async Task TwoRacingFirstRegistrations_LeaveOneRow_AndBothSucceed()
+    {
+        // The barrier holds both saves until each has read "no row", so this is genuinely the
+        // duplicate-insert race rather than one registration simply following the other.
+        var barrier = new WorkerRegistrationRaceBarrier(participants: 2);
+        var first = CreateStore(new ControlPlaneDbContext(fixture.BuildOptions(barrier)));
+        var second = CreateStore(new ControlPlaneDbContext(fixture.BuildOptions(barrier)));
+
+        var results = await Task.WhenAll(
+            first.RegisterAsync("worker-a", Ready("kubernetes"), Now, default),
+            second.RegisterAsync("worker-a", Ready("kubernetes"), Now.AddSeconds(1), default));
+
+        // Both saw no row and both inserted; the unique key makes one lose, and the retry refreshes the
+        // winner. Exactly one row, and neither caller gets an exception. ADR-0025.
+        Assert.Single(results, r => r.Created);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(1, await verify.Workers.CountAsync());
+    }
+
+    [Fact]
+    public async Task Heartbeat_IsNotRegistered_WhenTheWorkerNeverRegistered()
+    {
+        var store = CreateStore();
+
+        var result = await store.HeartbeatAsync("worker-missing", Now, default);
+
+        // A heartbeat must not invent an identity: the loop re-registers, and a claim stays refused
+        // until it does. SPEC §19, ADR-0025.
+        Assert.Null(result);
+        Assert.Equal(WorkerReadiness.NotRegistered, await store.ReadinessAsync("worker-missing", Now, default));
+    }
+
+    [Fact]
+    public async Task Heartbeat_MovesLiveness_ButDoesNotClearDraining()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", new WorkerRegistration { State = WorkerState.Draining }, Now, default);
+
+        var beaten = await store.HeartbeatAsync("worker-a", Now.AddSeconds(15), default);
+
+        Assert.NotNull(beaten);
+        Assert.Equal(Now.AddSeconds(15), beaten.LastHeartbeatAt);
+        Assert.Equal(WorkerState.Draining, beaten.State);
+    }
+
+    [Fact]
+    public async Task Readiness_TurnsStale_OnceTheHeartbeatTimeoutPasses()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", Ready(), Now, default);
+
+        Assert.Equal(WorkerReadiness.Ready, await store.ReadinessAsync("worker-a", Now.AddSeconds(44), default));
+        Assert.Equal(
+            WorkerReadiness.HeartbeatExpired,
+            await store.ReadinessAsync("worker-a", Now.AddSeconds(45), default));
+    }
+
+    [Fact]
+    public async Task Readiness_IsReadFromTheDatabase_SoASecondInstanceReachesTheSameVerdict()
+    {
+        var first = CreateStore();
+        await first.RegisterAsync("worker-a", Ready(), Now, default);
+
+        // A different context is a stand-in for a second Control Plane instance: nothing about readiness
+        // may live in the process that wrote the row. SPEC §7, §19, ADR-0025.
+        var second = CreateStore();
+        Assert.Equal(WorkerReadiness.Ready, await second.ReadinessAsync("worker-a", Now, default));
+    }
+
+    [Fact]
+    public async Task Deregister_RemovesTheRow_AndIsIdempotent()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", Ready(), Now, default);
+
+        await store.DeregisterAsync("worker-a", default);
+        await store.DeregisterAsync("worker-a", default);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Empty(await verify.Workers.ToListAsync());
+
+        var second = CreateStore();
+        Assert.Equal(WorkerReadiness.NotRegistered, await second.ReadinessAsync("worker-a", Now, default));
+    }
+
+    [Fact]
+    public async Task ARegistration_DoesNotWriteAnAgentEvent()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", Ready(), Now, default);
+
+        // The event log is a per-run ordered stream (ADR-0023); a worker belongs to no run, so
+        // registration adds nothing to it. This pins the recorded gap so a later change states itself.
+        await using var verify = await CreateDbContextAsync();
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
+    }
+}

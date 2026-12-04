@@ -8,7 +8,9 @@
       // Generate with a subject equal to this worker id:
       //   dotnet user-jwts create --name worker-local --audience forgefleet-control-plane
       "Token": "<development token whose subject is WorkerId>",
-      "WorkerId": "worker-local"
+      "WorkerId": "worker-local",
+      // Optional. What this Worker advertises it can offer; recorded, not yet used to route work.
+      "Capabilities": ["kubernetes"]
     }
   }
 }

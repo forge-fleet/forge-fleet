@@ -1,0 +1,230 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Drives the worker registration surface through HTTP against real PostgreSQL: register or refresh,
+/// heartbeat, deregister, and the claim gate that refuses a worker the platform cannot vouch for. The
+/// path a worker actually calls is the one under test, and the readiness verdict comes from the
+/// database rather than from process memory. SPEC §10, §19, ADR-0025.
+/// </summary>
+public sealed class WorkerEndpointTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private const string WorkerId = TestAuthHandler.Subject;
+
+    private ControlPlaneFactory _factory = null!;
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        _factory = new ControlPlaneFactory(fixture.ConnectionString);
+        _client = _factory.CreateClient();
+    }
+
+    public Task DisposeAsync()
+    {
+        _client.Dispose();
+        _factory.Dispose();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Puts one pending run in the queue, so a refused claim is refused for readiness, not emptiness.</summary>
+    private async Task CreatePendingRunAsync()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { taskId = "task-1", agentId = "developer", attemptId = $"attempt-{Guid.NewGuid():n}" }),
+                System.Text.Encoding.UTF8,
+                "application/json"),
+        };
+        request.Headers.Add("Idempotency-Key", $"key-{Guid.NewGuid():n}");
+        (await _client.SendAsync(request)).EnsureSuccessStatusCode();
+    }
+
+    private Task<HttpResponseMessage> RegisterAsync(object? body = null, string? workerId = null) =>
+        _client.PutAsJsonAsync($"/v1/workers/{workerId ?? WorkerId}", body ?? new { capabilities = new[] { "kubernetes" } });
+
+    private Task<HttpResponseMessage> HeartbeatAsync(string? workerId = null) =>
+        _client.PostAsync($"/v1/workers/{workerId ?? WorkerId}/heartbeat", content: null);
+
+    private Task<HttpResponseMessage> ClaimAsync() =>
+        _client.PostAsync($"/v1/workers/{WorkerId}/leases", content: null);
+
+    [Fact]
+    public async Task Register_Is201First_Then200WhenItRefreshes()
+    {
+        var first = await RegisterAsync();
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal($"/v1/workers/{WorkerId}", first.Headers.Location!.ToString());
+
+        var body = await first.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(WorkerId, body!["workerId"]!.GetValue<string>());
+        Assert.Equal("Ready", body["state"]!.GetValue<string>());
+        Assert.Equal(["kubernetes"], body["capabilities"]!.AsArray().Select(c => c!.GetValue<string>()));
+
+        // A restart refreshes the same row: the identity is the id, so a second registration is not a
+        // second worker. SPEC §10, ADR-0025.
+        var second = await RegisterAsync();
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Equal(1, await db.Workers.CountAsync());
+    }
+
+    [Fact]
+    public async Task Register_ForAnotherWorkerIdentity_Is403()
+    {
+        var response = await RegisterAsync(workerId: "worker-other");
+
+        // The path id must be the token's subject; otherwise a worker could register under another's
+        // name and the readiness gate would be about the wrong party. SPEC §9.1, SEC-06.
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Register_AsUnready_Is400_BecauseThatIsThePlatformsVerdict()
+    {
+        var response = await RegisterAsync(new { state = "Unready" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("UnsupportedState", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Register_WithAnUnknownField_Is400_RatherThanIgnoringIt()
+    {
+        var response = await RegisterAsync(new { state = "Ready", workerId = "someone-else" });
+
+        // A worker id in the body is refused rather than read: the path and the token decide identity.
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("InvalidRequest", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Heartbeat_ForAnUnregisteredWorker_Is404_AndDoesNotCreateARow()
+    {
+        var response = await HeartbeatAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("WorkerNotRegistered", problem!["reason"]!.GetValue<string>());
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.Workers.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Heartbeat_ReturnsTheStateThePlatformAssigns()
+    {
+        await RegisterAsync(new { state = "Draining" });
+
+        var response = await HeartbeatAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("Draining", body!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Deregister_Is204_AndIsIdempotent()
+    {
+        await RegisterAsync();
+
+        var first = await _client.DeleteAsync($"/v1/workers/{WorkerId}");
+        var second = await _client.DeleteAsync($"/v1/workers/{WorkerId}");
+
+        Assert.Equal(HttpStatusCode.NoContent, first.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, second.StatusCode);
+    }
+
+    [Fact]
+    public async Task RegisterThenClaim_GrantsTheLease()
+    {
+        await RegisterAsync();
+        await CreatePendingRunAsync();
+
+        var response = await ClaimAsync();
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Claim_BeforeRegistering_Is409_WithTheNotRegisteredReason()
+    {
+        await CreatePendingRunAsync();
+
+        var response = await ClaimAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("WorkerNotRegistered", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("NotRegistered", problem["readiness"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Claim_AfterTheHeartbeatTimeout_Is409_WithHeartbeatExpired()
+    {
+        await RegisterAsync();
+        await CreatePendingRunAsync();
+
+        // Past the 45-second default timeout with no beat: the worker may be gone, so it is refused
+        // rather than served. SPEC §19, ADR-0025.
+        _factory.Clock.Advance(TimeSpan.FromSeconds(46));
+
+        var response = await ClaimAsync();
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("WorkerNotReady", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("HeartbeatExpired", problem["readiness"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Claim_AfterDraining_Is409_UntilReRegisteredReady()
+    {
+        await RegisterAsync();
+        await CreatePendingRunAsync();
+        await RegisterAsync(new { state = "Draining" });
+
+        Assert.Equal(HttpStatusCode.Conflict, (await ClaimAsync()).StatusCode);
+
+        // Only a fresh Ready registration clears it; a heartbeat does not.
+        await HeartbeatAsync();
+        Assert.Equal(HttpStatusCode.Conflict, (await ClaimAsync()).StatusCode);
+
+        await RegisterAsync(new { state = "Ready" });
+        Assert.Equal(HttpStatusCode.Created, (await ClaimAsync()).StatusCode);
+    }
+
+    [Fact]
+    public async Task Register_WithABlankCapability_Is400()
+    {
+        var response = await RegisterAsync(new { capabilities = new[] { "kubernetes", " " } });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Register_RequiresAnAuthenticatedWorker()
+    {
+        using var anonymous = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
+        using var client = anonymous.CreateClient();
+
+        var response = await client.PutAsJsonAsync($"/v1/workers/{WorkerId}", new { });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+}

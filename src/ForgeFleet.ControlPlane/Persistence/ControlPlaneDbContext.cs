@@ -13,6 +13,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<CommandDeliveryRecord> CommandDeliveries => Set<CommandDeliveryRecord>();
     public DbSet<LeaseRecord> Leases => Set<LeaseRecord>();
     public DbSet<AgentEventRecord> AgentEvents => Set<AgentEventRecord>();
+    public DbSet<WorkerRecord> Workers => Set<WorkerRecord>();
 
     /// <summary>
     /// Schema For this service's tables and its own migration history. Every service owns a
@@ -106,6 +107,18 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // the constraint that makes two writers computing the same next number collide in the
             // database instead of silently interleaving. SPEC §10, §16.11, ADR-0023.
             events.HasIndex(e => new { e.RunId, e.Sequence }).IsUnique();
+        });
+
+        modelBuilder.Entity<WorkerRecord>(worker =>
+        {
+            worker.ToTable("workers");
+            worker.HasKey(w => w.WorkerId);
+            worker.Property(w => w.WorkerId).HasMaxLength(MaxIdentifierLength);
+            worker.Property(w => w.State).HasConversion<string>().HasMaxLength(32);
+
+            // A capability is a short, fixed advertisement, and PostgreSQL matches the whole array, so
+            // this is the shape a future "which worker can run this" query wants. SPEC §16.7.
+            worker.Property(w => w.Capabilities).HasColumnType("text[]");
         });
 
         modelBuilder.Entity<LeaseRecord>(lease =>
