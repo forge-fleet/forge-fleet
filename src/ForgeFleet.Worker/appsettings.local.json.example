@@ -1,0 +1,14 @@
+{
+  // Copy to appsettings.local.json (gitignored) and fill in the values.
+  // Never commit this file with a real value. See docs/dev-setup.md.
+  "Worker": {
+    "ControlPlane": {
+      // Required. Both values are refused at startup as missing rather than idling as if healthy.
+      "BaseUrl": "http://localhost:5031",
+      // Generate with a subject equal to this worker id:
+      //   dotnet user-jwts create --name worker-local --audience forgefleet-control-plane
+      "Token": "<development token whose subject is WorkerId>",
+      "WorkerId": "worker-local"
+    }
+  }
+}

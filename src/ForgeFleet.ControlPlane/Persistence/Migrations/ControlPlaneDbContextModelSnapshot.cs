@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204111928_BoundRunIdentifiers";
+    public override string LastMigrationId => "20261204122012_LeaseFencing";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -177,6 +177,50 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("commands", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.LeaseRecord", b =>
+            {
+                b.Property<string>("LeaseId")
+                    .HasColumnType("text");
+
+                b.Property<string>("AttemptId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<DateTimeOffset?>("EndedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("ExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("HeartbeatAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long>("LeaseEpoch")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("RunId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("WorkerId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("LeaseId");
+
+                b.HasIndex("RunId")
+                    .IsUnique()
+                    .HasFilter("\"EndedAt\" IS NULL");
+
+                b.HasIndex("WorkerId");
+
+                b.HasIndex("RunId", "EndedAt");
+
+                b.ToTable("leases", "control_plane");
             });
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.OutboxMessage", b =>

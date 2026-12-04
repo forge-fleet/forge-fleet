@@ -74,10 +74,10 @@ public sealed class ControlPlaneFactory(string connectionString, bool authentica
             TaskId = "task-1",
             AgentId = "developer",
             AttemptId = $"attempt-{runId}",
-            LeaseEpoch = 1,
             Deadline = now.AddHours(1),
             CreatedAt = now,
         };
+        run.AdvanceLeaseEpoch();
 
         Contracts.Lifecycle.AgentRunState[] path = target == Contracts.Lifecycle.AgentRunState.Finalizing
             ? [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Finalizing]

@@ -38,10 +38,10 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             TaskId = "task-1",
             AgentId = "developer",
             AttemptId = $"attempt-{runId}",
-            LeaseEpoch = 1,
             Deadline = Now.AddHours(1),
             CreatedAt = Now,
         };
+        run.AdvanceLeaseEpoch();
         run.TryTransition(AgentRunState.Starting, Now);
         run.TryTransition(AgentRunState.Running, Now);
 

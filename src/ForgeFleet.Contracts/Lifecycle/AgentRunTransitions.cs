@@ -13,7 +13,10 @@ public static class AgentRunTransitions
         new Dictionary<AgentRunState, AgentRunState[]>
         {
             [AgentRunState.Pending] = [AgentRunState.Starting],
-            [AgentRunState.Starting] = [AgentRunState.Running, AgentRunState.Terminating],
+            // Starting -> Pending is the lease-expiry requeue: a run whose holder vanished before any
+            // work began returns to the queue so the next claim reuses it at a higher epoch. SPEC §11.2,
+            // §11.3, ADR-0021.
+            [AgentRunState.Starting] = [AgentRunState.Running, AgentRunState.Terminating, AgentRunState.Pending],
             [AgentRunState.Running] =
             [
                 AgentRunState.Pausing,

@@ -10,6 +10,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
 {
     public DbSet<AgentRunRecord> AgentRuns => Set<AgentRunRecord>();
     public DbSet<CommandRecord> Commands => Set<CommandRecord>();
+    public DbSet<LeaseRecord> Leases => Set<LeaseRecord>();
     public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
 
     /// <summary>
@@ -84,6 +85,23 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             outbox.HasKey(o => o.Id);
             outbox.Property(o => o.EventType).HasMaxLength(64);
             outbox.HasIndex(o => o.DispatchedAt);
+        });
+
+        modelBuilder.Entity<LeaseRecord>(lease =>
+        {
+            lease.ToTable("leases");
+            lease.HasKey(l => l.LeaseId);
+            lease.Property(l => l.WorkerId).HasMaxLength(MaxIdentifierLength);
+            lease.Property(l => l.AttemptId).HasMaxLength(MaxIdentifierLength);
+
+            // A run has at most one lease in force. Filtering on the live rows is what makes the
+            // rule the database's: ending the previous lease and inserting the next are then one
+            // unavoidable pair, and two racing claims cannot both win. SPEC §11.3, ADR-0021.
+            lease.HasIndex(l => l.RunId).IsUnique().HasFilter("\"EndedAt\" IS NULL");
+
+            // Finding "the run's live lease" is the read every claim, heartbeat, and release makes.
+            lease.HasIndex(l => new { l.RunId, l.EndedAt });
+            lease.HasIndex(l => l.WorkerId);
         });
     }
 }

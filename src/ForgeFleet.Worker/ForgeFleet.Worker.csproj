@@ -6,6 +6,7 @@
 
     <ItemGroup>
     <Compile Include="$(RepositoryRoot)src/Shared/LocalSettingsFileExtensions.cs" Link="Shared/LocalSettingsFileExtensions.cs" />
+    <Compile Include="$(RepositoryRoot)src/Shared/EndpointUrl.cs" Link="Shared/EndpointUrl.cs" />
   </ItemGroup>
 
 <ItemGroup>
@@ -14,6 +15,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
   </ItemGroup>
 
 </Project>

@@ -22,7 +22,7 @@ public sealed class AgentRun
     public long Version { get; private set; }
 
     /// <summary>Fencing epoch. Results from a lower epoch are rejected. SPEC §11.3.</summary>
-    public long LeaseEpoch { get; init; }
+    public long LeaseEpoch { get; private set; }
 
     public DateTimeOffset Deadline { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
@@ -138,6 +138,20 @@ public sealed class AgentRun
     /// SPEC §12.3, §16.4.
     /// </summary>
     internal void AdvanceVersion() => Version++;
+
+    /// <summary>
+    /// Advances the fencing epoch and returns it, which is what a granted lease carries. Only the
+    /// lease grant path calls this, in the same transaction that inserts the lease and moves
+    /// <c>Pending → Starting</c>, so a holder's epoch is never handed out twice. A write presented
+    /// under any other epoch is refused. SPEC §11.3, ADR-0021.
+    /// </summary>
+    /// <remarks>
+    /// The epoch lives on the run rather than on a counter table because it is the run's own fence:
+    /// the current holder is whoever presents the run's epoch with a live lease. Advancing it is
+    /// therefore a run mutation and belongs here, next to the transition table, instead of being a
+    /// number the store increments on a row it happens to hold.
+    /// </remarks>
+    public long AdvanceLeaseEpoch() => ++LeaseEpoch;
 
     public void SetOutcome(AgentRunOutcome outcome, DateTimeOffset now)
     {

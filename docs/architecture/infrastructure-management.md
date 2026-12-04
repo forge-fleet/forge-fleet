@@ -452,7 +452,9 @@ NetworkPolicy is per-namespace and asynchronous, the node ruleset is neither.
 
 Implement initially as `BackgroundService`s in the modular Worker process, and split out a separate
 privileged component wherever a trust boundary requires it — especially credential issuance and
-namespace provisioning. The Worker is currently a stub ([AGENTS.md](../../AGENTS.md)).
+namespace provisioning. The Worker is currently a lease-only stub — it claims, renews, and releases a
+lease and creates nothing ([ADR-0021](../adr/0021-lease-lifecycle-and-expiry.md),
+[AGENTS.md](../../AGENTS.md)).
 
 | Reconciler             | Responsibilities                              |
 | ---------------------- | --------------------------------------------- |

@@ -1,0 +1,338 @@
+using System.Text.Json;
+using ForgeFleet.Contracts.Events;
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace ForgeFleet.ControlPlane.Leases;
+
+/// <summary>
+/// Leases in PostgreSQL. Every operation is one transaction, and a lease transaction locks exactly
+/// one run row and then that run's lease row — always in that order — so two instances cannot
+/// deadlock and cannot both grant one run. SPEC §11.3, ADR-0011, ADR-0021.
+/// </summary>
+/// <remarks>
+/// There is no sweeper thread. A lease that lapses stops being live by the passage of time, and the
+/// next lease operation ends it and returns a run that never left <c>Starting</c> to the queue — the
+/// same "expiry is the trigger" shape the Gateway uses for in-flight requests (ADR-0012). The two
+/// rules that make that safe:
+/// <list type="number">
+/// <item>A run is claimable exactly when it is <c>Pending</c> and has no unended lease row.</item>
+/// <item>Ending a lease and inserting the next happen in a transaction that holds the run's row, and
+/// the filtered unique index on the live lease makes a second one impossible.</item>
+/// </list>
+/// </remarks>
+public sealed class PostgresLeaseStore(
+    ControlPlaneDbContext db,
+    IOptions<LeaseOptions> options,
+    ILogger<PostgresLeaseStore> logger) : ILeaseStore
+{
+    public async Task<LeaseClaim> ClaimAsync(
+        string workerId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        await ExpireLapsedLeasesAsync(now, cancellationToken);
+
+        // SKIP LOCKED is what separates two racing claims: the second one skips the run the first
+        // holds and, when that was the only run, finds nothing instead of serving it twice.
+        var candidates = await db.AgentRuns
+            .FromSql($"""
+                SELECT r.* FROM control_plane.agent_runs r
+                WHERE r."State" = {AgentRunState.Pending.ToString()}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM control_plane.leases l
+                      WHERE l."RunId" = r."RunId" AND l."EndedAt" IS NULL)
+                ORDER BY r."CreatedAt", r."RunId"
+                LIMIT 1
+                FOR UPDATE OF r SKIP LOCKED
+                """)
+            // Materialized rather than composed: EF wraps a further operator in a subquery, and a
+            // locking clause is only legal at the top level of the statement.
+            .ToListAsync(cancellationToken);
+
+        if (candidates.Count == 0)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return LeaseClaim.Nothing;
+        }
+
+        var candidate = candidates[0];
+        var run = candidate.ToDomain();
+
+        if (!run.TryTransition(AgentRunState.Starting, now))
+        {
+            // Pending -> Starting is the only edge this query can produce, so a refusal means the
+            // row and the state machine disagree. Rolling back is the only honest answer.
+            await transaction.RollbackAsync(cancellationToken);
+            throw new InvalidOperationException(
+                $"Run '{candidate.RunId}' is stored as Pending but the state machine refused Pending -> Starting. SPEC §11.2.");
+        }
+
+        var lease = new LeaseRecord
+        {
+            LeaseId = $"lease-{Guid.NewGuid():n}",
+            RunId = candidate.RunId,
+            AttemptId = candidate.AttemptId,
+            WorkerId = workerId,
+            // The epoch the caller must present from now on. Advancing it under the run's row lock
+            // is what makes a write from the previous holder stale. SPEC §11.3.
+            LeaseEpoch = run.AdvanceLeaseEpoch(),
+            ExpiresAt = now + options.Value.LeaseDuration,
+            HeartbeatAt = now,
+        };
+
+        candidate.State = run.State;
+        candidate.Version = run.Version;
+        candidate.LeaseEpoch = lease.LeaseEpoch;
+        db.Leases.Add(lease);
+
+        // The grant and the transition it caused are one fact, so they share a commit with the
+        // event that announces them. SPEC §16.4 step 1.
+        db.Outbox.Add(new OutboxMessage
+        {
+            RunId = candidate.RunId,
+            EventType = AgentEventNames.RunLeased,
+            PayloadJson = JsonSerializer.Serialize(new
+            {
+                runId = candidate.RunId,
+                attemptId = candidate.AttemptId,
+                workerId,
+                leaseId = lease.LeaseId,
+                leaseEpoch = lease.LeaseEpoch,
+                state = run.State.ToString(),
+                version = run.Version,
+                expiresAt = lease.ExpiresAt,
+            }),
+            OccurredAt = now,
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new LeaseClaim.Granted(lease.ToDomain());
+    }
+
+    public async Task<LeaseHeartbeatResult> HeartbeatAsync(
+        string workerId,
+        string leaseId,
+        long leaseEpoch,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(leaseId);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var runId = await FindRunIdAsync(leaseId, cancellationToken);
+        if (runId is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return LeaseHeartbeatResult.Refused(LeaseFence.Lapsed);
+        }
+
+        var run = await LockRunAsync(runId, cancellationToken);
+        var leaseRecord = await LockLeaseAsync(leaseId, cancellationToken);
+        if (run is null || leaseRecord is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return LeaseHeartbeatResult.Refused(LeaseFence.Lapsed);
+        }
+
+        var fence = leaseRecord.ToDomain().CheckWrite(run.LeaseEpoch, workerId, leaseEpoch, now);
+        if (fence != LeaseFence.Accepted)
+        {
+            // A refused beat never extends anything: that is what would let a partitioned worker
+            // keep a run it no longer owns. A lapsed lease is closed here so its run becomes
+            // claimable without waiting for the next claim's sweep. SPEC §11.3.
+            if (fence == LeaseFence.Lapsed && leaseRecord.EndedAt is null)
+            {
+                leaseRecord.EndedAt = leaseRecord.ExpiresAt;
+                RequeueIfNeverStarted(run, now);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            return LeaseHeartbeatResult.Refused(fence);
+        }
+
+        var renewed = leaseRecord.ToDomain().Renew(now, options.Value.LeaseDuration);
+        leaseRecord.ExpiresAt = renewed.ExpiresAt;
+        leaseRecord.HeartbeatAt = renewed.HeartbeatAt;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return LeaseHeartbeatResult.Renewed(renewed);
+    }
+
+    public async Task<LeaseReleaseResult> ReleaseAsync(
+        string workerId,
+        string leaseId,
+        long leaseEpoch,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(leaseId);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var runId = await FindRunIdAsync(leaseId, cancellationToken);
+        if (runId is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new LeaseReleaseResult(LeaseReleaseOutcome.LeaseNotFound, null);
+        }
+
+        var run = await LockRunAsync(runId, cancellationToken);
+        var leaseRecord = await LockLeaseAsync(leaseId, cancellationToken);
+        if (run is null || leaseRecord is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new LeaseReleaseResult(LeaseReleaseOutcome.LeaseNotFound, null);
+        }
+
+        // Ownership is judged before liveness so a stranger learns nothing about the run, and a
+        // stale epoch is refused rather than treated as a release it did not make. SPEC §11.3.
+        if (!string.Equals(leaseRecord.WorkerId, workerId, StringComparison.Ordinal))
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new LeaseReleaseResult(LeaseReleaseOutcome.WrongWorker, leaseRecord.ToDomain());
+        }
+
+        if (leaseEpoch != run.LeaseEpoch || leaseRecord.LeaseEpoch != run.LeaseEpoch)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new LeaseReleaseResult(LeaseReleaseOutcome.StaleEpoch, leaseRecord.ToDomain());
+        }
+
+        if (leaseRecord.EndedAt is not null)
+        {
+            // Releasing twice is the same intent, so a shutdown that cannot know whether it already
+            // released is not an error. SPEC §16.4.
+            await transaction.CommitAsync(cancellationToken);
+            return new LeaseReleaseResult(LeaseReleaseOutcome.AlreadyEnded, leaseRecord.ToDomain());
+        }
+
+        leaseRecord.EndedAt = now;
+        RequeueIfNeverStarted(run, now);
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new LeaseReleaseResult(LeaseReleaseOutcome.Released, leaseRecord.ToDomain());
+    }
+
+    /// <summary>
+    /// Ends every lease whose expiry has passed and returns a run that never left <c>Starting</c> to
+    /// the queue. Locks are taken run-then-lease, the order every other operation uses, and a row
+    /// another transaction already holds is skipped — that transaction is doing this same work.
+    /// ADR-0021.
+    /// </summary>
+    private async Task ExpireLapsedLeasesAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        // The candidate ids are read without locks first. Locking the lease rows up front would let
+        // this transaction hold a lease lock while waiting for a run lock the other holder is
+        // waiting on, which is the deadlock the fixed ordering exists to avoid.
+        var lapsed = await db.Leases
+            .AsNoTracking()
+            .Where(l => l.EndedAt == null && l.ExpiresAt <= now)
+            .OrderBy(l => l.RunId)
+            .ThenBy(l => l.LeaseId)
+            .Select(l => new LeasePair(l.LeaseId, l.RunId))
+            .ToListAsync(cancellationToken);
+
+        var expired = 0;
+
+        foreach (var candidate in lapsed)
+        {
+            var run = await LockRunAsync(candidate.RunId, cancellationToken);
+            await LockLeaseAsync(candidate.LeaseId, cancellationToken);
+
+            // Re-read after locking: another transaction may have renewed or ended it meanwhile.
+            var lease = await db.Leases.FirstOrDefaultAsync(l => l.LeaseId == candidate.LeaseId, cancellationToken);
+            if (run is null || lease is null || lease.EndedAt is not null || lease.ExpiresAt > now)
+            {
+                continue;
+            }
+
+            // The lease lapsed at its expiry, not at the moment this sweep noticed, so the record
+            // says when it actually stopped being held.
+            lease.EndedAt = lease.ExpiresAt;
+            RequeueIfNeverStarted(run, now);
+            expired++;
+        }
+
+        if (expired == 0)
+        {
+            return;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        // Guarded because this logs on every claim that swept something, and the argument would
+        // otherwise be boxed into a params array even when Information is filtered out.
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation(
+                "Expired {Count} lapsed lease(s) and returned any run that never started to the queue.",
+                expired);
+        }
+    }
+
+    /// <summary>
+    /// Returns a run to <c>Pending</c> when its lease ends before the worker ever left
+    /// <c>Starting</c>. Nothing was provisioned, so the next claim reuses the same run at a higher
+    /// epoch rather than spending the attempt on a run that never ran. A run past <c>Starting</c> is
+    /// left alone: it may have done work, so only the reconciler may end it, and no component
+    /// produces one yet. SPEC §11.3, ADR-0021.
+    /// </summary>
+    private static void RequeueIfNeverStarted(AgentRunRecord runRecord, DateTimeOffset now)
+    {
+        if (runRecord.State != AgentRunState.Starting)
+        {
+            return;
+        }
+
+        var run = runRecord.ToDomain();
+        if (!run.TryTransition(AgentRunState.Pending, now))
+        {
+            return;
+        }
+
+        runRecord.State = run.State;
+        runRecord.Version = run.Version;
+    }
+
+    private async Task<string?> FindRunIdAsync(string leaseId, CancellationToken cancellationToken) =>
+        await db.Leases
+            .AsNoTracking()
+            .Where(l => l.LeaseId == leaseId)
+            .Select(l => l.RunId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private async Task<AgentRunRecord?> LockRunAsync(string runId, CancellationToken cancellationToken)
+    {
+        var rows = await db.AgentRuns
+            .FromSql($"""SELECT * FROM control_plane.agent_runs WHERE "RunId" = {runId} FOR UPDATE""")
+            .ToListAsync(cancellationToken);
+
+        return rows.Count == 0 ? null : rows[0];
+    }
+
+    private async Task<LeaseRecord?> LockLeaseAsync(string leaseId, CancellationToken cancellationToken)
+    {
+        var rows = await db.Leases
+            .FromSql($"""SELECT * FROM control_plane.leases WHERE "LeaseId" = {leaseId} FOR UPDATE""")
+            .ToListAsync(cancellationToken);
+
+        return rows.Count == 0 ? null : rows[0];
+    }
+}
