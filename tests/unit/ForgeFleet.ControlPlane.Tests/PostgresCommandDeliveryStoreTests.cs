@@ -12,7 +12,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// <summary>
 /// Exercises command delivery against real PostgreSQL, because the guarantees under test are the
 /// database's: the composite delivery key, the run-then-lease lock order, the one-commit row-plus-event
-/// write, and the fence. A successor epoch and a forced outbox failure cannot be produced through the
+/// write, and the fence. A successor epoch and a forced event failure cannot be produced through the
 /// HTTP surface alone, so they are driven here, at the store. SPEC §16.4, §11.3, ADR-0022.
 /// </summary>
 public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
@@ -115,30 +115,30 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         await using var verify = await CreateDbContextAsync();
         var row = await verify.CommandDeliveries.SingleAsync();
         Assert.Equal(lease.LeaseEpoch, row.LeaseEpoch);
-        Assert.Single(await verify.Outbox
-            .Where(o => o.EventType == Contracts.Events.AgentEventNames.CommandDelivered)
+        Assert.Single(await verify.AgentEvents
+            .Where(e => e.Type == Contracts.Events.AgentEventNames.CommandDelivered)
             .ToListAsync());
     }
 
     [Fact]
-    public async Task Pull_ForcedOutboxFailure_LeavesNoDeliveryRow()
+    public async Task Pull_ForcedEventFailure_LeavesNoDeliveryRow()
     {
         await using (var setup = await CreateDbContextAsync())
         {
             await setup.Database.ExecuteSqlRawAsync(
                 """
-                CREATE FUNCTION control_plane.reject_forced_delivery_outbox() RETURNS trigger AS $$
+                CREATE FUNCTION control_plane.reject_forced_delivery_event() RETURNS trigger AS $$
                 BEGIN
-                    IF NEW."EventType" = 'CommandDelivered' THEN
-                        RAISE EXCEPTION 'forced delivery outbox failure';
+                    IF NEW."Type" = 'CommandDelivered' THEN
+                        RAISE EXCEPTION 'forced delivery event failure';
                     END IF;
                     RETURN NEW;
                 END;
                 $$ LANGUAGE plpgsql;
 
-                CREATE TRIGGER reject_forced_delivery_outbox
-                    BEFORE INSERT ON control_plane.outbox
-                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_delivery_outbox();
+                CREATE TRIGGER reject_forced_delivery_event
+                    BEFORE INSERT ON control_plane.agent_events
+                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_delivery_event();
                 """);
         }
 
@@ -155,7 +155,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         {
             await using var cleanup = await CreateDbContextAsync();
             await cleanup.Database.ExecuteSqlRawAsync(
-                "DROP TRIGGER IF EXISTS reject_forced_delivery_outbox ON control_plane.outbox; DROP FUNCTION IF EXISTS control_plane.reject_forced_delivery_outbox();");
+                "DROP TRIGGER IF EXISTS reject_forced_delivery_event ON control_plane.agent_events; DROP FUNCTION IF EXISTS control_plane.reject_forced_delivery_event();");
         }
 
         await using var verify = await CreateDbContextAsync();

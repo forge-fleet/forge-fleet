@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
@@ -8,7 +7,7 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 
 /// <summary>
 /// Applies commands to runs held in PostgreSQL and creates new runs. One transaction covers the
-/// run row, the command row, and the outbox event, so neither a crash nor a concurrent duplicate
+/// run row, the command row, and the event, so neither a crash nor a concurrent duplicate
 /// can leave them inconsistent. SPEC §10, §12.3, §16.4.
 /// </summary>
 /// <remarks>
@@ -38,6 +37,32 @@ public sealed class PostgresAgentRunStore(
     {
         ArgumentNullException.ThrowIfNull(command);
 
+        try
+        {
+            return await SubmitOnceAsync(command, now, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            // Another writer of this run took the sequence this command computed, between our read
+            // and our insert. Nothing was committed, so the whole submission is retried once: the
+            // retry reads the winner and either conflicts on the version or writes a fresh sequence.
+            // Retrying a collision twice is a bug elsewhere, so a second collision is surfaced.
+            db.ChangeTracker.Clear();
+
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug(ex, "Retrying a command submission for run {RunId} after an event sequence collision.", command.RunId);
+            }
+
+            return await SubmitOnceAsync(command, now, cancellationToken);
+        }
+    }
+
+    private async Task<CommandSubmission> SubmitOnceAsync(
+        AgentCommand command,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var runRecord = await db.AgentRuns
@@ -71,8 +96,8 @@ public sealed class PostgresAgentRunStore(
 
         if (result is CommandApplyResult.Conflict)
         {
-            // A conflict changed nothing, so nothing is persisted and no sequence is consumed.
-            // The caller re-reads the run and retries. SPEC §12.3.
+            // A conflict changed nothing, so nothing is persisted — no command, no event, and no
+            // sequence is consumed. The caller re-reads the run and retries. SPEC §12.3.
             await transaction.CommitAsync(cancellationToken);
             return new CommandSubmission(
                 CommandSubmissionStatus.Submitted,
@@ -88,13 +113,18 @@ public sealed class PostgresAgentRunStore(
         var record = CommandRecord.FromDomain(command.WithSequence(nextSequence), result, nextSequence);
         db.Commands.Add(record);
 
-        db.Outbox.Add(new OutboxMessage
-        {
-            RunId = command.RunId,
-            EventType = result is CommandApplyResult.Rejected
+        var eventSequence = await AgentEventLog.NextSequenceAsync(db, command.RunId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            command.RunId,
+            eventSequence,
+            result is CommandApplyResult.Rejected
                 ? AgentEventNames.CommandFailed
                 : AgentEventNames.CommandAccepted,
-            PayloadJson = JsonSerializer.Serialize(new
+            // The platform decided and persisted this, so it is an observation rather than a claim.
+            AgentEventSource.Observed,
+            now,
+            new
             {
                 commandId = record.CommandId,
                 runId = record.RunId,
@@ -103,9 +133,7 @@ public sealed class PostgresAgentRunStore(
                 status = record.Status.ToString(),
                 state = run.State.ToString(),
                 reason = record.ConflictReason?.ToString() ?? record.RejectionReason?.ToString(),
-            }),
-            OccurredAt = now,
-        });
+            });
 
         try
         {
@@ -118,7 +146,7 @@ public sealed class PostgresAgentRunStore(
             // the run between our read and our write. That is the ordinary stale-version case the
             // applier reports as a conflict when it sees it, so it is a 409 here too, never a 500.
             // Placed before the DbUpdateException handler because the concurrency exception derives
-            // from it. Rollback means nothing is persisted: no command row, no outbox row, and no
+            // from it. Rollback means nothing is persisted: no command row, no event row, and no
             // sequence. SPEC §12.3, §16.3, ADR-0004.
             await transaction.RollbackAsync(cancellationToken);
             db.ChangeTracker.Clear();
@@ -127,6 +155,13 @@ public sealed class PostgresAgentRunStore(
             return await RecoverLostWriteAsync(command, run, nextSequence, now, cancellationToken)
                 ?? throw new InvalidOperationException(
                     $"Run '{command.RunId}' lost its concurrency token but did not move; refusing to disguise the failure.");
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            // Lost the per-run event sequence. Rolled back and left for the caller to retry once.
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            throw;
         }
         catch (DbUpdateException ex)
         {
@@ -262,11 +297,15 @@ public sealed class PostgresAgentRunStore(
 
         // The started event is the run's first event and belongs to the same transaction as the row,
         // so a crash cannot leave a run no consumer will ever see announced. SPEC §16.4 step 1.
-        db.Outbox.Add(new OutboxMessage
-        {
-            RunId = agentRun.RunId,
-            EventType = AgentEventNames.RunStarted,
-            PayloadJson = JsonSerializer.Serialize(new
+        AgentEventLog.Append(
+            db,
+            agentRun.RunId,
+            1,
+            AgentEventNames.RunStarted,
+            // Creation is the platform observing its own decision, not an agent's report.
+            AgentEventSource.Observed,
+            run.CreatedAt,
+            new
             {
                 runId = agentRun.RunId,
                 taskId = agentRun.TaskId,
@@ -276,9 +315,7 @@ public sealed class PostgresAgentRunStore(
                 version = agentRun.Version,
                 deadline = agentRun.Deadline,
                 actorId = run.ActorId,
-            }),
-            OccurredAt = run.CreatedAt,
-        });
+            });
 
         try
         {

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
@@ -13,11 +12,11 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// </summary>
 /// <remarks>
 /// The pull source is <c>control_plane.commands</c>, filtered by run and by what has already been
-/// delivered, not the outbox. The outbox carries every event, not only commands, and its rows are a
-/// fan-out log rather than a per-run ordered stream; draining it would mean filtering by event type
+/// delivered, not the event log. The event log carries every event, not only commands, and its rows
+/// are a per-run history rather than a queue of work; draining it would mean filtering by event type
 /// and reconstructing a cursor the command table already has natively in
-/// <see cref="CommandRecord.Sequence"/>. The outbox is still written, so a consumer that wants events
-/// is unaffected (ADR-0022).
+/// <see cref="CommandRecord.Sequence"/>. The event log is still written, so a consumer that wants
+/// history is unaffected (ADR-0022, ADR-0023).
 /// <para>
 /// The <see cref="CommandDelivery"/> type owns the transition table; this class only calls
 /// <see cref="CommandDelivery.TryAdvance"/> and reports its verdict. A refused advance is a refusal,
@@ -36,6 +35,27 @@ public sealed class PostgresCommandDeliveryStore(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(request.Max, 1);
 
+        try
+        {
+            return await PullOnceAsync(request, now, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            // A command submission for the same run can read the same next event sequence between
+            // this pull's read and its write, because submission does not hold the run row. Nothing
+            // committed, so the pull is retried once against the winner's history. ADR-0023.
+            db.ChangeTracker.Clear();
+            LogSequenceCollision(ex, request.RunId);
+
+            return await PullOnceAsync(request, now, cancellationToken);
+        }
+    }
+
+    private async Task<CommandPullResult> PullOnceAsync(
+        CommandPullRequest request,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var run = await RowLocks.LockRunAsync(db, request.RunId, cancellationToken);
@@ -74,13 +94,19 @@ public sealed class PostgresCommandDeliveryStore(
         var delivered = new List<PulledCommand>(Math.Min(candidates.Count, request.Max));
         var nextSequence = request.AfterSequence;
 
+        // One sequence read per transaction; the run row is locked above, so the numbers this pull
+        // hands out cannot collide with another writer. SPEC §16.11, ADR-0023.
+        var eventSequence = candidates.Count == 0
+            ? 0
+            : await AgentEventLog.NextSequenceAsync(db, request.RunId, cancellationToken);
+
         if (candidates.Count > 0)
         {
             var existing = await ExistingDeliveriesAsync(request, candidates, cancellationToken);
 
             foreach (var candidate in candidates)
             {
-                HandOver(request, candidate, existing, delivered, now);
+                HandOver(request, candidate, existing, delivered, now, ref eventSequence);
 
                 // The cursor advances past a command only once this grant has delivered it, so a
                 // command that could not be handed over is offered again next poll instead of being
@@ -96,8 +122,17 @@ public sealed class PostgresCommandDeliveryStore(
 
         // The deliveries, their events, and the lock they were decided under share one commit, so a
         // worker never receives a command whose Delivered row was not persisted. SPEC §16.4.
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            throw;
+        }
 
         return new CommandPullResult.Pulled(new CommandBatch(delivered, nextSequence, hasMore));
     }
@@ -117,6 +152,30 @@ public sealed class PostgresCommandDeliveryStore(
             throw new ArgumentException("An acknowledgement must name a delivery status.", nameof(request));
         }
 
+        try
+        {
+            return await AcknowledgeOnceAsync(workerId, runId, commandId, request, status, now, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            // Same collision as a pull: an acknowledgement appends to the run's stream while a command
+            // submission may be doing the same. Retried once after the winner committed. ADR-0023.
+            db.ChangeTracker.Clear();
+            LogSequenceCollision(ex, runId);
+
+            return await AcknowledgeOnceAsync(workerId, runId, commandId, request, status, now, cancellationToken);
+        }
+    }
+
+    private async Task<CommandAcknowledgementResult> AcknowledgeOnceAsync(
+        string workerId,
+        string runId,
+        string commandId,
+        CommandAcknowledgementRequest request,
+        CommandDeliveryStatus status,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var run = await RowLocks.LockRunAsync(db, runId, cancellationToken);
@@ -180,10 +239,20 @@ public sealed class PostgresCommandDeliveryStore(
         }
 
         record.Apply(delivery);
-        WriteDeliveryEvent(command.CommandId, command.RunId, command.Sequence, request.LeaseId!, delivery, now);
+        var eventSequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
+        WriteDeliveryEvent(command.CommandId, command.RunId, command.Sequence, request.LeaseId!, delivery, now, ref eventSequence);
 
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            throw;
+        }
 
         return CommandAcknowledgementResult.Recorded(new CommandDeliveryResult(command.ToDomain(), delivery));
     }
@@ -251,7 +320,7 @@ public sealed class PostgresCommandDeliveryStore(
     /// decorative. SPEC §16.4.
     /// </summary>
     /// <remarks>
-    /// Synchronous by design: it mutates tracked entities and stages an outbox row, and the single
+    /// Synchronous by design: it mutates tracked entities and stages an event row, and the single
     /// <c>SaveChangesAsync</c> at the end of <see cref="PullAsync"/> is what commits them. An
     /// <c>async</c> signature here would promise I/O that never happens, and would force a
     /// <see cref="CancellationToken"/> the method has no use for.
@@ -261,7 +330,8 @@ public sealed class PostgresCommandDeliveryStore(
         CommandRecord candidate,
         Dictionary<string, CommandDeliveryRecord> existing,
         List<PulledCommand> delivered,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        ref long eventSequence)
     {
         var command = candidate.ToDomain();
         existing.TryGetValue(candidate.CommandId, out var record);
@@ -291,7 +361,7 @@ public sealed class PostgresCommandDeliveryStore(
             if (delivery.TryAdvance(CommandDeliveryStatus.Expired, now))
             {
                 record.Apply(delivery);
-                WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now);
+                WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now, ref eventSequence);
             }
 
             return;
@@ -307,12 +377,13 @@ public sealed class PostgresCommandDeliveryStore(
         }
 
         record.Apply(delivery);
-        WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now);
+        WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now, ref eventSequence);
         delivered.Add(new PulledCommand(command, delivery));
     }
 
     /// <summary>
-    /// Writes the event for one delivery transition in the same transaction as the row. Only the
+    /// Writes the event for one delivery transition in the same transaction as the row. The caller
+    /// supplies the next free per-run sequence and this method advances it. Only the
     /// transitions with a name in <see cref="AgentEventNames"/> emit: <c>Delivered</c>,
     /// <c>Applied</c>, and <c>Failed</c>. <c>Acknowledged</c> has no core event name in SPEC §16.11 and
     /// is observed through inspection; <c>Expired</c> is reported as <c>CommandFailed</c> with its
@@ -324,7 +395,8 @@ public sealed class PostgresCommandDeliveryStore(
         long sequence,
         string leaseId,
         CommandDelivery delivery,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        ref long eventSequence)
     {
         var (eventType, status) = delivery.Status switch
         {
@@ -340,11 +412,14 @@ public sealed class PostgresCommandDeliveryStore(
             return;
         }
 
-        db.Outbox.Add(new OutboxMessage
-        {
-            RunId = runId,
-            EventType = eventType,
-            PayloadJson = JsonSerializer.Serialize(new
+        AgentEventLog.Append(
+            db,
+            runId,
+            eventSequence++,
+            eventType,
+            AgentEventSource.Observed,
+            now,
+            new
             {
                 commandId,
                 runId,
@@ -355,9 +430,7 @@ public sealed class PostgresCommandDeliveryStore(
                 attempt = delivery.Attempt,
                 result = delivery.Result,
                 errorCode = delivery.ErrorCode,
-            }),
-            OccurredAt = now,
-        });
+            });
 
         if (logger.IsEnabled(LogLevel.Debug))
         {
@@ -367,6 +440,14 @@ public sealed class PostgresCommandDeliveryStore(
                 runId,
                 delivery.Status,
                 delivery.LeaseEpoch);
+        }
+    }
+
+    private void LogSequenceCollision(DbUpdateException exception, string runId)
+    {
+        if (logger.IsEnabled(LogLevel.Debug))
+        {
+            logger.LogDebug(exception, "Retrying a delivery write for run {RunId} after an event sequence collision.", runId);
         }
     }
 }

@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204142740_CommandDelivery";
+    public override string LastMigrationId => "20261204154319_AgentEventLog";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -27,6 +27,42 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentEventRecord", b =>
+            {
+                b.Property<string>("EventId")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("OccurredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("PayloadJson")
+                    .HasColumnType("text");
+
+                b.Property<string>("RunId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<long>("Sequence")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Source")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("Type")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.HasKey("EventId");
+
+                b.HasIndex("RunId", "Sequence")
+                    .IsUnique();
+
+                b.ToTable("agent_events", "control_plane");
+            });
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", b =>
             {
@@ -260,40 +296,6 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RunId", "EndedAt");
 
                 b.ToTable("leases", "control_plane");
-            });
-
-        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.OutboxMessage", b =>
-            {
-                var id = b.Property<long>("Id")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("bigint");
-
-                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
-
-                b.Property<DateTimeOffset?>("DispatchedAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<string>("EventType")
-                    .IsRequired()
-                    .HasMaxLength(64)
-                    .HasColumnType("character varying(64)");
-
-                b.Property<DateTimeOffset>("OccurredAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<string>("PayloadJson")
-                    .IsRequired()
-                    .HasColumnType("text");
-
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
-
-                b.HasKey("Id");
-
-                b.HasIndex("DispatchedAt");
-
-                b.ToTable("outbox", "control_plane");
             });
 #pragma warning restore 612, 618
     }

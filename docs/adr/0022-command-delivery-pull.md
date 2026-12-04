@@ -11,7 +11,8 @@
 ## Context
 
 [§16.4](../../SPEC.md#164-delivery-and-reconciliation) step 1 — "the Control Plane checks access,
-validates the command, and atomically persists it with an outbox event" — was implemented. Steps 2–6 had
+validates the command, and atomically persists it with an outbox event" — was implemented with an outbox
+that [ADR-0023](0023-durable-agent-event-log.md) has since replaced with the event log. Steps 2–6 had
 nothing beneath them: nothing read the command stream, so `Accepted` was permanently the end of the
 story, [LC-01](../../SPEC.md#202-lifecycle-lc) could not pass, and the delivery statuses
 [§12.3](../../SPEC.md#123-control-plane-api--agent-runs) names were unreachable strings. The
@@ -19,7 +20,7 @@ story, [LC-01](../../SPEC.md#202-lifecycle-lc) could not pass, and the delivery 
 
 Three questions had to be answered, and none is answered by the spec text:
 
-1. **Where does a pull read from — `commands` or the outbox?** The issue names this as one decision, the
+1. **Where does a pull read from — `commands` or the event log (then the outbox)?** The issue names this as one decision, the
    same one [#10](https://github.com/forge-fleet/forge-fleet/issues/10) left open.
 2. **What does "at-least-once with a cursor" mean for a command already handed over?** A worker that
    loses the response asks again; the answer must be a redelivery, not a second side effect.
@@ -32,17 +33,18 @@ Supervisor half — how a received command reaches the runtime — remains open,
 
 ## Decision
 
-### The pull reads the command table, not the outbox
+### The pull reads the command table, not the event log
 
 The pull source is `control_plane.commands`, filtered by run and by what has already been delivered. The
-outbox is written as before but not drained here.
+event log ([ADR-0023](0023-durable-agent-event-log.md); formerly the outbox) is written as before but not
+drained here.
 
-The reason is that the two tables are shaped differently. The outbox carries **every** event — run
-lifecycle, budget, checkpoints — so a consumer must filter by event type to find commands, and its rows
-are a fan-out log rather than a per-run ordered stream. The command table already has, natively, the two
-things a cursor pull needs: a per-run monotone `Sequence`, unique within the run, and the command body
-itself. Draining the outbox would mean reconstructing a per-run cursor over a mixed-event log that the
-command table already provides. The outbox is still written on every transition, so an event consumer is
+The reason is that the two tables are shaped differently. The event log carries **every** event — run
+lifecycle, budget, checkpoints, commands — so a consumer must filter by event type to find commands, and
+its rows are a per-run history rather than a queue of work. The command table already has, natively, the
+two things a cursor pull needs: a per-run monotone `Sequence`, unique within the run, and the command body
+itself. Draining the event log would mean reconstructing a cursor over a log that the command table
+already provides. The event log is still written on every transition, so a history consumer is
 unaffected; it just is not the delivery transport.
 
 ### A delivery is a row per command per epoch, advanced only through the contract

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
@@ -93,12 +92,17 @@ public sealed class PostgresLeaseStore(
         db.Leases.Add(lease);
 
         // The grant and the transition it caused are one fact, so they share a commit with the
-        // event that announces them. SPEC §16.4 step 1.
-        db.Outbox.Add(new OutboxMessage
-        {
-            RunId = candidate.RunId,
-            EventType = AgentEventNames.RunLeased,
-            PayloadJson = JsonSerializer.Serialize(new
+        // event that announces them. The run row is locked here, so the next sequence has no race.
+        // SPEC §16.4 step 1.
+        var eventSequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            candidate.RunId,
+            eventSequence,
+            AgentEventNames.RunLeased,
+            AgentEventSource.Observed,
+            now,
+            new
             {
                 runId = candidate.RunId,
                 attemptId = candidate.AttemptId,
@@ -108,9 +112,7 @@ public sealed class PostgresLeaseStore(
                 state = run.State.ToString(),
                 version = run.Version,
                 expiresAt = lease.ExpiresAt,
-            }),
-            OccurredAt = now,
-        });
+            });
 
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

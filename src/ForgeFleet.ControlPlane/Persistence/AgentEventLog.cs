@@ -1,0 +1,80 @@
+using System.Text.Json;
+using ForgeFleet.Contracts.Events;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace ForgeFleet.ControlPlane.Persistence;
+
+/// <summary>
+/// Writes event rows in the caller's transaction. One writer because an event's sequence is per run
+/// and assigned at the write, so the ordering is the platform's record rather than an inference from
+/// timestamps. Each caller passes its own <see cref="ControlPlaneDbContext"/> and commits it together
+/// with the state change the event describes: an event for a change that never committed, or a change
+/// with no event, is the bug this shape prevents. SPEC §10, §16.11, ADR-0023.
+/// </summary>
+internal static class AgentEventLog
+{
+    /// <summary>The unique index that makes a per-run sequence a database guarantee.</summary>
+    public const string SequenceIndex = "IX_agent_events_RunId_Sequence";
+
+    /// <summary>
+    /// Whether a failed write lost the race for a per-run sequence rather than failing for another
+    /// reason. A writer that reads the highest sequence and then inserts can interleave with another
+    /// writer of the same run — a command submission does not hold the run's row lock — so this
+    /// collision is an ordinary retry, not a server fault. SPEC §16.11, ADR-0023.
+    /// </summary>
+    public static bool IsSequenceCollision(DbUpdateException exception) =>
+        exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } postgres
+        && (string.Equals(postgres.ConstraintName, SequenceIndex, StringComparison.Ordinal)
+            || postgres.Detail?.Contains(SequenceIndex, StringComparison.Ordinal) == true);
+
+    /// <summary>
+    /// The next free sequence for a run: one past the highest written. Two transactions that compute
+    /// the same value collide on the unique index, so the database, not the read, is what serializes
+    /// them. Callers that already hold the run's row lock get the number without a race at all.
+    /// </summary>
+    public static async Task<long> NextSequenceAsync(
+        ControlPlaneDbContext db,
+        string runId,
+        CancellationToken cancellationToken)
+    {
+        var highest = await db.AgentEvents
+            .Where(e => e.RunId == runId)
+            .Select(e => (long?)e.Sequence)
+            .MaxAsync(cancellationToken);
+
+        return (highest ?? 0) + 1;
+    }
+
+    /// <summary>
+    /// Stages one event. The caller owns the transaction and must save and commit it with the change
+    /// the event records, so the two are one fact. SPEC §16.11.
+    /// </summary>
+    /// <param name="payload">
+    /// A redacted object serialized to JSON, or <see langword="null"/>. Never pass a token, a secret,
+    /// or a raw prompt or response body (SPEC §16.11, LLM-05).
+    /// </param>
+    public static AgentEventRecord Append(
+        ControlPlaneDbContext db,
+        string runId,
+        long sequence,
+        string type,
+        AgentEventSource source,
+        DateTimeOffset occurredAt,
+        object? payload = null)
+    {
+        var record = new AgentEventRecord
+        {
+            EventId = $"evt-{Guid.NewGuid():n}",
+            RunId = runId,
+            Sequence = sequence,
+            Type = type,
+            Source = source,
+            OccurredAt = occurredAt,
+            PayloadJson = payload is null ? null : JsonSerializer.Serialize(payload),
+        };
+
+        db.AgentEvents.Add(record);
+        return record;
+    }
+}

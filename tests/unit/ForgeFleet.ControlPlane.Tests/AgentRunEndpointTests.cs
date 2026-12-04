@@ -88,9 +88,9 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         Assert.Equal(attemptId, stored.AttemptId);
         Assert.Equal(Contracts.Lifecycle.AgentRunState.Pending, stored.State);
 
-        var events = await db.Outbox.ToListAsync();
+        var events = await db.AgentEvents.ToListAsync();
         Assert.Single(events);
-        Assert.Equal(Contracts.Events.AgentEventNames.RunStarted, events[0].EventType);
+        Assert.Equal(Contracts.Events.AgentEventNames.RunStarted, events[0].Type);
         Assert.Equal(runId, events[0].RunId);
     }
 
@@ -118,7 +118,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
         Assert.Single(await db.AgentRuns.ToListAsync());
-        Assert.Single(await db.Outbox.ToListAsync());
+        Assert.Single(await db.AgentEvents.ToListAsync());
     }
 
     [Fact]
@@ -139,7 +139,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
         Assert.Single(await db.AgentRuns.ToListAsync());
-        Assert.Single(await db.Outbox.ToListAsync());
+        Assert.Single(await db.AgentEvents.ToListAsync());
     }
 
     [Fact]

@@ -244,6 +244,9 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         // counter — not a second row — is what records it. SPEC §16.4.
         var first = await (await PullAsync(runId, leaseId, epoch, afterSequence: 0))
             .Content.ReadFromJsonAsync<JsonObject>();
+        var handedOver = Assert.Single(first!["commands"]!.AsArray());
+        Assert.Equal(1, handedOver!["attempt"]!.GetValue<int>());
+
         var second = await (await PullAsync(runId, leaseId, epoch, afterSequence: 0))
             .Content.ReadFromJsonAsync<JsonObject>();
 
@@ -260,8 +263,8 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
 
         // The first pull's row and the redelivery's are the same fact: one Delivered event per hand-over,
         // so neither vanished. SPEC §16.11.
-        var deliveredEvents = await db.Outbox
-            .Where(o => o.EventType == Contracts.Events.AgentEventNames.CommandDelivered)
+        var deliveredEvents = await db.AgentEvents
+            .Where(e => e.Type == Contracts.Events.AgentEventNames.CommandDelivered)
             .CountAsync();
         Assert.Equal(2, deliveredEvents);
     }
@@ -328,7 +331,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         // Expiry is reported through the event vocabulary's failure name, since no CommandExpired exists.
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-        var failure = await db.Outbox.SingleAsync(o => o.EventType == Contracts.Events.AgentEventNames.CommandFailed);
+        var failure = await db.AgentEvents.SingleAsync(e => e.Type == Contracts.Events.AgentEventNames.CommandFailed);
         Assert.Contains("\"status\":\"Expired\"", failure.PayloadJson);
     }
 

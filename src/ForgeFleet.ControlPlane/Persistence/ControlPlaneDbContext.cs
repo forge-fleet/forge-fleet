@@ -12,7 +12,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<CommandRecord> Commands => Set<CommandRecord>();
     public DbSet<CommandDeliveryRecord> CommandDeliveries => Set<CommandDeliveryRecord>();
     public DbSet<LeaseRecord> Leases => Set<LeaseRecord>();
-    public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
+    public DbSet<AgentEventRecord> AgentEvents => Set<AgentEventRecord>();
 
     /// <summary>
     /// Schema For this service's tables and its own migration history. Every service owns a
@@ -95,12 +95,17 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             delivery.HasIndex(d => new { d.RunId, d.LeaseEpoch });
         });
 
-        modelBuilder.Entity<OutboxMessage>(outbox =>
+        modelBuilder.Entity<AgentEventRecord>(events =>
         {
-            outbox.ToTable("outbox");
-            outbox.HasKey(o => o.Id);
-            outbox.Property(o => o.EventType).HasMaxLength(64);
-            outbox.HasIndex(o => o.DispatchedAt);
+            events.ToTable("agent_events");
+            events.HasKey(e => e.EventId);
+            events.Property(e => e.Type).HasMaxLength(64);
+            events.Property(e => e.Source).HasConversion<string>().HasMaxLength(32);
+
+            // The sequence is a per-run stream, so it is unique within a run, not globally. This is
+            // the constraint that makes two writers computing the same next number collide in the
+            // database instead of silently interleaving. SPEC §10, §16.11, ADR-0023.
+            events.HasIndex(e => new { e.RunId, e.Sequence }).IsUnique();
         });
 
         modelBuilder.Entity<LeaseRecord>(lease =>

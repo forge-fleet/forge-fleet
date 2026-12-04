@@ -11,7 +11,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// <summary>
 /// Exercises leasing against real PostgreSQL, because the guarantees under test are the database's:
 /// the filtered unique index on the live lease, the row locks, and the fact that the lease, the
-/// transition, the epoch, and the outbox event share one commit. SPEC §11.3, §20.1, ADR-0021.
+/// transition, the epoch, and the event row share one commit. SPEC §11.3, §20.1, ADR-0021, ADR-0023.
 /// </summary>
 public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>, IAsyncLifetime
@@ -56,7 +56,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneOutboxEvent()
+    public async Task Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneEvent()
     {
         await using var db = await CreateDbContextAsync();
         await CreatePendingRunAsync(db, "run-1", Now);
@@ -80,7 +80,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         Assert.Null(lease.EndedAt);
 
         // Create wrote RunStarted; the claim must add exactly one RunLeased beside it.
-        var leased = await verify.Outbox.Where(o => o.EventType == "RunLeased").ToListAsync();
+        var leased = await verify.AgentEvents.Where(e => e.Type == "RunLeased").ToListAsync();
         var only = Assert.Single(leased);
         Assert.Equal("run-1", only.RunId);
     }
@@ -96,24 +96,24 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Claim_ForcedOutboxFailure_LeavesNoLeaseNoTransitionAndNoEpochAdvance()
+    public async Task Claim_ForcedEventFailure_LeavesNoLeaseNoTransitionAndNoEpochAdvance()
     {
         await using (var setup = await CreateDbContextAsync())
         {
             await setup.Database.ExecuteSqlRawAsync(
                 """
-                CREATE FUNCTION control_plane.reject_forced_lease_outbox() RETURNS trigger AS $$
+                CREATE FUNCTION control_plane.reject_forced_lease_event() RETURNS trigger AS $$
                 BEGIN
-                    IF NEW."EventType" = 'RunLeased' THEN
-                        RAISE EXCEPTION 'forced lease outbox failure';
+                    IF NEW."Type" = 'RunLeased' THEN
+                        RAISE EXCEPTION 'forced lease event failure';
                     END IF;
                     RETURN NEW;
                 END;
                 $$ LANGUAGE plpgsql;
 
-                CREATE TRIGGER reject_forced_lease_outbox
-                    BEFORE INSERT ON control_plane.outbox
-                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_lease_outbox();
+                CREATE TRIGGER reject_forced_lease_event
+                    BEFORE INSERT ON control_plane.agent_events
+                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_lease_event();
                 """);
         }
 
@@ -124,15 +124,15 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
             var store = await CreateStoreAsync();
 
             var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.ClaimAsync("worker-a", Now, default));
-            Assert.Contains("forced lease outbox failure", failure.ToString(), StringComparison.Ordinal);
+            Assert.Contains("forced lease event failure", failure.ToString(), StringComparison.Ordinal);
         }
         finally
         {
             await using var cleanup = await CreateDbContextAsync();
             await cleanup.Database.ExecuteSqlRawAsync(
                 """
-                DROP TRIGGER IF EXISTS reject_forced_lease_outbox ON control_plane.outbox;
-                DROP FUNCTION IF EXISTS control_plane.reject_forced_lease_outbox();
+                DROP TRIGGER IF EXISTS reject_forced_lease_event ON control_plane.agent_events;
+                DROP FUNCTION IF EXISTS control_plane.reject_forced_lease_event();
                 """);
         }
 
@@ -141,7 +141,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         Assert.Equal(AgentRunState.Pending, run.State);
         Assert.Equal(0, run.LeaseEpoch);
         Assert.Empty(await verify.Leases.ToListAsync());
-        Assert.Empty(await verify.Outbox.Where(o => o.EventType == "RunLeased").ToListAsync());
+        Assert.Empty(await verify.AgentEvents.Where(e => e.Type == "RunLeased").ToListAsync());
     }
 
     [Fact]
@@ -167,7 +167,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         var run = await verify.AgentRuns.SingleAsync();
         Assert.Equal(AgentRunState.Starting, run.State);
         Assert.Equal(1, run.LeaseEpoch);
-        Assert.Single(await verify.Outbox.Where(o => o.EventType == "RunLeased").ToListAsync());
+        Assert.Single(await verify.AgentEvents.Where(e => e.Type == "RunLeased").ToListAsync());
     }
 
     [Fact]

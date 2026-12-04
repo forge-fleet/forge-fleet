@@ -331,7 +331,9 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
         Assert.Single(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
-        Assert.Single(await db.Outbox.Where(o => o.RunId == RunId).ToListAsync());
+        // The run was seeded directly, so its only events are the command's: an accepted command
+        // appends exactly one event beside its row. SPEC §16.11.
+        Assert.Single(await db.AgentEvents.Where(e => e.RunId == RunId).ToListAsync());
         Assert.Equal(
             SeededRunVersion + 1,
             (await db.AgentRuns.SingleAsync(r => r.RunId == RunId)).Version);
