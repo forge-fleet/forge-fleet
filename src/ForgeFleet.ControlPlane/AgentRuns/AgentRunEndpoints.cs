@@ -60,26 +60,31 @@ public static class AgentRunEndpoints
 
         if (request is null)
         {
-            return Invalid("A run body is required.");
+            return Invalid("A run body is required.", AgentRunErrorCode.RequiredFieldMissing);
         }
 
         // A retried create must return the run it already made rather than mint a second one for the
         // attempt, so the key is required. The header is where SPEC §12.3 documents it.
         if (string.IsNullOrWhiteSpace(idempotencyKey))
         {
-            return Invalid("An 'Idempotency-Key' header is required; a retry without one cannot be recognized. SPEC §16.4.");
+            return Invalid(
+                "An 'Idempotency-Key' header is required; a retry without one cannot be recognized. SPEC §16.4.",
+                AgentRunErrorCode.RequiredFieldMissing);
         }
 
         if (request.UnknownFields is { Count: > 0 } unknown)
         {
             // Silently dropping these would let a client believe it set its own state or version,
             // or that a body-level key was honoured. SPEC §9.1, §16.3.
-            return Invalid($"Unsupported run field(s): {string.Join(", ", unknown.Keys)}.");
+            return Invalid(
+                $"Unsupported run field(s): {string.Join(", ", unknown.Keys)}.",
+                AgentRunErrorCode.UnsupportedField);
         }
 
-        // The database bounds these to the same length the Gateway uses for an attempt id, so an
-        // over-long value is refused here rather than failing on the index insert with a 500. An
-        // unsupported value is an explicit error, never a silent truncation. SPEC §16.3.
+        // Everything the store would otherwise reject deep in the insert is refused here, as an
+        // explicit error rather than a 500: a value the database cannot store is a bad request, and
+        // §16.3 rules out silently truncating it. That covers length, a control character such as a
+        // NUL the text column cannot hold, and blankness. SPEC §16.3.
         foreach (var (name, value) in new[]
         {
             (nameof(request.TaskId), request.TaskId),
@@ -87,26 +92,21 @@ public static class AgentRunEndpoints
             (nameof(request.AttemptId), request.AttemptId),
         })
         {
-            if (string.IsNullOrWhiteSpace(value))
+            if (ValidateIdentifier(name, value) is { } invalidIdentifier)
             {
-                return Invalid($"A '{name}' is required.");
-            }
-
-            if (value.Trim().Length > ControlPlaneDbContext.MaxIdentifierLength)
-            {
-                return Invalid($"'{name}' must be at most {ControlPlaneDbContext.MaxIdentifierLength} characters.");
+                return invalidIdentifier;
             }
         }
 
-        if (idempotencyKey.Trim().Length > ControlPlaneDbContext.MaxIdentifierLength)
+        if (ValidateIdentifier("Idempotency-Key", idempotencyKey) is { } invalidKey)
         {
-            return Invalid($"The 'Idempotency-Key' header must be at most {ControlPlaneDbContext.MaxIdentifierLength} characters.");
+            return invalidKey;
         }
 
         var now = timeProvider.GetUtcNow();
         if (ResolveDeadline(request, now, out var deadline) is { } deadlineError)
         {
-            return Invalid(deadlineError);
+            return Invalid(deadlineError, AgentRunErrorCode.InvalidDeadline);
         }
 
         var newRun = new NewAgentRun
@@ -297,6 +297,44 @@ public static class AgentRunEndpoints
         _ => throw new InvalidOperationException($"Unhandled rejection reason {reason}."),
     };
 
-    private static IResult Invalid(string detail) =>
-        Results.Problem(title: "Invalid run", detail: detail, statusCode: StatusCodes.Status400BadRequest);
+    /// <summary>
+    /// Checks one identifier against everything the stored column cannot take: absence, a length the
+    /// 200-character column would reject, and a control character PostgreSQL's UTF-8 text type
+    /// refuses (<c>22021</c>). Each is a <c>400</c> with a stable reason, never an unhandled <c>500</c>.
+    /// SPEC §12.3, §16.3.
+    /// </summary>
+    /// <returns>The refusal to return, or <see langword="null"/> when the value is acceptable.</returns>
+    private static IResult? ValidateIdentifier(string name, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return Invalid($"A '{name}' is required.", AgentRunErrorCode.RequiredFieldMissing);
+        }
+
+        if (value.Trim().Length > ControlPlaneDbContext.MaxIdentifierLength)
+        {
+            return Invalid(
+                $"'{name}' must be at most {ControlPlaneDbContext.MaxIdentifierLength} characters.",
+                AgentRunErrorCode.FieldTooLong);
+        }
+
+        // Judged on the trimmed value, because that is what gets stored: incidental padding is
+        // harmless, but a control character inside the identifier is not something to write.
+        var stored = value.Trim();
+        if (stored.AsSpan().IndexOfAnyInRange('\0', '\u001f') >= 0
+            || stored.Contains('\u007f', StringComparison.Ordinal))
+        {
+            return Invalid($"'{name}' must not contain control characters.", AgentRunErrorCode.InvalidCharacter);
+        }
+
+        return null;
+    }
+
+    private static IResult Invalid(string detail, AgentRunErrorCode code) =>
+        Results.Problem(
+            title: "Invalid run",
+            detail: detail,
+            statusCode: StatusCodes.Status400BadRequest,
+            extensions: Reason(code));
+
 }

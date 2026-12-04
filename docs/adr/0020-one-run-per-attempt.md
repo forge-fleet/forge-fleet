@@ -32,7 +32,10 @@ would race for one lease epoch and one namespace.
 `CreateIdempotencyKey` of the request that created it. There is no separate idempotency table.
 
 - The endpoint returns `201` plus `Location` when it inserts, and `200` with the original run when
-  the same create arrives again. A create that never created a resource must not claim one.
+  the same create arrives again and that run is still within its lifetime. A create that never
+  created a resource must not claim one. A retry whose run is already past its deadline is `409`
+  `ReplayOfExpiredRun` instead: a run's lifetime does not restart, so reviving it would hand back a
+  run the caller cannot use ([SPEC §12.3](../../SPEC.md#123-control-plane-api--agent-runs)).
 - A create for an attempt that already has a run is `409`, whether the key matches or not, unless it
   matches the stored key *and* the task and agent it was created with. Only then is it a replay.
 - A replay is answered from the stored row **before** the request's own deadline is judged. A late
@@ -68,6 +71,11 @@ a lease decision in the endpoint that owns no lease.
   Gateway's `AttemptId` width, so the two services agree on what an attempt id is and an id the
   Control Plane accepts can be minted a token. It also keeps a unique-index btree row well under the
   2704-byte limit, so an over-long id is a `400` rather than a `500` from deep in the insert.
+- Everything the stored column cannot take is refused **before** the store, with a stable
+  `AgentRunErrorCode`: blank (`RequiredFieldMissing`), over-length (`FieldTooLong`), a control
+  character such as a NUL that PostgreSQL's UTF-8 text type rejects with `22021`
+  (`InvalidCharacter`), and an unknown body field (`UnsupportedField`). A value the database cannot
+  store is a bad request, and §16.3 rules out silently truncating it.
 - A request may ask for at most 90 minutes of lifetime (`MaxRunLifetime`), refused rather than
   clamped: silently shortening it would run the attempt for less time than the caller planned. 90
   minutes is the illustrative `execution.maxDurationSeconds` of §16.9 and the local deadline of
