@@ -24,7 +24,7 @@ public sealed class WorkerRegistrationRaceBarrier(int participants) : SaveChange
         {
             // Both callers reach this line only after their own read, so neither can have seen the
             // other's insert. The database then decides which one loses on the primary key.
-            _barrier.SignalAndWait(ReleaseTimeout);
+            _barrier.SignalAndWait(ReleaseTimeout, cancellationToken);
         }
 
         return ValueTask.FromResult(result);

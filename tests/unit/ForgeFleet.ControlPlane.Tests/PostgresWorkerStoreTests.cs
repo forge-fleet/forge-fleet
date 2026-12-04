@@ -178,7 +178,8 @@ public sealed class PostgresWorkerStoreTests(PostgresFixture fixture)
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var registration = Task.Run(() => store.RegisterAsync("worker-a", Ready(), Now.AddSeconds(1), timeout.Token));
 
-        var reachedSave = await Task.WhenAny(pause.Reached, Task.Delay(TimeSpan.FromSeconds(1))) == pause.Reached;
+        using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var reachedSave = await Task.WhenAny(pause.Reached, Task.Delay(Timeout.InfiniteTimeSpan, probe.Token)) == pause.Reached;
 
         await held.RollbackAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration);

@@ -52,8 +52,16 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
         (await client.SendAsync(request)).EnsureSuccessStatusCode();
     }
 
+    private static readonly string[] Kubernetes = ["kubernetes"];
+
+    private static readonly string[] BadCapability = ["bad\u0000cap"];
+
+    private static readonly string[] OverLongCapability = [new string('c', ControlPlaneDbContext.MaxIdentifierLength + 1)];
+
+    private static readonly string[] BlankCapability = ["kubernetes", " "];
+
     private Task<HttpResponseMessage> RegisterAsync(object? body = null, string? workerId = null) =>
-        _client.PutAsJsonAsync($"/v1/workers/{workerId ?? WorkerId}", body ?? new { capabilities = new[] { "kubernetes" } });
+        _client.PutAsJsonAsync($"/v1/workers/{workerId ?? WorkerId}", body ?? new { capabilities = Kubernetes });
 
     private Task<HttpResponseMessage> HeartbeatAsync(string? workerId = null) =>
         _client.PostAsync($"/v1/workers/{workerId ?? WorkerId}/heartbeat", content: null);
@@ -216,7 +224,7 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     {
         // A capability is a text[] element, so a NUL is the same 22021 the identifier rule refuses —
         // and would otherwise surface as a 500 from the insert. SPEC §16.3.
-        var response = await RegisterAsync(new { capabilities = new[] { "bad\u0000cap" } });
+        var response = await RegisterAsync(new { capabilities = BadCapability });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
@@ -226,8 +234,7 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task Register_WithAnOverLongCapability_Is400_WithFieldTooLong()
     {
-        var response = await RegisterAsync(
-            new { capabilities = new[] { new string('c', ControlPlaneDbContext.MaxIdentifierLength + 1) } });
+        var response = await RegisterAsync(new { capabilities = OverLongCapability });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
@@ -237,7 +244,7 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task Register_WithABlankCapability_Is400()
     {
-        var response = await RegisterAsync(new { capabilities = new[] { "kubernetes", " " } });
+        var response = await RegisterAsync(new { capabilities = BlankCapability });
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
