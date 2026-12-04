@@ -56,10 +56,10 @@ the include when no compiled policy exists, would make the config's shape depend
 **The verification gate asserts security properties and shows its checks discriminate.** Each
 property is asserted on `helm template`: non-root and seccomp, read-only root, capability drop,
 `hostNetwork`/`hostPID`/`hostIPC`, `hostPort`, resource limits, a digest-pinned image, no
-automounted token, a deny-by-default base, an empty-client-list policy that denies ingress, the
+auto-mounted token, a deny-by-default base, an empty-client-list policy that denies ingress, the
 internet-egress rule's shape, and ingress peers that are namespace selectors naming exactly the
 configured clients. Nine of those have a **negative control** — a deliberately broken render the
-same check must reject: automounted token, writable root, missing limit, `hostPort`, a blanket
+same check must reject: auto-mounted token, writable root, missing limit, `hostPort`, a blanket
 `allow` in the base config, root, a missing seccomp profile, `hostNetwork`, and an ingress peer of
 `{}`. The remaining assertions (digest pin, deny-by-default base text, ClusterIP, the internet
 branch) are covered by construction or by a dedicated render with non-default values rather than
