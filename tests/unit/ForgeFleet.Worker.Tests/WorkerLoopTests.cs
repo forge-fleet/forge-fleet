@@ -22,11 +22,20 @@ public sealed class WorkerLoopTests
 
     private static WorkerLease Lease() => new("lease-1", "run-1", 3, Now.AddSeconds(60));
 
-    private static WorkerLoop CreateLoop(ILeaseClient client, out AutoAdvancingTimeProvider clock)
+    private static WorkerLoop CreateLoop(ILeaseClient client, out AutoAdvancingTimeProvider clock) =>
+        CreateLoop(client, new FakeCommandClient(), out clock);
+
+    private static WorkerLoop CreateLoop(
+        ILeaseClient client,
+        ICommandClient commands,
+        out AutoAdvancingTimeProvider clock)
     {
         clock = new AutoAdvancingTimeProvider(Now);
-        return new WorkerLoop(client, Options(), clock, NullLogger<WorkerLoop>.Instance);
+        return new WorkerLoop(client, commands, Options(), clock, NullLogger<WorkerLoop>.Instance);
     }
+
+    private static WorkerCommand Command(string id, long sequence) =>
+        new(id, "run-1", sequence, Contracts.Lifecycle.AgentCommandType.Steer, Attempt: 1);
 
     /// <summary>
     /// Runs the loop until <paramref name="until"/> holds, then stops it the way the host would.
@@ -111,6 +120,91 @@ public sealed class WorkerLoopTests
         await RunUntilAsync(loop, () => client.ClaimCount >= 2);
 
         Assert.Empty(client.Released);
+    }
+
+    [Fact]
+    public async Task APulledCommand_IsAcknowledgedAsReceived_NotAsApplied()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var commands = new FakeCommandClient();
+        commands.Enqueue(new CommandPullOutcome.Pulled(
+            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+        var loop = CreateLoop(leases, commands, out _);
+
+        await RunUntilAsync(loop, () => commands.Acknowledgements.Count >= 1);
+
+        // Nothing applies a command yet, so the honest status is Acknowledged. Reporting Applied would
+        // claim an adapter confirmation that does not exist. SPEC §12.3, §16.4.
+        var acknowledged = Assert.Single(commands.Acknowledgements);
+        Assert.Equal("cmd-1", acknowledged.CommandId);
+        Assert.False(acknowledged.Applied);
+    }
+
+    [Fact]
+    public async Task TheCursorAdvancesOnlyPastWhatWasAcknowledged()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var commands = new FakeCommandClient();
+        commands.Enqueue(
+            new CommandPullOutcome.Pulled(
+                new CommandBatch([Command("cmd-1", 1), Command("cmd-2", 2)], NextSequence: 2, HasMore: false)));
+
+        var loop = CreateLoop(leases, commands, out _);
+        await RunUntilAsync(loop, () => commands.PullCount >= 2);
+
+        // The first pull starts at zero; the next carries the last acknowledged sequence, so a command
+        // that was acknowledged is not offered again. SPEC §16.4.
+        Assert.Equal(0, commands.PullCursors[0]);
+        Assert.Equal(2, commands.PullCursors[1]);
+        Assert.Equal(["cmd-1", "cmd-2"], commands.Acknowledgements.Select(a => a.CommandId));
+    }
+
+    [Fact]
+    public async Task AFencedPull_DropsTheLease_SoTheLoopDoesNotKeepActingOnIt()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var commands = new FakeCommandClient();
+        commands.Enqueue(new CommandPullOutcome.Fenced());
+
+        var loop = CreateLoop(leases, commands, out _);
+        await RunUntilAsync(loop, () => leases.ClaimCount >= 2);
+
+        // A fenced pull is the Control Plane saying this worker no longer holds the run; shutdown must
+        // then have nothing to release. SPEC §11.3.
+        Assert.Empty(leases.Released);
+        Assert.Empty(commands.Acknowledgements);
+    }
+
+    [Fact]
+    public async Task AnUnacknowledgedCommand_IsPulledAgain_InsteadOfSkipped()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var commands = new FakeCommandClient { AcknowledgementOutcome = CommandAcknowledgementOutcome.Unavailable };
+        commands.Enqueue(new CommandPullOutcome.Pulled(
+            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+
+        var loop = CreateLoop(leases, commands, out _);
+        await RunUntilAsync(loop, () => commands.PullCount >= 2);
+
+        // The acknowledgement did not record, so the cursor must stay behind the command: at-least-once
+        // means it is re-offered, not lost. SPEC §16.4.
+        Assert.Equal(0, commands.PullCursors[1]);
+    }
+
+    [Fact]
+    public async Task NoCommandsArePulled_WhileNoLeaseIsHeld()
+    {
+        var leases = new FakeLeaseClient();
+        var commands = new FakeCommandClient();
+        var loop = CreateLoop(leases, commands, out _);
+
+        await RunUntilAsync(loop, () => leases.ClaimCount >= 2);
+
+        Assert.Equal(0, commands.PullCount);
     }
 
     [Fact]

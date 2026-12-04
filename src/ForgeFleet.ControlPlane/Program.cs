@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using ForgeFleet.ControlPlane.AgentRuns;
+using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.Shared;
@@ -47,6 +48,10 @@ builder.Services
         "ControlPlane:Lease:LeaseDuration must be positive, or every granted lease would be born lapsed.");
 builder.Services.AddScoped<ILeaseStore, PostgresLeaseStore>();
 
+// Command delivery: the worker pulls the commands for a run it leases and reports back what it
+// received. This makes SPEC §16.4 steps 1-2 real; acting on the command is a later step. ADR-0022.
+builder.Services.AddScoped<ICommandDeliveryStore, PostgresCommandDeliveryStore>();
+
 var app = builder.Build();
 
 app.UseAuthentication();
@@ -56,6 +61,7 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
 app.MapLeaseEndpoints();
+app.MapCommandDeliveryEndpoints();
 
 app.InitializeDatabase();
 
