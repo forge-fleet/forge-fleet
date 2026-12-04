@@ -1,5 +1,6 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Llm;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,10 +27,28 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// attempt" a database guarantee rather than an endpoint convention. SPEC §16.4.
 /// </para>
 /// </remarks>
-public sealed class PostgresAgentRunStore(
-    ControlPlaneDbContext db,
-    ILogger<PostgresAgentRunStore> logger) : IAgentRunStore
+public sealed class PostgresAgentRunStore : IAgentRunStore
 {
+    private readonly ControlPlaneDbContext db;
+    private readonly ILogger<PostgresAgentRunStore> logger;
+    private readonly ILifecycleGatewayClient gateway;
+
+    public PostgresAgentRunStore(
+        ControlPlaneDbContext db,
+        ILogger<PostgresAgentRunStore> logger)
+        : this(db, logger, new DisabledLifecycleGatewayClient())
+    {
+    }
+
+    public PostgresAgentRunStore(
+        ControlPlaneDbContext db,
+        ILogger<PostgresAgentRunStore> logger,
+        ILifecycleGatewayClient gateway)
+    {
+        this.db = db;
+        this.logger = logger;
+        this.gateway = gateway;
+    }
     public async Task<CommandSubmission> SubmitAsync(
         AgentCommand command,
         DateTimeOffset now,
@@ -92,7 +111,51 @@ public sealed class PostgresAgentRunStore(
 
         var run = runRecord.ToDomain();
         var nextSequence = await NextSequenceAsync(command.RunId, cancellationToken);
-        var result = AgentCommandApplier.Apply(run, command.WithSequence(nextSequence), null, now);
+        var sequencedCommand = command.WithSequence(nextSequence);
+        CommandApplyResult result;
+        if (sequencedCommand.Type == AgentCommandType.ExtendBudget
+            && sequencedCommand.BudgetExtension is { } extension
+            && gateway is not DisabledLifecycleGatewayClient)
+        {
+            bool extended;
+            try
+            {
+                extended = await gateway.ExtendBudgetAsync(
+                    run.AttemptId,
+                    extension.InputTokenLimit,
+                    extension.OutputTokenLimit,
+                    extension.RequestLimit,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                logger.LogWarning(ex, "Gateway unreachable while extending budget for attempt {AttemptId}.", run.AttemptId);
+                return new CommandSubmission(
+                    CommandSubmissionStatus.GatewayFailure,
+                    null,
+                    "The LLM Gateway was unreachable while extending the budget.");
+            }
+            if (!extended)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return new CommandSubmission(
+                    CommandSubmissionStatus.GatewayFailure,
+                    null,
+                    "The LLM Gateway refused or failed the budget extension.");
+            }
+
+            result = AgentCommandApplier.ApplyValidatedBudgetExtension(
+                run,
+                sequencedCommand,
+                null,
+                now,
+                extension);
+        }
+        else
+        {
+            result = AgentCommandApplier.Apply(run, sequencedCommand, null, now);
+        }
 
         if (result is CommandApplyResult.Conflict)
         {
@@ -104,11 +167,105 @@ public sealed class PostgresAgentRunStore(
                 new CommandAcceptance(command.CommandId, command.RunId, result, nextSequence));
         }
 
+        var finalizationCredential = (MintedCredential?)null;
+        var credentialRevoked = false;
+        var credentialScope = (GrantScope?)null;
+        if (result is CommandApplyResult.Applied applied
+            && gateway is not DisabledLifecycleGatewayClient)
+        {
+            if (applied.NewState == AgentRunState.Finalizing)
+            {
+                bool revoked;
+                MintedCredential? finalization;
+                try
+                {
+                    revoked = await gateway.RevokeAsync(run.AttemptId, GrantScope.Ordinary, cancellationToken);
+                    finalization = revoked
+                        ? await gateway.MintAsync(run.AttemptId, GrantScope.Finalization, cancellationToken)
+                        : null;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    logger.LogWarning(ex, "Gateway unreachable during finalization for attempt {AttemptId}.", run.AttemptId);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The LLM Gateway was unreachable while changing finalization access.");
+                }
+
+                if (!revoked)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The LLM Gateway could not revoke the ordinary credential before finalization.");
+                }
+
+                if (finalization is null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The ordinary credential was revoked, but the LLM Gateway could not mint the finalization credential.");
+                }
+                finalizationCredential = finalization;
+                credentialRevoked = true;
+                credentialScope = GrantScope.Ordinary;
+            }
+            else if (applied.NewState is AgentRunState.Terminating
+                or AgentRunState.Checkpointing
+                or AgentRunState.Finished)
+            {
+                bool revoked;
+                try
+                {
+                    revoked = await gateway.RevokeAsync(run.AttemptId, null, cancellationToken);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    logger.LogWarning(ex, "Gateway unreachable while revoking attempt {AttemptId}.", run.AttemptId);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The LLM Gateway was unreachable while revoking attempt credentials.");
+                }
+
+                if (!revoked)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The LLM Gateway could not revoke the attempt credentials before ending access.");
+                }
+                credentialRevoked = true;
+            }
+        }
+
         runRecord.Version = run.Version;
         runRecord.State = run.State;
         runRecord.Outcome = run.Outcome;
         runRecord.StartedAt = run.StartedAt;
         runRecord.FinishedAt = run.FinishedAt;
+        if (sequencedCommand.BudgetExtension is { } appliedExtension)
+        {
+            runRecord.CredentialRequestLimit = appliedExtension.RequestLimit;
+            runRecord.CredentialMaxConcurrentRequests = appliedExtension.MaxConcurrentRequests;
+            runRecord.CredentialInputTokenLimit = appliedExtension.InputTokenLimit;
+            runRecord.CredentialOutputTokenLimit = appliedExtension.OutputTokenLimit;
+        }
+        if (finalizationCredential is not null)
+        {
+            runRecord.CredentialExpiresAt = finalizationCredential.ExpiresAt;
+            runRecord.CredentialRequestLimit = finalizationCredential.RequestLimit;
+            runRecord.CredentialMaxConcurrentRequests = finalizationCredential.MaxConcurrentRequests;
+            runRecord.CredentialInputTokenLimit = finalizationCredential.InputTokenLimit;
+            runRecord.CredentialOutputTokenLimit = finalizationCredential.OutputTokenLimit;
+        }
 
         var record = CommandRecord.FromDomain(command.WithSequence(nextSequence), result, nextSequence);
         db.Commands.Add(record);
@@ -134,6 +291,23 @@ public sealed class PostgresAgentRunStore(
                 state = run.State.ToString(),
                 reason = record.ConflictReason?.ToString() ?? record.RejectionReason?.ToString(),
             });
+        if (credentialRevoked)
+        {
+            AgentEventLog.Append(
+                db,
+                command.RunId,
+                eventSequence + 1,
+                AgentEventNames.CredentialRevoked,
+                AgentEventSource.Observed,
+                now,
+                new
+                {
+                    commandId = record.CommandId,
+                    runId = record.RunId,
+                    attemptId = run.AttemptId,
+                    scope = credentialScope?.ToString(),
+                });
+        }
 
         try
         {

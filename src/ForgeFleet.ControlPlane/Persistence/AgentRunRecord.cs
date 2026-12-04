@@ -34,6 +34,11 @@ public sealed class AgentRunRecord
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }
+    public DateTimeOffset? CredentialExpiresAt { get; set; }
+    public int? CredentialRequestLimit { get; set; }
+    public int? CredentialMaxConcurrentRequests { get; set; }
+    public long? CredentialInputTokenLimit { get; set; }
+    public long? CredentialOutputTokenLimit { get; set; }
 
     /// <summary>
     /// The idempotency key of the request that created this row. Stored on the run rather than in a

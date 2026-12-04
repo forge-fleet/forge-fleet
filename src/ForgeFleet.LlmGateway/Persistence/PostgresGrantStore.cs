@@ -419,6 +419,66 @@ public sealed class PostgresGrantStore(
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> ExtendBudgetAsync(
+        string attemptId,
+        long inputTokenLimit,
+        long outputTokenLimit,
+        int requestLimit,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var grants = await db.Grants
+            .FromSql($"""
+                SELECT * FROM llm_gateway.llm_grants
+                WHERE "AttemptId" = {attemptId} AND "RevokedAt" IS NULL
+                ORDER BY "TokenHash"
+                FOR UPDATE
+                """)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (grants.Count == 0)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        foreach (var grant in grants)
+        {
+            var budget = grant.ToBudget();
+            var committedInput = budget.ActualInputTokens + budget.UnknownInputTokens + budget.OutstandingInputReservations;
+            var committedOutput = budget.ActualOutputTokens + budget.UnknownOutputTokens + budget.OutstandingOutputReservations;
+            var committedRequests = budget.ActualRequests + budget.OutstandingRequestReservations;
+
+            if (inputTokenLimit < committedInput
+                || outputTokenLimit < committedOutput
+                || requestLimit < committedRequests)
+            {
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+
+            grant.InputLimit = inputTokenLimit;
+            grant.OutputLimit = outputTokenLimit;
+            grant.RequestLimit = requestLimit;
+
+            var credentials = await db.Credentials
+                .Where(c => c.TokenHashOfGrant == grant.TokenHash
+                    && c.Scope == GrantScope.Ordinary.ToString())
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var credential in credentials)
+            {
+                credential.RequestLimit = requestLimit;
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
     public async Task<bool> RevokeAsync(
         string attemptId,
         GrantScope? scope,

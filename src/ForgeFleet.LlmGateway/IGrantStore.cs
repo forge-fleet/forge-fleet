@@ -96,4 +96,11 @@ public interface IGrantStore
         GrantScope? scope,
         DateTimeOffset revokedAt,
         CancellationToken cancellationToken);
+
+    Task<bool> ExtendBudgetAsync(
+        string attemptId,
+        long inputTokenLimit,
+        long outputTokenLimit,
+        int requestLimit,
+        CancellationToken cancellationToken);
 }

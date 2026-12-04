@@ -13,14 +13,28 @@ public sealed record LeaseResponse(
     string WorkerId,
     long LeaseEpoch,
     DateTimeOffset ExpiresAt,
-    DateTimeOffset HeartbeatAt)
+    DateTimeOffset HeartbeatAt,
+    string? AttemptToken,
+    DateTimeOffset? CredentialExpiresAt,
+    int? CredentialRequestLimit,
+    int? CredentialMaxConcurrentRequests,
+    long? CredentialInputTokenLimit,
+    long? CredentialOutputTokenLimit)
 {
-    public static LeaseResponse FromDomain(Lease lease) => new(
+    public static LeaseResponse FromDomain(LeaseClaim.Granted granted) => FromDomain(granted.Lease, granted);
+
+    public static LeaseResponse FromDomain(Lease lease, LeaseClaim.Granted? credential = null) => new(
         lease.LeaseId,
         lease.RunId,
         lease.AttemptId,
         lease.WorkerId,
         lease.LeaseEpoch,
         lease.ExpiresAt,
-        lease.HeartbeatAt);
+        lease.HeartbeatAt,
+        credential?.CredentialToken,
+        credential?.CredentialExpiresAt,
+        credential?.CredentialRequestLimit,
+        credential?.CredentialMaxConcurrentRequests,
+        credential?.CredentialInputTokenLimit,
+        credential?.CredentialOutputTokenLimit);
 }

@@ -111,6 +111,14 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         CancellationToken cancellationToken) =>
         grants.RevokeAsync(attemptId, scope, time.GetUtcNow(), cancellationToken);
 
+    public Task<bool> ExtendBudgetAsync(
+        string attemptId,
+        long inputTokenLimit,
+        long outputTokenLimit,
+        int requestLimit,
+        CancellationToken cancellationToken) =>
+        grants.ExtendBudgetAsync(attemptId, inputTokenLimit, outputTokenLimit, requestLimit, cancellationToken);
+
     private static int Clamp(int? requested, int minimum, int maximum) =>
         Math.Clamp(requested ?? maximum, minimum, maximum);
 

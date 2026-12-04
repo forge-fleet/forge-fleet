@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
@@ -31,6 +32,31 @@ else
 }
 
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services
+    .AddOptions<GatewayOptions>()
+    .Bind(builder.Configuration.GetSection(GatewayOptions.SectionName))
+    .Validate(
+        options => !options.Enabled || (!string.IsNullOrWhiteSpace(options.BaseUrl) && !string.IsNullOrWhiteSpace(options.OperatorToken)),
+        "LlmGateway:Enabled=true requires LlmGateway:BaseUrl and LlmGateway:OperatorToken.");
+var gatewayOptions = builder.Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>() ?? new GatewayOptions();
+if (gatewayOptions.Enabled)
+{
+    if (!Uri.TryCreate(gatewayOptions.BaseUrl, UriKind.Absolute, out var gatewayBaseUri))
+    {
+        throw new InvalidOperationException("LlmGateway:BaseUrl must be an absolute URI when credential minting is enabled.");
+    }
+
+    builder.Services.AddSingleton(gatewayOptions);
+    builder.Services.AddSingleton(sp =>
+        new HttpClient { BaseAddress = gatewayBaseUri, Timeout = TimeSpan.FromSeconds(10) });
+    builder.Services.AddScoped<ILifecycleGatewayClient>(sp =>
+        new HttpLifecycleGatewayClient(sp.GetRequiredService<HttpClient>(), gatewayOptions));
+}
+else
+{
+    builder.Services.AddSingleton(new GatewayOptions());
+    builder.Services.AddScoped<ILifecycleGatewayClient, DisabledLifecycleGatewayClient>();
+}
 builder.Services.AddDbContext<ControlPlaneDbContext>(options =>
     options
         .UseNpgsql(

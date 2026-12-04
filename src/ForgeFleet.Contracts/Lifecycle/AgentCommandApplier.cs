@@ -64,6 +64,61 @@ public static class AgentCommandApplier
         return Decide(run, command, now);
     }
 
+    public static CommandApplyResult ApplyValidatedBudgetExtension(
+        AgentRun run,
+        AgentCommand command,
+        CommandDecision? prior,
+        DateTimeOffset now,
+        BudgetExtension extension)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(extension);
+
+        if (!string.Equals(run.RunId, command.RunId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Command '{command.CommandId}' targets run '{command.RunId}', not '{run.RunId}'.",
+                nameof(command));
+        }
+
+        if (prior is not null)
+        {
+            return Replay(prior, command);
+        }
+
+        if (command.Type != AgentCommandType.ExtendBudget)
+        {
+            return Decide(run, command, now);
+        }
+
+        if (extension.InputTokenLimit < 1
+            || extension.OutputTokenLimit < 1
+            || extension.RequestLimit < 1
+            || extension.MaxConcurrentRequests < 1)
+        {
+            return new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented);
+        }
+
+        if (command.ExpectedRunVersion != run.Version)
+        {
+            return new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch);
+        }
+
+        if (command.IsExpired(now))
+        {
+            return new CommandApplyResult.Rejected(CommandRejectionReason.Expired);
+        }
+
+        if (!command.IsAcceptableIn(run.State))
+        {
+            return new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState);
+        }
+
+        run.AdvanceVersion();
+        return new CommandApplyResult.Applied(run.State);
+    }
+
     /// <summary>
     /// The stored answer for a command we have already seen. Only an equivalent delivery may read
     /// it: reusing a command id or idempotency key for a different instruction would report an

@@ -23,7 +23,12 @@ public sealed record AgentRunInspectionResponse(
     DateTimeOffset CreatedAt,
     DateTimeOffset? StartedAt,
     DateTimeOffset? FinishedAt,
-    bool HasBudget)
+    bool HasBudget,
+    DateTimeOffset? CredentialExpiresAt,
+    int? CredentialRequestLimit,
+    int? CredentialMaxConcurrentRequests,
+    long? CredentialInputTokenLimit,
+    long? CredentialOutputTokenLimit)
 {
     /// <summary>
     /// <see cref="HasBudget"/> is always <see langword="false"/> today because no code attaches a
@@ -46,5 +51,10 @@ public sealed record AgentRunInspectionResponse(
         record.CreatedAt,
         record.StartedAt,
         record.FinishedAt,
-        HasBudget: false);
+        HasBudget: record.CredentialExpiresAt is not null,
+        record.CredentialExpiresAt,
+        record.CredentialRequestLimit,
+        record.CredentialMaxConcurrentRequests,
+        record.CredentialInputTokenLimit,
+        record.CredentialOutputTokenLimit);
 }

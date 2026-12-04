@@ -34,6 +34,10 @@ public sealed class SubmitCommandRequest
     public string? Message { get; init; }
     public int? GracePeriodSeconds { get; init; }
     public IReadOnlyList<FinalizationAction>? Actions { get; init; }
+    public long? InputTokenLimit { get; init; }
+    public long? OutputTokenLimit { get; init; }
+    public int? RequestLimit { get; init; }
+    public int? MaxConcurrentRequests { get; init; }
 
     /// <summary>How long the command stays deliverable. Defaults to the server's window.</summary>
     public int? ExpiresInSeconds { get; init; }

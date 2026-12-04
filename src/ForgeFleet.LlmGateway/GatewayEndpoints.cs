@@ -17,6 +17,7 @@ public static class GatewayEndpoints
     {
         endpoints.MapPost("/v1/attempt-grants", MintAsync);
         endpoints.MapDelete("/v1/attempt-grants/{attemptId}", RevokeAsync);
+        endpoints.MapPut("/v1/attempt-grants/{attemptId}/budget", ExtendBudgetAsync);
         endpoints.MapGet("/v1/usage/{attemptId}", GetUsageAsync);
         endpoints.MapPost("/v1/chat/completions", CompleteAsync);
         return endpoints;
@@ -55,6 +56,45 @@ public static class GatewayEndpoints
             // The message names policy, never a credential.
             return Results.BadRequest(new { error = ex.Message });
         }
+    }
+
+    private sealed record ExtendBudgetRequest(
+        long InputTokenLimit,
+        long OutputTokenLimit,
+        int RequestLimit);
+
+    private static async Task<IResult> ExtendBudgetAsync(
+        string attemptId,
+        ExtendBudgetRequest? request,
+        HttpRequest http,
+        IOptions<GatewayOptions> options,
+        GrantService service,
+        CancellationToken cancellationToken)
+    {
+        if (!OperatorAuthorized(http, options.Value.OperatorToken))
+        {
+            return Results.Problem(
+                title: "Operator credential required",
+                detail: "Changing attempt budget needs the Gateway operator credential.",
+                statusCode: StatusCodes.Status401Unauthorized);
+        }
+
+        if (request is null
+            || request.InputTokenLimit < 1
+            || request.OutputTokenLimit < 1
+            || request.RequestLimit < 1)
+        {
+            return Results.BadRequest(new { error = "A positive inputTokenLimit, outputTokenLimit, and requestLimit are required." });
+        }
+
+        return await service.ExtendBudgetAsync(
+            attemptId,
+            request.InputTokenLimit,
+            request.OutputTokenLimit,
+            request.RequestLimit,
+            cancellationToken)
+            ? Results.NoContent()
+            : Results.Conflict(new { error = "The requested ceiling is below consumed usage or outstanding reservations." });
     }
 
     private static async Task<IResult> RevokeAsync(
