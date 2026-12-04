@@ -428,6 +428,15 @@ Two rules keep delegation from costing more than it saves:
 - **Never delegate the edit you already diagnosed.** Writing the change yourself is cheaper
   than describing it to another model.
 
+## Planning the next work
+
+[.github/skills/project-manager](.github/skills/project-manager/SKILL.md) is the planning procedure:
+read [§21](SPEC.md#21-roadmap) and [§27](SPEC.md#27-contract-status) against the code, write each issue
+with the evidence that it is next, and record ordering with GitHub's native issue dependencies
+(`POST /issues/{n}/dependencies/blocked_by`, which takes the blocker's database `id` and a typed
+`-F`). A dependency means the blocked issue cannot be *finished* without the blocker — not that two
+issues touch the same files. Record the reason in the issue body; the sidebar shows only the link.
+
 ## Reviewing a pull request
 
 [.github/skills/pr-review](.github/skills/pr-review/SKILL.md) is the review procedure: run the same
