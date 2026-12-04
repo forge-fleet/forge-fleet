@@ -37,9 +37,12 @@ public sealed class FakeWorkerClient : IWorkerClient
         // A successful registration reports the state the platform assigns. Once an Unready row exists
         // the platform keeps it, so a registration that would have cleared it still answers Unready,
         // and a test can pin that even asking again does not help. ADR-0025.
-        var assigned = Outcome is WorkerRegistrationOutcome.Registered && Unready
-            ? WorkerState.Unready
-            : (Outcome is WorkerRegistrationOutcome.Registered ? RegistrationState : WorkerState.Unready);
+        var assigned = WorkerState.Unready;
+
+        if (Outcome is WorkerRegistrationOutcome.Registered && !Unready)
+        {
+            assigned = RegistrationState;
+        }
 
         return Task.FromResult(new RegistrationResult(Outcome, assigned));
     }
