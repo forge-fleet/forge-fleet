@@ -47,10 +47,11 @@ public static class WorkerEndpoints
         }
 
         // The id is the primary key of a bounded column, so a value the database cannot store is a bad
-        // request here rather than a 500 from the insert. SPEC §12.3, §16.3.
-        if (ValidateWorkerId(workerId) is { } invalidId)
+        // request here rather than a 500 from the insert. The normalized form is what is stored and what
+        // identity was compared on, so padding cannot slip a longer value past the column. SPEC §12.3.
+        if (NormalizeWorkerId(workerId, out var invalidId) is not { } normalizedWorkerId)
         {
-            return invalidId;
+            return invalidId!;
         }
 
         if (request?.UnknownFields is { Count: > 0 } unknown)
@@ -72,24 +73,26 @@ public static class WorkerEndpoints
                 StatusCodes.Status400BadRequest);
         }
 
+        // A capability is stored as a text[] element, so it is subject to the same column rules as an
+        // identifier: a NUL is a 22021 the insert would surface as a 500. Judged here, as the run API
+        // already does for its identifiers (SPEC §16.3).
         var capabilities = request?.Capabilities ?? [];
-        if (capabilities.Any(string.IsNullOrWhiteSpace))
+        if (ValidateCapabilities(capabilities) is { } invalidCapability)
         {
-            return Problem(
-                "A capability name must be non-blank; omit the list to advertise nothing.",
-                WorkerErrorCode.InvalidRequest,
-                StatusCodes.Status400BadRequest);
+            return invalidCapability;
         }
 
         var registration = new WorkerRegistration
         {
             State = state,
-            Capabilities = capabilities,
+            // Store the normalized form so a padded name and its trimmed form are one capability and
+            // the array holds exactly what was validated.
+            Capabilities = [.. capabilities.Select(c => IdentifierRules.Normalize(c, out _)!)],
             EgressPolicyRevision = request?.EgressPolicyRevision,
         };
 
         var (stored, created) = await store.RegisterAsync(
-            workerId,
+            normalizedWorkerId,
             registration,
             timeProvider.GetUtcNow(),
             cancellationToken);
@@ -118,7 +121,14 @@ public static class WorkerEndpoints
             return refusal;
         }
 
-        var stored = await store.HeartbeatAsync(workerId, timeProvider.GetUtcNow(), cancellationToken);
+        // A heartbeat never creates a row, so a value that could never have been registered is refused
+        // on the same rule rather than looked up under a form the store would never have written.
+        if (NormalizeWorkerId(workerId, out var invalidId) is not { } normalizedWorkerId)
+        {
+            return invalidId!;
+        }
+
+        var stored = await store.HeartbeatAsync(normalizedWorkerId, timeProvider.GetUtcNow(), cancellationToken);
 
         return stored is null
             ? Problem(
@@ -144,14 +154,33 @@ public static class WorkerEndpoints
             return refusal;
         }
 
-        await store.DeregisterAsync(workerId, cancellationToken);
+        if (NormalizeWorkerId(workerId, out var invalidId) is not { } normalizedWorkerId)
+        {
+            return invalidId!;
+        }
+
+        await store.DeregisterAsync(normalizedWorkerId, cancellationToken);
         return Results.NoContent();
     }
 
-    private static IResult? ValidateWorkerId(string workerId) =>
-        IdentifierRules.Check(workerId) switch
+    /// <summary>
+    /// The stored form of the path id, or the refusal when it is unacceptable. Identity is checked raw
+    /// by <see cref="WorkerIdentity"/> before this runs, so a padded path is already <c>403</c>; this
+    /// still normalizes defence-in-depth and enforces the column width on the raw value, so no route
+    /// can store something the column would reject. SPEC §12.3, §16.3.
+    /// </summary>
+    private static string? NormalizeWorkerId(string rawWorkerId, out IResult? refusal)
+    {
+        refusal = null;
+        var normalized = IdentifierRules.Normalize(rawWorkerId, out var problem);
+
+        if (normalized is not null)
         {
-            null => null,
+            return normalized;
+        }
+
+        refusal = problem switch
+        {
             IdentifierProblem.TooLong => Problem(
                 $"A worker id must be at most {Persistence.ControlPlaneDbContext.MaxIdentifierLength} characters.",
                 WorkerErrorCode.FieldTooLong,
@@ -165,8 +194,46 @@ public static class WorkerEndpoints
                 "A worker id is required.",
                 WorkerErrorCode.InvalidRequest,
                 StatusCodes.Status400BadRequest),
-            var problem => throw new InvalidOperationException($"Unhandled identifier problem {problem}."),
+            var other => throw new InvalidOperationException($"Unhandled identifier problem {other}."),
         };
+
+        return null;
+    }
+
+    /// <summary>
+    /// Refuses a capability the stored <c>text[]</c> cannot hold. Blank is meaningless rather than
+    /// harmful; a control character is a <c>22021</c> the insert would surface as a <c>500</c>; an
+    /// over-long name is a <c>22001</c> — all refused at the edge with a stable reason. SPEC §16.3.
+    /// </summary>
+    private static IResult? ValidateCapabilities(IReadOnlyList<string> capabilities)
+    {
+        foreach (var capability in capabilities)
+        {
+            if (IdentifierRules.Normalize(capability, out var problem) is not null)
+            {
+                continue;
+            }
+
+            return problem switch
+            {
+                IdentifierProblem.Missing => Problem(
+                    "A capability name must be non-blank; omit the list to advertise nothing.",
+                    WorkerErrorCode.InvalidRequest,
+                    StatusCodes.Status400BadRequest),
+                IdentifierProblem.ControlCharacter => Problem(
+                    "A capability name must not contain control characters.",
+                    WorkerErrorCode.InvalidCharacter,
+                    StatusCodes.Status400BadRequest),
+                IdentifierProblem.TooLong => Problem(
+                    $"A capability name must be at most {Persistence.ControlPlaneDbContext.MaxIdentifierLength} characters.",
+                    WorkerErrorCode.FieldTooLong,
+                    StatusCodes.Status400BadRequest),
+                var other => throw new InvalidOperationException($"Unhandled identifier problem {other}."),
+            };
+        }
+
+        return null;
+    }
 
     private static IResult Problem(string detail, WorkerErrorCode code, int statusCode) =>
         Results.Problem(

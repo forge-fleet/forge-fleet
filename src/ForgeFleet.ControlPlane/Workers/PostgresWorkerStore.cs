@@ -54,7 +54,13 @@ public sealed class PostgresWorkerStore(
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var record = await db.Workers.FirstOrDefaultAsync(w => w.WorkerId == workerId, cancellationToken);
+        // The sticky-Unready and refresh decisions are made from this read, so it takes the row lock:
+        // two registrations for one worker must not each read the old state and overwrite the other's
+        // write. The missing-row case needs no lock — the primary key decides that race and the retry
+        // resolves it. SPEC §7, ADR-0011, ADR-0025.
+        var record = await db.Workers
+            .FromSql($"""SELECT * FROM control_plane.workers WHERE "WorkerId" = {workerId} FOR UPDATE""")
+            .SingleOrDefaultAsync(cancellationToken);
         var created = record is null;
 
         if (record is null)

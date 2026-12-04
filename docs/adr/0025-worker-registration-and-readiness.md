@@ -69,7 +69,9 @@ ready", because a configuration that can never be satisfied should fail loudly a
 A heartbeat moves liveness and **nothing else**: it never clears `Draining` (that would cancel a
 shutdown) and never revives an `Unready` worker.
 
-A fresh registration is the one path that changes the declared state — with a deliberate exception:
+A fresh registration is the one path that changes the declared state, and its read-modify-write takes
+the row lock (`FOR UPDATE`) so it cannot decide from state a concurrent platform writer has already
+replaced — the lost update [AGENTS.md](../../AGENTS.md) rule 4 forbids. With a deliberate exception:
 **`Unready` is sticky against anything a worker can send.** A refresh sets the state to the
 registration's unless the stored row is already `Unready`, in which case it keeps the verdict and only
 moves the heartbeat. That closes the hole this ADR would otherwise leave: refusing `Unready` on
@@ -151,7 +153,13 @@ back and leaves the registry.
 - `AnUnreadyVerdict_IsSticky_AgainstBothARefreshAndABeat` — the party the gate refused cannot clear it
   with an ordinary registration or a heartbeat.
 - `IdentifierRulesTests` and `Register_WithAnOverLongWorkerId_Is400_WithFieldTooLong` — a worker id the
-  column cannot store is a `400`, not an unhandled `500`.
+  column cannot store is a `400`, not an unhandled `500`; the rule judges the raw value, so padding
+  cannot carry an id past the width, and the same rule bounds a capability name
+  (`Register_WithAControlCharacterInACapability_Is400...`, `Register_WithAnOverLongCapability_Is400...`).
+- `ARefresh_TakesTheRowLock_SoItsReadCannotGoStale` — a refresh reads under `FOR UPDATE`, so it cannot
+  decide from state a concurrent platform verdict has already replaced. Removing the lock fails it.
+- `ControlPlaneWorkerClientTests` — a 2xx body whose `state` is absent, unknown, or numeric is
+  `Refused`, never "Ready by default", and a state of `Unready` is not permission to claim.
 - `Deregister_RemovesTheRow_AndIsIdempotent` — a shutdown that repeats itself is not an error.
 - `ARegistration_DoesNotWriteAnAgentEvent` — pins the recorded gap.
 

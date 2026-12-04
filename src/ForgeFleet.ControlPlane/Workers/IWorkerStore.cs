@@ -10,8 +10,9 @@ namespace ForgeFleet.ControlPlane.Workers;
 /// <remarks>
 /// A read-then-write is one call, never a getter plus a setter, for the same reason
 /// <c>ILeaseStore</c> is operation-shaped: two Control Plane instances must be able to serve one
-/// worker without either losing the other's write, so the upsert is a single statement inside one
-/// transaction (ADR-0011, ADR-0025).
+/// worker without either losing the other's write. A refresh takes the worker's row lock for its
+/// read, so the state it decides from cannot be changed by a concurrent writer before its own write
+/// commits (ADR-0011, ADR-0025).
 /// </remarks>
 public interface IWorkerStore
 {
