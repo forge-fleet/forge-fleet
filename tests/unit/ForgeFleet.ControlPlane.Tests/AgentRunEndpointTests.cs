@@ -133,7 +133,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
 
         var problem = await second.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("AttemptAlreadyHasRun", problem!["reason"]!.GetValue<string>());
+        Assert.NotNull(problem);
+        Assert.Equal("AttemptAlreadyHasRun", problem["reason"]?.GetValue<string>());
 
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -213,7 +214,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("DeadlineNotInFuture", problem!["reason"]!.GetValue<string>());
+        Assert.NotNull(problem);
+        Assert.Equal("DeadlineNotInFuture", problem["reason"]?.GetValue<string>());
     }
 
     [Fact]
@@ -234,7 +236,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Contains("state", problem!["detail"]!.GetValue<string>());
+        Assert.NotNull(problem);
+        Assert.Contains("state", problem["detail"]?.GetValue<string>());
     }
 
     [Fact]
@@ -347,7 +350,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         // Same key, an expired run: a conflict with an explanation, never a silently revived run.
         Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
         var problem = await replay.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("ReplayOfExpiredRun", problem!["reason"]!.GetValue<string>());
+        Assert.NotNull(problem);
+        Assert.Equal("ReplayOfExpiredRun", problem["reason"]?.GetValue<string>());
     }
 
     [Fact]
@@ -371,7 +375,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("RunNotFound", problem!["reason"]!.GetValue<string>());
+        Assert.NotNull(problem);
+        Assert.Equal("RunNotFound", problem["reason"]?.GetValue<string>());
     }
 
     [Fact]
