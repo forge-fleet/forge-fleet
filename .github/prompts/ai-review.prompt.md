@@ -24,8 +24,9 @@ non-interactively in CI.
    A red gate is the first finding.
 4. Trace each claim in the pull request body to a test that would fail without the change.
 5. Post one comment on the pull request with `gh pr comment "$PR_NUMBER" --body-file <file>`.
-   Begin the comment with the exact heading `## AI review` so the workflow can detect that
-   you posted it.
+   Posting the comment **is** the deliverable: the workflow treats a successful run as
+   "the review exists" and never posts on your behalf. Write the body to a file under
+   `$RUNNER_TEMP`, not in the checkout.
 
 ## Hard rules
 
