@@ -45,19 +45,22 @@ public static class LeaseEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
+        // Canonical, so the id the readiness read and the claim use is the same string the worker
+        // registered (and heartbeat, and may deregister) under. A padded id is a diagnosable 400 here
+        // rather than a 409 that looks like the worker was never registered. SPEC §9.1, ADR-0025.
+        if (WorkerIdentity.AuthorizeCanonical(user, workerId, out var authorizedWorkerId) is { } refusal)
         {
             return refusal;
         }
 
         var now = timeProvider.GetUtcNow();
-        var readiness = await workers.ReadinessAsync(workerId, now, cancellationToken);
+        var readiness = await workers.ReadinessAsync(authorizedWorkerId, now, cancellationToken);
         if (readiness is not WorkerReadiness.Ready)
         {
-            return NotReady(workerId, readiness);
+            return NotReady(authorizedWorkerId, readiness);
         }
 
-        var claim = await store.ClaimAsync(workerId, now, cancellationToken);
+        var claim = await store.ClaimAsync(authorizedWorkerId, now, cancellationToken);
 
         return claim switch
         {

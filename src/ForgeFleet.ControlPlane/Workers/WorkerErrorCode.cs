@@ -35,4 +35,11 @@ public enum WorkerErrorCode
     /// reason as <see cref="FieldTooLong"/>. SPEC §16.3.
     /// </summary>
     InvalidCharacter,
+
+    /// <summary>
+    /// The worker id has leading or trailing whitespace. The id is the caller's identity and is
+    /// compared exactly, so trimming it for storage would make <c>"w"</c> and <c>" w "</c> two
+    /// identities addressing one row. SPEC §9.1.
+    /// </summary>
+    NonCanonicalWorkerId,
 }

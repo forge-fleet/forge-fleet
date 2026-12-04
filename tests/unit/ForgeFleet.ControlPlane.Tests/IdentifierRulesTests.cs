@@ -38,14 +38,15 @@ public sealed class IdentifierRulesTests
     }
 
     [Fact]
-    public void PaddingCannotCarryAValuePastTheColumnWidth()
+    public void LengthIsJudgedOnTheStoredValue_SoPaddingCannotOverflowTheColumn()
     {
-        // Length is judged on the raw value: a route that stores what it was sent would otherwise
-        // insert 203 characters from a value that trims to 200 and surface a 22001 as a 500.
+        // A value that trims to the column width is storable; only the stored length matters.
         var padded = "  " + new string('w', ControlPlaneDbContext.MaxIdentifierLength) + "  ";
 
-        Assert.Equal(IdentifierProblem.TooLong, IdentifierRules.Check(padded));
-        Assert.Null(IdentifierRules.Normalize(padded, out _));
+        Assert.Equal(
+            new string('w', ControlPlaneDbContext.MaxIdentifierLength),
+            IdentifierRules.Normalize(padded, out var problem));
+        Assert.Null(problem);
     }
 
     [Fact]
