@@ -5,4 +5,9 @@ namespace ForgeFleet.Worker;
 /// ever knows what the API told it, and it has no way to reconstruct the Control Plane's rows.
 /// SPEC §11.3.
 /// </summary>
-public sealed record WorkerLease(string LeaseId, string RunId, long LeaseEpoch, DateTimeOffset ExpiresAt);
+public sealed record WorkerLease(
+    string LeaseId,
+    string RunId,
+    long LeaseEpoch,
+    DateTimeOffset ExpiresAt,
+    string? AttemptToken = null);

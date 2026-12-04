@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204215751_TombstoneWorkerDeregistration";
+    public override string LastMigrationId => "20261204230044_CredentialLifecycleMetadata";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -90,6 +90,21 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset?>("CredentialExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("CredentialInputTokenLimit")
+                    .HasColumnType("bigint");
+
+                b.Property<int?>("CredentialMaxConcurrentRequests")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("CredentialOutputTokenLimit")
+                    .HasColumnType("bigint");
+
+                b.Property<int?>("CredentialRequestLimit")
+                    .HasColumnType("integer");
 
                 b.Property<DateTimeOffset>("Deadline")
                     .HasColumnType("timestamp with time zone");

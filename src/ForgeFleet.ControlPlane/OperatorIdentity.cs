@@ -14,4 +14,16 @@ public static class OperatorIdentity
         user.Identity is { IsAuthenticated: true }
             ? user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub") ?? user.Identity.Name
             : null;
+
+    public static bool HasCapability(ClaimsPrincipal user, string capability)
+    {
+        if (user.FindAll("capabilities").Any(c => string.Equals(c.Value, capability, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return user.FindAll("scope").Any(c =>
+            c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Any(scope => string.Equals(scope, capability, StringComparison.OrdinalIgnoreCase)));
+    }
 }

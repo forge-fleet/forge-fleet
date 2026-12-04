@@ -62,6 +62,34 @@ public static class AgentCommandEndpoints
         }
 
         var now = timeProvider.GetUtcNow();
+        BudgetExtension? budgetExtension = null;
+        if (type == AgentCommandType.ExtendBudget)
+        {
+            if (!OperatorIdentity.HasCapability(user, "budget"))
+            {
+                return Rejected(
+                    StatusCodes.Status422UnprocessableEntity,
+                    "Command rejected",
+                    "ExtendBudget requires the budget capability.",
+                    new CommandAcceptance(string.Empty, runId, new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState), 0),
+                    "BudgetCapabilityRequired");
+            }
+
+            if (request.InputTokenLimit is null
+                || request.OutputTokenLimit is null
+                || request.RequestLimit is null
+                || request.MaxConcurrentRequests is null)
+            {
+                return Invalid("ExtendBudget requires inputTokenLimit, outputTokenLimit, requestLimit, and maxConcurrentRequests.");
+            }
+
+            budgetExtension = new BudgetExtension(
+                request.InputTokenLimit.Value,
+                request.OutputTokenLimit.Value,
+                request.RequestLimit.Value,
+                request.MaxConcurrentRequests.Value);
+        }
+
         var command = new AgentCommand
         {
             // Server-assigned, never client-supplied. SPEC §9.1.
@@ -76,6 +104,7 @@ public static class AgentCommandEndpoints
             Message = request.Message,
             GracePeriod = request.GracePeriodSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
             FinalizationActions = request.Actions ?? [],
+            BudgetExtension = budgetExtension,
             CreatedAt = now,
             ExpiresAt = now + (request.ExpiresInSeconds is { } lifetime
                 ? TimeSpan.FromSeconds(lifetime)
@@ -90,6 +119,11 @@ public static class AgentCommandEndpoints
                 title: "Run not found",
                 detail: $"No agent run '{runId}' is visible to this caller.",
                 statusCode: StatusCodes.Status404NotFound),
+            { Status: CommandSubmissionStatus.GatewayFailure } => Results.Problem(
+                title: "Credential operation failed",
+                detail: submission.GatewayDetail ?? "The LLM Gateway was unreachable while applying the command.",
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                extensions: new Dictionary<string, object?> { ["reason"] = "CredentialOperationFailed" }),
             { Acceptance: { } acceptance } => MapAcceptance(acceptance),
             { Status: var status } => throw new InvalidOperationException($"Unhandled submission status {status}."),
         };

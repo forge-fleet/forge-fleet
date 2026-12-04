@@ -1,5 +1,6 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Llm;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -22,11 +23,32 @@ namespace ForgeFleet.ControlPlane.Leases;
 /// the filtered unique index on the live lease makes a second one impossible.</item>
 /// </list>
 /// </remarks>
-public sealed class PostgresLeaseStore(
-    ControlPlaneDbContext db,
-    IOptions<LeaseOptions> options,
-    ILogger<PostgresLeaseStore> logger) : ILeaseStore
+public sealed class PostgresLeaseStore : ILeaseStore
 {
+    private readonly ControlPlaneDbContext db;
+    private readonly IOptions<LeaseOptions> options;
+    private readonly ILogger<PostgresLeaseStore> logger;
+    private readonly ILifecycleGatewayClient gateway;
+
+    public PostgresLeaseStore(
+        ControlPlaneDbContext db,
+        IOptions<LeaseOptions> options,
+        ILogger<PostgresLeaseStore> logger)
+        : this(db, options, logger, new DisabledLifecycleGatewayClient())
+    {
+    }
+
+    public PostgresLeaseStore(
+        ControlPlaneDbContext db,
+        IOptions<LeaseOptions> options,
+        ILogger<PostgresLeaseStore> logger,
+        ILifecycleGatewayClient gateway)
+    {
+        this.db = db;
+        this.options = options;
+        this.logger = logger;
+        this.gateway = gateway;
+    }
     public async Task<LeaseClaim> ClaimAsync(
         string workerId,
         DateTimeOffset now,
@@ -151,7 +173,109 @@ public sealed class PostgresLeaseStore(
             throw;
         }
 
-        return new LeaseClaim.Granted(lease.ToDomain());
+        if (gateway is DisabledLifecycleGatewayClient)
+        {
+            return new LeaseClaim.Granted(lease.ToDomain());
+        }
+
+        if (candidate.CredentialExpiresAt is not null)
+        {
+            bool withdrawn;
+            try
+            {
+                withdrawn = await gateway.RevokeAsync(candidate.AttemptId, null, cancellationToken);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                logger.LogWarning(ex, "Gateway unreachable while withdrawing credential for attempt {AttemptId}.", candidate.AttemptId);
+                return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
+            }
+
+            if (!withdrawn)
+            {
+                return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
+            }
+        }
+
+        MintedCredential? credential;
+        try
+        {
+            credential = await gateway.MintAsync(candidate.AttemptId, GrantScope.Ordinary, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogWarning(ex, "Gateway unreachable while minting credential for attempt {AttemptId}.", candidate.AttemptId);
+            return await GatewayFailureAsync(candidate, lease, "The LLM Gateway could not mint the attempt credential.", cancellationToken);
+        }
+
+        if (credential is null)
+        {
+            return await GatewayFailureAsync(candidate, lease, "The LLM Gateway refused or failed to mint the attempt credential.", cancellationToken);
+        }
+
+        try
+        {
+            await using var credentialTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            candidate.CredentialExpiresAt = credential.ExpiresAt;
+            candidate.CredentialRequestLimit = credential.RequestLimit;
+            candidate.CredentialMaxConcurrentRequests = credential.MaxConcurrentRequests;
+            candidate.CredentialInputTokenLimit = credential.InputTokenLimit;
+            candidate.CredentialOutputTokenLimit = credential.OutputTokenLimit;
+            await db.SaveChangesAsync(cancellationToken);
+            await credentialTransaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            await gateway.RevokeAsync(candidate.AttemptId, null, cancellationToken);
+            logger.LogWarning(ex, "Could not persist credential metadata for attempt {AttemptId}; the minted credential was withdrawn.", candidate.AttemptId);
+            return await GatewayFailureAsync(candidate, lease, "The minted credential could not be persisted.", cancellationToken);
+        }
+
+        return new LeaseClaim.Granted(
+            lease.ToDomain(),
+            credential.Token,
+            credential.ExpiresAt,
+            credential.RequestLimit,
+            credential.MaxConcurrentRequests,
+            credential.InputTokenLimit,
+            credential.OutputTokenLimit);
+    }
+
+    private async Task<LeaseClaim.GatewayFailure> GatewayFailureAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        string detail,
+        CancellationToken cancellationToken)
+    {
+        await using var failureTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        lease.EndedAt = lease.ExpiresAt;
+
+        var run = candidate.ToDomain();
+        if (run.TryTransition(AgentRunState.Pending, lease.ExpiresAt))
+        {
+            candidate.State = run.State;
+            candidate.Version = run.Version;
+            candidate.LeaseEpoch = run.LeaseEpoch;
+        }
+
+        var sequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            candidate.RunId,
+            sequence,
+            AgentEventNames.CredentialRevoked,
+            AgentEventSource.Observed,
+            lease.ExpiresAt,
+            new
+            {
+                runId = candidate.RunId,
+                attemptId = candidate.AttemptId,
+                status = "failed",
+                detail,
+            });
+        await db.SaveChangesAsync(cancellationToken);
+        await failureTransaction.CommitAsync(cancellationToken);
+        return new LeaseClaim.GatewayFailure(detail);
     }
 
     public async Task<LeaseHeartbeatResult> HeartbeatAsync(

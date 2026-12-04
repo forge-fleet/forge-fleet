@@ -21,6 +21,7 @@ public sealed class AgentCommand
     public string? Message { get; init; }
     public TimeSpan? GracePeriod { get; init; }
     public IReadOnlyList<FinalizationAction> FinalizationActions { get; init; } = [];
+    public BudgetExtension? BudgetExtension { get; init; }
 
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset ExpiresAt { get; init; }
@@ -45,6 +46,7 @@ public sealed class AgentCommand
         Message = Message,
         GracePeriod = GracePeriod,
         FinalizationActions = FinalizationActions,
+        BudgetExtension = BudgetExtension,
         CreatedAt = CreatedAt,
         ExpiresAt = ExpiresAt,
     };

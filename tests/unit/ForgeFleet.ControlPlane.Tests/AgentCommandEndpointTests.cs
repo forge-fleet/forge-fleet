@@ -101,7 +101,7 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task ExtendBudget_Is422_WithAnExplicitNotImplementedReason()
+    public async Task ExtendBudget_Is422_WhenTheCallerLacksBudgetCapability()
     {
         var response = await _client.PostAsync(
             $"/v1/agent-runs/{RunId}/commands",
@@ -109,7 +109,7 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("NotImplemented", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("BudgetCapabilityRequired", problem!["reason"]!.GetValue<string>());
     }
 
     [Fact]

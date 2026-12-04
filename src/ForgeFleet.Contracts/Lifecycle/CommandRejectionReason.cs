@@ -20,4 +20,5 @@ public enum CommandRejectionReason
     /// SPEC §16.3, §16.9.
     /// </summary>
     NotImplemented,
+    BelowConsumedUsage,
 }
