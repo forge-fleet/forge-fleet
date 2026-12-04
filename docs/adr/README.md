@@ -80,8 +80,8 @@ Authority flows one way: **SPEC → ADR.**
   link is fine; "the need is demonstrated by this decision" is not.
 - An ADR may **never** contradict a MUST.
 - Anything in the non-negotiable rules of [AGENTS.md](../../AGENTS.md) must appear in SPEC first.
-  That applies to rules that state a **security, trust, or behavioural requirement**; pure
-  engineering convention (style, tooling layout, file organisation) may live in AGENTS alone.
+  That applies to rules that state a **security, trust, or behavioral requirement**; pure
+  engineering convention (style, tooling layout, file organization) may live in AGENTS alone.
 
 Write an ADR when at least one holds:
 
