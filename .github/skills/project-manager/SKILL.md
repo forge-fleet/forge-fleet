@@ -146,18 +146,28 @@ Three endpoints are all this skill needs:
 
 > `gh` 2.106 has no `gh issue dependency` subcommand. Use `gh api`.
 
-**The body takes the issue's database `id`, not its number.** They are different, and the failure is
-easy to misread. `gh issue view 34 --json id` returns `6798054557`; the *number* is `34`. Sending the
-number adds an edge to a different issue in the same repository, silently.
+**The body takes the issue's database `id`, not its number, and not its `node_id`.** Three identifiers
+exist and only one is accepted. `gh issue view 34 --json id` returns the GraphQL **node id**
+(`I_kwDOWCC8as8AAAABlTIUnQ`) — not the integer — so read it with `gh api`:
 
-**`gh api` sends every `-f`/`-F` value as a string unless you use `-F`.** The endpoint validates
-`issue_id` as an integer, so the lowercase form fails with:
+```bash
+gh api repos/<owner>/<repo>/issues/34 --jq .id    # -> 6798054557   (the integer)
+gh api repos/<owner>/<repo>/issues/34 --jq .node_id  # -> I_kwDOWCC8as8AAAABlTIUnQ
+```
+
+The *number* is `34`, which is what a URL shows. Sending the number adds an edge to a different issue
+in the same repository, silently; sending the node id fails validation.
+
+**`gh api` stringifies `-f` values; `-F` infers the type.** Per `gh api --help`, `-f, --raw-field`
+adds a string parameter and `-F, --field` adds a typed one. The endpoint validates `issue_id` as an
+integer, so the raw form fails with:
 
 ```text
 Invalid property /issue_id: `"6798054557"` is not of type `integer`.
 ```
 
-Use the capital `-F`, which type-infers. That is the one command detail worth memorizing.
+Use `-F`. The failure text names the property, not the flag, which is why it reads as bad data
+rather than bad syntax.
 
 A full, verified sequence:
 
@@ -176,6 +186,7 @@ gh api repos/<owner>/<repo>/issues/32/dependencies/blocked_by --jq '.[].number'
 # -> 31
 gh api repos/<owner>/<repo>/issues/32 --jq '.issue_dependencies_summary'
 # -> {"blocked_by":1,"blocking":0,"total_blocked_by":1,"total_blocking":0}
+#    (immediately after step 2; `blocking` counts grow as later issues are blocked on #32)
 ```
 
 Removing a wrong edge. The `DELETE` is idempotent and returns `200` even when the edge does not
@@ -220,7 +231,7 @@ The five issues filed after M1's lease and delivery work, and the reasoning behi
 
 | Issue | Relationship | Why the edge is real |
 | --- | --- | --- |
-| [#30](https://github.com/forge-fleet/forge-fleet/issues/30) Worker registration | blocks nothing | First: a worker must exist as a row before work can be attributed to it |
+| [#30](https://github.com/forge-fleet/forge-fleet/issues/30) Worker registration | blocked by nothing; blocks #33 | First: a worker must exist as a row before work can be attributed to it |
 | [#31](https://github.com/forge-fleet/forge-fleet/issues/31) attempt credential | blocks #32 | The run cannot be terminated correctly until terminating also revokes the credential |
 | [#32](https://github.com/forge-fleet/forge-fleet/issues/32) deadline reconciler | blocked by #31; blocks #33, #34 | Terminal states must be reachable before cleanup or the Supervisor can observe them |
 | [#33](https://github.com/forge-fleet/forge-fleet/issues/33) workspace reconciler | blocked by #30, #32 | Acts only for a leased run under its own identity, and deletes on a terminal state |
