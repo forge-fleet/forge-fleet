@@ -139,6 +139,20 @@ Label each finding so the author can triage without reading the whole review:
 
 Order the review body P1 → P3. A review with no P1 should say so in the first line.
 
+### A claim that a test is weak must be executed, not argued
+
+"This test would still pass if the retry were removed" is a claim about behaviour, and it is the
+easiest one to get wrong — reading a test's assertions does not tell you whether the *setup*
+reaches the path under test. A pause, an interceptor, or a timing delay can make the exercised
+branch look unexercised.
+
+Prove it the only way that counts: **remove the behaviour, run the test, observe, restore.** If it
+still passes, the finding is real and you can quote the run. If it fails, the test is good and
+there is no finding. Either way the working tree ends clean.
+
+The same rule applies to "nothing tests this". Absence is only demonstrable by searching for the
+test and finding none, not by not having found it.
+
 ## Posting
 
 Use `gh` against the PR. The review is one call carrying the body and the inline threads; each thread is
