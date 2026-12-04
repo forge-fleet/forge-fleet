@@ -55,22 +55,33 @@ jobs:
       GH_REPO: ${{ github.repository }}
     # A single expression covering all three triggers, because each event carries the PR
     # number in a different field and only some carry a base ref:
-    #   issue_comment    -> the comment must start with /ai-review AND be on a PR
-    #   pull_request     -> only the `ai-review` label, drafts excluded
-    #   workflow_dispatch-> the supplied number must name an open PR
-    # Fork PRs are excluded throughout: they receive no secrets, so a run there can only
-    # fail and post noise.
+    #   issue_comment    -> /ai-review on a PR, from someone with write access
+    #   pull_request     -> only the `ai-review` label, drafts and forks excluded
+    #   workflow_dispatch-> the supplied number must name an open PR (dispatch needs write
+    #                       access to start, so it is its own authorisation)
+    #
+    # The comment arm needs BOTH checks, and they are not the same thing:
+    #   * author_association stops anyone with a GitHub account spending the provider budget
+    #     by commenting on a public PR;
+    #   * the fork test cannot be done here at all — an issue_comment payload carries no PR
+    #     head. `Resolve pull request` enforces it after the API lookup, and the job fails
+    #     closed. Do not remove that check thinking this arm already covers it; it does not.
     if: >-
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request != null &&
-       startsWith(github.event.comment.body, '/ai-review')) ||
+       startsWith(github.event.comment.body, '/ai-review') &&
+       contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'pull_request' &&
        contains(github.event.pull_request.labels.*.name, 'ai-review') &&
        github.event.pull_request.draft == false &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && inputs.pr != '')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Headroom over the review step's 20 minutes, so the step timeout fires first and the
+    # `always()` steps (fallback post, status comment, summary, label release, credential
+    # cleanup) still run. If the job timeout fired instead, all of those would be skipped and
+    # the PR would be left with a status comment stuck on "running…".
+    timeout-minutes: 30
 
     steps:
       # Every trigger must end with the same three values: the PR number, the head SHA and
@@ -95,8 +106,8 @@ jobs:
           # GH_REPO is set at job level; without it this call runs before the checkout and
           # has no repository to work against.
           fields=$(gh pr view "$pr" --json \
-            headRefOid,baseRefName,headRepositoryOwner,isDraft,state \
-            --jq '[.headRefOid, .baseRefName, (.headRepositoryOwner.login // ""), (.isDraft|tostring), .state] | join(" ")')
+            headRefOid,baseRefName,headRepository,isDraft,state \
+            --jq '[.headRefOid, .baseRefName, (.headRepository.nameWithOwner // ""), (.isDraft|tostring), .state] | join(" ")')
           read -r head base same_repo draft state <<< "$fields"
           if [ -z "${state:-}" ]; then
             echo "::error::Could not read PR #$pr. Check the number, and that GH_TOKEN can see it."
@@ -110,10 +121,22 @@ jobs:
             echo "::error::PR #$pr is a draft; marking it ready starts a review."
             exit 1
           fi
+          # Fail closed on a fork. This is the only place the fork check can happen for the
+          # `issue_comment` trigger: an issue_comment payload has no pull_request object, so
+          # the job-level `if:` cannot see the head repository. Without this line a comment
+          # on a fork PR checks out fork code and runs the reviewer with this repository's
+          # secrets — and the prompt it executes comes from that fork tree.
+          #
+          # It sits before any secret is read and before the checkout, so a fork run cannot
+          # reach $OLLAMA_API_KEY even if a later step is misconfigured.
+          if [ "$same_repo" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::PR #$pr comes from '${same_repo:-a deleted fork}', not '$GITHUB_REPOSITORY'. Fork pull requests are never reviewed: the job would run with this repository's secrets against code the fork author controls."
+            exit 1
+          fi
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "Reviewing PR #$pr ($head against $base)"
+          echo "Reviewing PR #$pr ($head against $base, head repo $same_repo)"
 
       # One comment per pull request, not one per run.
       #
@@ -184,6 +207,33 @@ jobs:
         with:
           node-version: '22'
 
+      # The Postgres tests use Testcontainers, so the gate the reviewer is told to run needs a
+      # working Docker daemon. `ubuntu-latest` supplies one today, but nothing declares that
+      # dependency: without this check a runner change would surface as "tests failed", which
+      # reads as a red gate and produces a false P1 instead of an honest tooling error.
+      - name: Verify Docker is available
+        run: |
+          set -euo pipefail
+          if ! docker info > /dev/null 2>&1; then
+            echo "::error::Docker is unavailable, so PostgresFixture cannot start and the test half of the gate cannot run."
+            exit 1
+          fi
+          docker version --format 'Docker {{.Server.Version}}'
+
+      # Same restore cache as ci.yml, keyed on the only file that carries package versions.
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      # Pull the image the fixture uses in its own step. Left implicit it happens inside the
+      # reviewer's `dotnet test`, where a slow pull looks like a hung command and competes with
+      # the review step's timeout.
+      - name: Pre-pull the test database image
+        run: docker pull postgres:18-alpine
+
       - name: Install Copilot CLI
         run: npm install --global @github/copilot
 
@@ -226,12 +276,13 @@ jobs:
 
       # The prompt lives in .github/prompts/ai-review.prompt.md so it can be edited and
       # reviewed like any other file. `timeout` bounds the model work: a review is 10-30
-      # calls at 40-120 s each, so 10 minutes is the practical ceiling before something is
-      # wrong. On timeout this step fails, `Post review` still runs (if: always()) and the
-      # leftover output is posted, and the job's own timeout is the hard stop.
+      # calls at 40-120 s each, plus the gate the reviewer runs itself (restore, build, 452
+      # tests against Postgres), so 20 minutes is the practical ceiling. On timeout this step
+      # fails, `Post review` still runs (if: always()) and the leftover output is posted, and
+      # the job's own timeout is the hard stop.
       - name: Run review
         id: review
-        timeout-minutes: 10
+        timeout-minutes: 20
         # The fallback step keys off this outcome, so a failure must not abort the job.
         continue-on-error: true
         env:
