@@ -2,31 +2,45 @@
 
 Guidance for AI agents and new contributors working in this repository.
 
-**Read [SPEC.md](SPEC.md) first.** It is the source of truth for requirements. This file
-only covers how to work in the codebase; it does not restate the specification.
+**Consult [SPEC.md](SPEC.md), don't read it end to end.** It is the source of truth for
+requirements, but it is ~1,100 lines. Retrieve the section a task needs by heading
+(`grep -n '^## 11' SPEC.md`, then read that range) and stop. This file only covers how to
+work in the codebase; it does not restate the specification.
 
 Architectural decisions are recorded in [docs/adr](docs/adr/README.md). Order of authority:
 **SPEC wins, then an accepted ADR, then this file.** If this file conflicts with either, this
 file is wrong. An ADR may never contradict a MUST, and a security, trust, or behavioral rule
 stated here must exist in SPEC first — see [the ADR policy](docs/adr/README.md#when-to-write-one).
 
+## Working rhythm: settle the design, then write
+
+Reading is the expensive phase with the models this repo uses. Budget it:
+
+1. Read the issue, then the code the change actually touches — not every file that shares a
+   noun with it.
+2. Retrieve at most the SPEC sections and ADRs the requirement IDs point at.
+3. Once the design is settled, **start editing**. Do not keep reading for reassurance, and do
+   not re-derive a rule this file already states below.
+4. If a genuine decision remains, state it in one sentence and proceed — or ask. Silence while
+   deliberating is worse than a stated assumption.
+
 ## Current state — read this before writing code
 
 The repository is a **skeleton plus the M0 PoC**. Do not assume a feature exists because
 the spec describes it.
 
-| Area                           | Actual state                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/ForgeFleet.Contracts`     | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `src/ForgeFleet.ControlPlane`  | Run creation and inspection (`POST /v1/agent-runs`, `GET /v1/agent-runs/{id}`), command submission (`POST /v1/agent-runs/{id}/commands`), and the worker lease API (`POST /v1/workers/{workerId}/leases`, heartbeat, release) persisted in PostgreSQL with a transactional outbox. A claim moves a `Pending` run to `Starting` and advances its fencing epoch ([ADR-0021](docs/adr/0021-lease-lifecycle-and-expiry.md)). Development-only JWT authentication; no production issuer/authorization, no scheduler, and no outbox consumer.                                                                                                                 |
-| `src/ForgeFleet.LlmGateway`    | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants, usage, and claim-scoped budget reservations in PostgreSQL ([ADR-0011](docs/adr/0011-stateless-services-and-grant-persistence.md), [ADR-0012](docs/adr/0012-crash-safe-in-flight-request-accounting.md), [ADR-0015](docs/adr/0015-claim-scoped-budget-reservations.md), [ADR-0017](docs/adr/0017-lapsed-lease-holds-the-reservation.md), [ADR-0018](docs/adr/0018-finalization-credential-spends-the-reserve.md), [ADR-0019](docs/adr/0019-per-credential-request-counting.md)). No streaming, no project attribution. |
-| `src/ForgeFleet.Worker`        | **PoC.** Polls for a lease, heartbeats while holding it, releases it on shutdown, and fails closed when the Control Plane is unreachable. Creates no Job and no namespace.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `src/ForgeFleet.Integrations`  | **PoC.** GitHub App installation tokens: RS256 App JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `images/gateway`               | **PoC.** Digest-pinned multi-arch (amd64/arm64) gateway image, non-root. Verified by `scripts/m0/verify-multiarch.sh`. Pins are digest-only; run `scripts/m0/check-base-images.sh` to see whether a tag has moved since the pin.                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `images/buildkit-sandbox`      | **PoC.** Rootless BuildKit profile + isolation assertions. Verified by `scripts/m0/verify-buildkit-sandbox.sh`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Deployment                     | **P1 foundation exists.** Helm chart (`charts/forgefleet`) installs namespaces, Pod Security, quotas, and default-deny networking; EgressProfile CRD and profile manifests in `deploy/`; Lima VM config and nftables egress in `infrastructure/local/`. No Worker, egress proxy, or registry chart yet; no cluster deployment verified. Design in `docs/architecture/infrastructure-management.md`, guide in `docs/guides/local-macos-k3s.md`.                                                                                                                                                                                                          |
+| Area | Actual state |
+| --- | --- |
+| `src/ForgeFleet.Contracts` | **Real.** Domain model, state machine, budget accounting, adapter interface. Unit-tested. |
+| `src/ForgeFleet.ControlPlane` | Run creation and inspection (`POST /v1/agent-runs`, `GET /v1/agent-runs/{id}`), command submission (`POST /v1/agent-runs/{id}/commands`), and the worker lease API (`POST /v1/workers/{workerId}/leases`, heartbeat, release) persisted in PostgreSQL with a transactional outbox. A claim moves a `Pending` run to `Starting` and advances its fencing epoch ([ADR-0021](docs/adr/0021-lease-lifecycle-and-expiry.md)). Development-only JWT authentication; no production issuer/authorization, no scheduler, and no outbox consumer. |
+| `src/ForgeFleet.LlmGateway` | **PoC.** Attempt-scoped tokens, non-streaming `POST /v1/chat/completions` proxy, budget reserve/reconcile, usage records. Grants, usage, and claim-scoped budget reservations in PostgreSQL ([ADR-0011](docs/adr/0011-stateless-services-and-grant-persistence.md), [ADR-0012](docs/adr/0012-crash-safe-in-flight-request-accounting.md), [ADR-0015](docs/adr/0015-claim-scoped-budget-reservations.md), [ADR-0017](docs/adr/0017-lapsed-lease-holds-the-reservation.md), [ADR-0018](docs/adr/0018-finalization-credential-spends-the-reserve.md), [ADR-0019](docs/adr/0019-per-credential-request-counting.md)). No streaming, no project attribution. |
+| `src/ForgeFleet.Worker` | **PoC.** Polls for a lease, heartbeats while holding it, releases it on shutdown, and fails closed when the Control Plane is unreachable. Creates no Job and no namespace. |
+| `src/ForgeFleet.Workspace.Api` | Stub. `501` everything. |
+| `src/ForgeFleet.Workspace.Cli` | Stub. Prints help. |
+| `src/ForgeFleet.Integrations` | **PoC.** GitHub App installation tokens: RS256 App JWT, allowlisted permissions, private-key location guard. No broker, no refresh. |
+| `images/gateway` | **PoC.** Digest-pinned multi-arch (amd64/arm64) gateway image, non-root. Verified by `scripts/m0/verify-multiarch.sh`. Pins are digest-only; run `scripts/m0/check-base-images.sh` to see whether a tag has moved since the pin. |
+| `images/buildkit-sandbox` | **PoC.** Rootless BuildKit profile + isolation assertions. Verified by `scripts/m0/verify-buildkit-sandbox.sh`. |
+| Deployment | **P1 foundation exists.** Helm chart (`charts/forgefleet`) installs namespaces, Pod Security, quotas, and default-deny networking; EgressProfile CRD and profile manifests in `deploy/`; Lima VM config and nftables egress in `infrastructure/local/`. No Worker, egress proxy, or registry chart yet; no cluster deployment verified. Design in `docs/architecture/infrastructure-management.md`, guide in `docs/guides/local-macos-k3s.md`. |
 
 SPEC §27 tracks contract status. Keep it honest: **do not claim a capability works in
 documentation, comments, or commit messages unless something tests it.**
@@ -120,7 +134,8 @@ change.
 ## Domain rules that are easy to get wrong
 
 These are implemented in `Contracts` and enforced by tests. Consult the code rather than
-re-deriving them:
+re-deriving them. Read this list as the summary; open the linked ADR only when you are about
+to change that rule.
 
 - **State transitions** are a closed table (SPEC §11.2). `AgentRun.TryTransition` returns
   `false` rather than throwing, so a duplicate delivery is a no-op, not a crash.
@@ -275,6 +290,12 @@ if you change the output layout, update the `program` fields too. Launch configs
 `Development` so `appsettings.local.json` loads, and set `cwd` to the project directory
 because the file is resolved relative to it. Supply local keys per project in that
 project's `appsettings.local.json` ([docs/dev-setup.md](docs/dev-setup.md)).
+
+Terminal approval rules (`chat.tools.terminal.autoApprove`) are only read from **User**
+settings, not workspace settings — a rule added here does nothing. Read-only inspection
+(`cat`, `grep`, `sed -n`, `awk`, `git diff`) is pre-approved at user level so a reading phase
+does not stall on a prompt; mutating commands (`git push`, `gh pr merge`, `rm`, `sudo`) are
+explicitly set to ask.
 
 ## Reviewing a pull request
 
