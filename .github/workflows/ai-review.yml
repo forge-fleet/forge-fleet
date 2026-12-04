@@ -55,22 +55,18 @@ jobs:
       GH_REPO: ${{ github.repository }}
     # A single expression covering all three triggers, because each event carries the PR
     # number in a different field and only some carry a base ref:
-    #   issue_comment    -> /ai-review on a PR, from someone with write access
-    #   pull_request     -> only the `ai-review` label, drafts and forks excluded
-    #   workflow_dispatch-> the supplied number must name an open PR (dispatch needs write
-    #                       access to start, so it is its own authorisation)
+    #   issue_comment    -> /ai-review on a PR
+    #   pull_request     -> the `ai-review` label, drafts and forks excluded
+    #   workflow_dispatch-> the supplied number must name an open PR
     #
-    # The comment arm needs BOTH checks, and they are not the same thing:
-    #   * author_association stops anyone with a GitHub account spending the provider budget
-    #     by commenting on a public PR;
-    #   * the fork test cannot be done here at all — an issue_comment payload carries no PR
-    #     head. `Resolve pull request` enforces it after the API lookup, and the job fails
-    #     closed. Do not remove that check thinking this arm already covers it; it does not.
+    # This only decides *whether the event might be a review request*. Authorization is
+    # checked separately below, for every trigger: `pull_request` fires on `labeled` without
+    # saying who applied the label, and `ready_for_review` fires when the PR author marks it
+    # ready — neither is evidence that a repository member asked for a review.
     if: >-
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request != null &&
-       startsWith(github.event.comment.body, '/ai-review') &&
-       contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+       startsWith(github.event.comment.body, '/ai-review')) ||
       (github.event_name == 'pull_request' &&
        contains(github.event.pull_request.labels.*.name, 'ai-review') &&
        github.event.pull_request.draft == false &&
@@ -137,6 +133,35 @@ jobs:
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "Reviewing PR #$pr ($head against $base, head repo $same_repo)"
+
+      # Authorization, checked once for every trigger and before any spend.
+      #
+      # The event payload cannot answer "did a repository member ask for this?" for the label
+      # arm: `labeled` does not say who applied it, and `ready_for_review` is fired by the PR
+      # author — a contributor's own action. So ask the API for the actor's permission on the
+      # repository instead. `triage` is enough to label, which is why a label alone is not
+      # proof of write access, and `read` is what a public-repo stranger resolves to.
+      #
+      # `workflow_dispatch` is exempt: starting a workflow already requires write access, and
+      # the dispatch payload carries no distinct actor to check.
+      - name: Check the requester is a repository member
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGER: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${ACTOR}/permission" \
+            --jq '.permission' 2>/dev/null || echo "none")
+          echo "Actor '${ACTOR}' (${TRIGGER}) resolves to permission '${permission}'."
+          case "$permission" in
+            admin|maintain|write)
+              echo "Authorized." ;;
+            *)
+              echo "::error::'${ACTOR}' has '${permission}' permission, not write. Only a repository member can start a paid review; this is what stops a stranger spending the provider budget on a public PR."
+              exit 1 ;;
+          esac
 
       # One comment per pull request, not one per run.
       #
