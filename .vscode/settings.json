@@ -27,6 +27,7 @@
     "dstdomain",
     "egressprofile",
     "egressprofiles",
+    "elif",
     "endgroup",
     "exfiltrates",
     "exfiltration",

@@ -91,13 +91,14 @@ jobs:
           EOF
           chmod 600 "$HOME/.copilot/providers.json"
 
-      # The review prompt delegates the procedure to the repository's own skill, so
-      # there is one source of truth for how a review is done. Findings are posted as
-      # one PR comment, not a GitHub review with inline threads: `gh pr review` cannot
-      # anchor to lines without computing diff positions, and a misplaced anchor is
-      # worse than a plain comment.
+      # The prompt lives in .github/prompts/ai-review.prompt.md so it can be edited and
+      # reviewed like any other file. `timeout` bounds the model work: a review is 10-30
+      # calls at 40-120 s each, so 10 minutes is the practical ceiling before something is
+      # wrong. On timeout this step fails, `Post review` still runs (if: always()) and the
+      # leftover output is posted, and the job's own timeout is the hard stop.
       - name: Run review
         id: review
+        timeout-minutes: 10
         env:
           # Copilot CLI authenticates to GitHub with the workflow's own token. No PAT,
           # nothing long-lived, nothing to rotate.
@@ -108,18 +109,16 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags origin "$BASE_REF"
+          echo "REVIEW_START=$(date +%s)" >> "$GITHUB_ENV"
           copilot --agent=reviewer \
-            -p "Review the changes on this branch against origin/${BASE_REF}.
-                Follow .github/skills/pr-review/SKILL.md exactly, including its
-                read-only rules: do not edit, commit, stage, or push anything.
-                Post your review body on PR #${PR_NUMBER} using gh pr comment.
-                If you find no P1 issues, say so in the first line." \
+            -p "$(cat .github/prompts/ai-review.prompt.md)" \
             -s --no-ask-user \
             --allow-tool='shell(git:*)' \
             --allow-tool='shell(gh:*)' \
             --allow-tool='shell(dotnet:*)' \
             --model=ollama/deepseek-v4.1-flash \
             > review.md 2> review.err || true
+          echo "REVIEW_SECONDS=$(( $(date +%s) - REVIEW_START ))" >> "$GITHUB_ENV"
 
       - name: Post review (fallback when the agent did not post)
         if: always()
@@ -153,6 +152,62 @@ jobs:
             cat review.md
           } > comment.md
           gh pr comment "$PR_NUMBER" --body-file comment.md
+
+      # The job summary is the run's own record: what was reviewed, how long the model
+      # took, and the finding counts. It is written even when the review failed, so a
+      # broken run is legible from the Actions page instead of only in the logs.
+      - name: Write job summary
+        if: always()
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          REVIEW_SECONDS: ${{ env.REVIEW_SECONDS }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The heading is "N x P1, N x P2, N x P3"; take the first match per level.
+          # The inner grep needs its own `head -1`: `grep -oE` prints every match, so a
+          # second `-o` pass would emit one number per occurrence.
+          count_level() {
+            printf '%s' "$1" | grep -oiE "[0-9]+ *(×|x) *$2" \
+              | head -1 | grep -oE '[0-9]+' | head -1 || true
+          }
+
+          body=""
+          if [ -s review.md ]; then
+            body=$(cat review.md)
+          else
+            body=$(gh pr view "$PR_NUMBER" --json comments \
+              --jq '[.comments[] | select(.body | startswith("## AI review"))] | last | .body // ""' 2>/dev/null || true)
+          fi
+
+          if [ -z "$body" ]; then
+            status="no output"
+          elif printf '%s' "$body" | grep -qiE 'no (P1|findings)'; then
+            status="clean"
+          else
+            status="findings"
+          fi
+
+          p1=$(count_level "$body" P1)
+          p2=$(count_level "$body" P2)
+          p3=$(count_level "$body" P3)
+
+          {
+            echo "## AI review"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Status | ${status} |"
+            echo "| Findings | P1 ${p1} · P2 ${p2} · P3 ${p3} |"
+            echo "| Model | \`deepseek-v4.1-flash\` on Ollama |"
+            echo "| Review time | ${REVIEW_SECONDS:-?} s |"
+            echo "| Base | \`${BASE_REF}\` |"
+            echo "| Head | \`${HEAD_SHA:0:7}\` |"
+            echo
+            echo "Advisory only — not a required check. The deterministic gate in"
+            echo "[ci.yml](https://github.com/${GITHUB_REPOSITORY}/blob/main/.github/workflows/ci.yml) protects \`main\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Remove provider credentials
         if: always()
