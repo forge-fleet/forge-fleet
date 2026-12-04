@@ -29,7 +29,7 @@ namespace is default-deny there, and the chart that owns a peer adds the peer's 
 | `Service`                 | `ClusterIP` only — the proxy is a cluster-internal service and must never be a public relay                                 |
 | `ConfigMap` (config)      | The base [squid.conf](files/squid.conf) — deny by default, `CONNECT`-only, 443-only, refuses IP literals and private ranges |
 | `ConfigMap` (ACL base)    | One always-mounted `*.conf`, so the include glob is never empty (see below)                                                 |
-| `NetworkPolicy` (ingress) | Proxy port reachable only from the configured client namespaces                                                             |
+| `NetworkPolicy` (ingress) | Proxy port reachable only from the configured client namespaces (asserted: peers are name selectors, not `{}`)               |
 | `NetworkPolicy` (egress)  | Cluster DNS, plus the operator's explicit internet destinations — the one deliberate exception                              |
 
 The image is pinned by digest (`ubuntu/squid@sha256:…`), not by tag, so a tag re-point cannot

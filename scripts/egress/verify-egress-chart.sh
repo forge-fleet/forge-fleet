@@ -183,6 +183,23 @@ for needle in ("dstdom_regex", "acl forgefleet_private dst", "169.254.0.0/16"):
     assert needle in conf, needle
 '
 
+# Defined before the controls that reference it, and used by both the section-5 assertion and
+# its negative control, so a `from: [{}]` regression cannot pass one and fail the other.
+ingress_peers_check=$(cat <<'INNER'
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+p = [d for d in docs if d["kind"] == "NetworkPolicy" and "Ingress" in d["spec"]["policyTypes"]][0]
+peers = []
+for rule in p["spec"]["ingress"]:
+    for src in rule["from"]:
+        assert "podSelector" not in src and "ipBlock" not in src, src
+        labels = src["namespaceSelector"]["matchLabels"]
+        assert set(labels) == {"kubernetes.io/metadata.name"}, labels
+        peers.append(labels["kubernetes.io/metadata.name"])
+assert peers == ["platform"], peers
+INNER
+)
+
 echo "== 4. the assertions discriminate (negative controls)"
 # Each control is the base render with one security property broken. The matching assertion
 # must reject it. If a broken manifest still passes, that assertion proves nothing.
@@ -259,6 +276,46 @@ body = [l.strip() for l in conf.splitlines() if l.strip() and not l.strip().star
 assert body[-1] == "http_access deny all", body[-1:]
 '
 
+control "a pod that runs as root" '
+for d in docs:
+    if d["kind"] == "Deployment":
+        d["spec"]["template"]["spec"]["securityContext"]["runAsNonRoot"] = False
+' '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+pod = [d for d in docs if d["kind"] == "Deployment"][0]["spec"]["template"]["spec"]
+assert pod["securityContext"]["runAsNonRoot"] is True
+'
+
+control "a missing seccomp profile" '
+for d in docs:
+    if d["kind"] == "Deployment":
+        d["spec"]["template"]["spec"]["securityContext"].pop("seccompProfile")
+' '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+pod = [d for d in docs if d["kind"] == "Deployment"][0]["spec"]["template"]["spec"]
+assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+'
+
+control "host networking enabled" '
+for d in docs:
+    if d["kind"] == "Deployment":
+        d["spec"]["template"]["spec"]["hostNetwork"] = True
+' '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+pod = [d for d in docs if d["kind"] == "Deployment"][0]["spec"]["template"]["spec"]
+assert not pod.get("hostNetwork", False)
+'
+
+# The P2 gap in miniature: an ingress peer of `{}` allows every pod in the cluster.
+control "an ingress peer with no namespace selector" '
+for d in docs:
+    if d["kind"] == "NetworkPolicy" and "Ingress" in d["spec"]["policyTypes"]:
+        d["spec"]["ingress"] = [{"from": [{}], "ports": [{"protocol": "TCP", "port": 3128}]}]
+' "$ingress_peers_check"
+
 echo "== 5. the chart owns the proxy's NetworkPolicy and widens nothing"
 assert "each NetworkPolicy selects the proxy pod, not the whole namespace" '
 import json, sys
@@ -279,12 +336,61 @@ ports = {(r["ports"][0]["port"], r["ports"][0]["protocol"])
          for p in ingress for r in p["spec"]["ingress"]}
 assert ports == {(3128, "TCP")}, ports
 '
+
+assert "ingress peers are namespace selectors naming exactly the configured clients" "$ingress_peers_check"
+
+# The client list must actually flow through the template, not be a constant that happens to
+# match the default. Two namespaces, asserted on the rendered policy.
+render "$workdir/two-clients" --set-json 'egress.clientNamespaces=["platform","second-ns"]'
+assert "the configured client list reaches the rendered ingress peers" '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+p = [d for d in docs if d["kind"] == "NetworkPolicy" and "Ingress" in d["spec"]["policyTypes"]][0]
+peers = [src["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+         for rule in p["spec"]["ingress"] for src in rule["from"]]
+assert peers == ["platform", "second-ns"], peers
+' "$workdir/two-clients/manifest.json"
+
+# The `{{- else }} ingress: []` branch must still deny, not fall back to an open policy.
+render "$workdir/no-clients" --set-json 'egress.clientNamespaces=[]'
+assert "an empty client list denies all ingress rather than allowing every peer" '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+p = [d for d in docs if d["kind"] == "NetworkPolicy" and "Ingress" in d["spec"]["policyTypes"]][0]
+assert "Ingress" in p["spec"]["policyTypes"]
+assert p["spec"]["ingress"] == [], p["spec"]["ingress"]
+' "$workdir/no-clients/manifest.json"
 assert "no internet egress rule is rendered from the default values" '
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
 assert not [p for p in docs if p["kind"] == "NetworkPolicy"
             and p["metadata"]["name"].endswith("egress-internet")]
 '
+
+# The internet-egress branch is never rendered by the default values, so a broken `except:`
+# indentation would pass silently. Render it with a destination and assert the whole shape.
+render "$workdir/internet" --set-json 'egress.internetDestinations=[{"cidr":"140.82.0.0/16","except":["10.0.0.0/8","169.254.0.0/16"]}]'
+assert "an explicit destination renders one narrow internet-egress rule" '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+rules = [p for p in docs if p["kind"] == "NetworkPolicy"
+         and p["metadata"]["name"].endswith("egress-internet")]
+assert len(rules) == 1, len(rules)
+egress = rules[0]["spec"]["egress"]
+assert len(egress) == 1, egress
+block = egress[0]["to"][0]["ipBlock"]
+assert block["cidr"] == "140.82.0.0/16", block
+assert block["except"] == ["10.0.0.0/8", "169.254.0.0/16"], block
+assert egress[0]["ports"] == [{"protocol": "TCP", "port": 443}], egress[0]["ports"]
+' "$workdir/internet/manifest.json"
+assert "the internet-egress rule selects only the proxy pod" '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+rule = [p for p in docs if p["kind"] == "NetworkPolicy"
+        and p["metadata"]["name"].endswith("egress-internet")][0]
+sel = rule["spec"]["podSelector"]["matchLabels"]
+assert sel.get("app.kubernetes.io/component") == "egress-proxy", sel
+' "$workdir/internet/manifest.json"
 assert "the proxy is a ClusterIP Service, never NodePort or LoadBalancer" '
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]

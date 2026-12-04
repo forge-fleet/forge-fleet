@@ -11,7 +11,10 @@ namespace: platform
 image:
   # Digest-pinned (SEC-08): a tag re-point must not change which Squid runs. The digest
   # names the multi-arch index, so amd64 and arm64 each resolve to their own child.
-  # `scripts/m0/check-base-images.sh` reports whether the tag has moved since the pin.
+  # `scripts/m0/check-base-images.sh` does NOT cover this pin — it knows only the gateway
+  # image. To check whether the tag still resolves here, compare it directly:
+  #   docker buildx imagetools inspect ubuntu/squid:7.2-26.04 --format '{{json .Manifest}}'
+  # A mismatch means a deliberate bump is due; the gate can only assert the pin is a digest.
   repository: ubuntu/squid
   tag: "7.2-26.04"
   digest: sha256:51e524f1b8c72b5ce15c288ba0b1618771cee09dc1a317b0dd7d81dc4f441312

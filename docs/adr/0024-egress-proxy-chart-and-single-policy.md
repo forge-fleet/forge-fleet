@@ -53,11 +53,19 @@ therefore leaves the proxy running with a base policy whose last rule is `http_a
 fail closed, per [EG-14](../egress-profiles.md#13-acceptance-criteria). The alternative, omitting
 the include when no compiled policy exists, would make the config's shape depend on cluster state.
 
-**The verification gate asserts the negative controls.** Each security property (non-root, read-only
-root, limits, no host network or port, no auto-mounted token, deny-by-default base, chart-owned
-NetworkPolicies) is asserted on `helm template`, and each assertion is also shown to *reject* a
-deliberately broken render. A property that passes both a good and a bad manifest proves nothing;
-`verify-buildkit-sandbox.sh` established that shape for the builder and this gate reuses it.
+**The verification gate asserts security properties and shows its checks discriminate.** Each
+property is asserted on `helm template`: non-root and seccomp, read-only root, capability drop,
+`hostNetwork`/`hostPID`/`hostIPC`, `hostPort`, resource limits, a digest-pinned image, no
+automounted token, a deny-by-default base, an empty-client-list policy that denies ingress, the
+internet-egress rule's shape, and ingress peers that are namespace selectors naming exactly the
+configured clients. Nine of those have a **negative control** — a deliberately broken render the
+same check must reject: automounted token, writable root, missing limit, `hostPort`, a blanket
+`allow` in the base config, root, a missing seccomp profile, `hostNetwork`, and an ingress peer of
+`{}`. The remaining assertions (digest pin, deny-by-default base text, ClusterIP, the internet
+branch) are covered by construction or by a dedicated render with non-default values rather than
+by a mutation. A property that passed both a good and a bad manifest would prove nothing;
+[`verify-buildkit-sandbox.sh`](../../scripts/m0/verify-buildkit-sandbox.sh) established that shape
+for the builder and this gate reuses it.
 
 ## Consequences
 
