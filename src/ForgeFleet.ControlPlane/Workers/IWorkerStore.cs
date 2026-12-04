@@ -52,7 +52,13 @@ public interface IWorkerStore
     /// reason a lease release is: a shutting-down worker cannot know whether its deregistration
     /// already landed. SPEC §16.4, ADR-0025.
     /// </summary>
-    Task DeregisterAsync(string workerId, CancellationToken cancellationToken);
+    /// <remarks>
+    /// The row is tombstoned, not deleted: a platform <see cref="WorkerState.Unready"/> verdict must
+    /// outlive the registration, or a following registration would insert a fresh <c>Ready</c> row and
+    /// lift the gate. A tombstoned worker is <see cref="WorkerReadiness.NotRegistered"/> and is revived
+    /// in place by the next registration. ADR-0025.
+    /// </remarks>
+    Task DeregisterAsync(string workerId, DateTimeOffset now, CancellationToken cancellationToken);
 
     /// <summary>
     /// The worker's readiness right now, in one read, so a claim can refuse a worker the platform

@@ -237,19 +237,78 @@ public sealed class PostgresWorkerStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Deregister_RemovesTheRow_AndIsIdempotent()
+    public async Task Deregister_TombstonesTheRow_AndIsIdempotent()
     {
         var store = CreateStore();
         await store.RegisterAsync("worker-a", Ready(), Now, default);
 
-        await store.DeregisterAsync("worker-a", default);
-        await store.DeregisterAsync("worker-a", default);
+        await store.DeregisterAsync("worker-a", Now.AddSeconds(1), default);
+        await store.DeregisterAsync("worker-a", Now.AddSeconds(2), default);
 
+        // The row survives as a tombstone so a verdict can outlive it, but it is not registered.
         await using var verify = await CreateDbContextAsync();
-        Assert.Empty(await verify.Workers.ToListAsync());
+        var row = await verify.Workers.SingleAsync();
+        Assert.Equal(Now.AddSeconds(1), row.DeregisteredAt);
 
         var second = CreateStore();
         Assert.Equal(WorkerReadiness.NotRegistered, await second.ReadinessAsync("worker-a", Now, default));
+    }
+
+    [Fact]
+    public async Task DeregisteringAnUnreadyWorker_ThenRegistering_CannotLiftTheVerdict()
+    {
+        await using (var seed = await CreateDbContextAsync())
+        {
+            seed.Workers.Add(new WorkerRecord
+            {
+                WorkerId = "worker-a",
+                RegisteredAt = Now,
+                LastHeartbeatAt = Now,
+                State = WorkerState.Unready,
+                Capabilities = [],
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var store = CreateStore();
+        await store.DeregisterAsync("worker-a", Now.AddSeconds(1), default);
+
+        // A graceful stop deletes the registration and the next start registers again. If that cycle
+        // could reset the state, the party the gate refused would lift it with DELETE + PUT. ADR-0025.
+        var (revived, created) = await store.RegisterAsync("worker-a", Ready(), Now.AddSeconds(2), default);
+
+        Assert.True(created);
+        Assert.Equal(WorkerState.Unready, revived.State);
+        Assert.Equal(WorkerReadiness.Unready, await store.ReadinessAsync("worker-a", Now.AddSeconds(2), default));
+
+        await using var verify = await CreateDbContextAsync();
+        var row = await verify.Workers.SingleAsync();
+        Assert.Null(row.DeregisteredAt);
+        Assert.Equal(WorkerState.Unready, row.State);
+    }
+
+    [Fact]
+    public async Task DeregisteringAReadyWorker_ThenRegistering_ClearsTheTombstoneAndIsReady()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", Ready(), Now, default);
+        await store.DeregisterAsync("worker-a", Now.AddSeconds(1), default);
+
+        var (revived, _) = await store.RegisterAsync("worker-a", Ready(), Now.AddSeconds(2), default);
+
+        Assert.Equal(WorkerState.Ready, revived.State);
+        Assert.Equal(Now, revived.RegisteredAt);
+        Assert.Equal(WorkerReadiness.Ready, await store.ReadinessAsync("worker-a", Now.AddSeconds(2), default));
+    }
+
+    [Fact]
+    public async Task ATombstonedWorker_IsNotHeartbeated()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-a", Ready(), Now, default);
+        await store.DeregisterAsync("worker-a", Now.AddSeconds(1), default);
+
+        Assert.Null(await store.HeartbeatAsync("worker-a", Now.AddSeconds(2), default));
     }
 
     [Fact]

@@ -86,6 +86,12 @@ moves the heartbeat. That closes the hole this ADR would otherwise leave: refusi
 registration means nothing if the next ordinary registration — or the `WorkerLoop`'s re-registration
 after one unconfirmed beat — silently clears it. The party the gate refused cannot lift the gate.
 
+**Deregistration tombstones rather than deletes, for the same reason.** A `DELETE` that removed the row
+would let the next `PUT` insert a fresh `Ready` one, and `WorkerLoop` deregisters on every graceful stop
+— so an ordinary restart would lift the verdict. The row therefore survives with `DeregisteredAt` set;
+it is `NotRegistered` for readiness, ignored by heartbeat, and revived in place by the next registration,
+which carries the prior `Unready` forward. A `DELETE` + `PUT` cycle is not a way out of the gate.
+
 **`Unready` has no producer yet.** Nothing in this change sets it; it exists as the platform's verdict
 for the `WorkerRegistration` reconciler in [infrastructure management](../architecture/infrastructure-management.md#10-worker-reconciler-design-net)
 to write when a readiness check fails. Until that writer exists, the `Unready` arm of the gate is
@@ -170,7 +176,12 @@ back and leaves the registry.
   `Claim_WithAPaddedSubjectAndPath_Is400_NotAConfusing409` — a padded id is refused rather than trimmed
   into the key, so one identity never addresses a row it could not read. Removing the refusal fails both.
 - `ControlPlaneWorkerClientTests` — a 2xx body whose `state` is absent, unknown, or numeric is
-  `Refused`, never "Ready by default", and a state of `Unready` is not permission to claim.
+  `Refused`, never "Ready by default", and a state of `Unready` is not permission to claim. A malformed
+  body — a numeric `state` field or a non-JSON content type — is a refusal or an unconfirmed beat, not
+  an exception that faults the loop.
+- `DeregisteringAnUnreadyWorker_ThenRegistering_CannotLiftTheVerdict` and its endpoint twin — the
+  tombstone means a `DELETE` + `PUT` cycle cannot reset the verdict. Replacing the tombstone with a
+  delete fails both.
 - `Deregister_RemovesTheRow_AndIsIdempotent` — a shutdown that repeats itself is not an error.
 - `ARegistration_DoesNotWriteAnAgentEvent` — pins the recorded gap.
 
