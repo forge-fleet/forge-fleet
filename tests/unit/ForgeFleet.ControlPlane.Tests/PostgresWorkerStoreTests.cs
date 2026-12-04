@@ -145,6 +145,48 @@ public sealed class PostgresWorkerStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task ARefresh_TakesTheRowLock_SoItsReadCannotGoStale()
+    {
+        await using (var seed = await CreateDbContextAsync())
+        {
+            seed.Workers.Add(new WorkerRecord
+            {
+                WorkerId = "worker-a",
+                RegisteredAt = Now,
+                LastHeartbeatAt = Now,
+                State = WorkerState.Ready,
+                Capabilities = [],
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        // Hold the row in another transaction. A registration that read without FOR UPDATE would read
+        // the (uncommitted-invisible, but lock-free) row and reach its own save, blocking only there —
+        // too late to notice the concurrent verdict. A registration that locks cannot get past its read
+        // at all, so its save interceptor is never reached. That is the property that stops a verdict
+        // being decided from a stale state. ADR-0025.
+        await using var holder = await CreateDbContextAsync();
+        await using var held = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlRawAsync(
+            """SELECT 1 FROM control_plane.workers WHERE "WorkerId" = 'worker-a' FOR UPDATE""");
+
+        var pause = new PauseBeforeWorkerSaveInterceptor();
+        var store = new PostgresWorkerStore(
+            new ControlPlaneDbContext(fixture.BuildOptions(pause)),
+            Options.Create(new WorkerOptions { HeartbeatTimeout = TimeSpan.FromSeconds(45) }));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var registration = Task.Run(() => store.RegisterAsync("worker-a", Ready(), Now.AddSeconds(1), timeout.Token));
+
+        var reachedSave = await Task.WhenAny(pause.Reached, Task.Delay(TimeSpan.FromSeconds(1))) == pause.Reached;
+
+        await held.RollbackAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => registration);
+
+        Assert.False(reachedSave, "The registration read a locked row without waiting for it, so its read is not serialized.");
+    }
+
+    [Fact]
     public async Task Heartbeat_IsNotRegistered_WhenTheWorkerNeverRegistered()
     {
         var store = CreateStore();

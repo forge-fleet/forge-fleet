@@ -46,7 +46,17 @@ public sealed class ControlPlaneWorkerClient(
             if (response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK)
             {
                 var body = await response.Content.ReadFromJsonAsync<WorkerBody>(Json, cancellationToken);
-                var assigned = ParseState(body?.State) ?? WorkerState.Ready;
+
+                // A 2xx body must name a state the worker understands. An absent or unknown value is
+                // not "ready by default" — that would turn a protocol error, or a state this client
+                // version cannot read, into permission to claim. Refused instead. SPEC §16.3, ADR-0025.
+                if (ParseState(body?.State) is not { } assigned)
+                {
+                    logger.LogWarning(
+                        "Registration was accepted with a state this worker cannot interpret; taking no work.");
+                    return RegistrationResult.Refused;
+                }
+
                 return new RegistrationResult(WorkerRegistrationOutcome.Registered, assigned);
             }
 

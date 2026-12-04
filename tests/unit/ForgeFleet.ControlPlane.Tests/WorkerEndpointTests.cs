@@ -210,6 +210,29 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Register_WithAControlCharacterInACapability_Is400_WithInvalidCharacter()
+    {
+        // A capability is a text[] element, so a NUL is the same 22021 the identifier rule refuses —
+        // and would otherwise surface as a 500 from the insert. SPEC §16.3.
+        var response = await RegisterAsync(new { capabilities = new[] { "bad\u0000cap" } });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("InvalidCharacter", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Register_WithAnOverLongCapability_Is400_WithFieldTooLong()
+    {
+        var response = await RegisterAsync(
+            new { capabilities = new[] { new string('c', ControlPlaneDbContext.MaxIdentifierLength + 1) } });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("FieldTooLong", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Register_WithABlankCapability_Is400()
     {
         var response = await RegisterAsync(new { capabilities = new[] { "kubernetes", " " } });
@@ -273,6 +296,19 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal("Unready", body!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Register_WithAPaddedWorkerId_Is403_BecauseIdentityIsExact()
+    {
+        // A percent-encoded space in the path decodes before routing, and the identity check compares
+        // the raw path against the token subject — so a padded id is not this worker. That also means
+        // the padded form can never reach the store, which is why padding cannot widen the row.
+        var response = await _client.PutAsJsonAsync(
+            $"/v1/workers/%20{WorkerId}%20",
+            new { capabilities = new[] { "kubernetes" } });
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     [Fact]

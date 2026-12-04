@@ -30,13 +30,22 @@ public sealed class IdentifierRulesTests
     }
 
     [Fact]
-    public void PaddingIsJudgedOnTheStoredValue()
+    public void PaddingInsideTheWidth_IsNormalizedAway()
     {
-        // The value is trimmed before it is stored, so incidental padding around an otherwise valid id
-        // is harmless; only the stored length matters.
+        // Incidental padding is not part of the identity, so it normalizes to the trimmed form.
+        Assert.Equal("worker-local", IdentifierRules.Normalize("  worker-local  ", out var problem));
+        Assert.Null(problem);
+    }
+
+    [Fact]
+    public void PaddingCannotCarryAValuePastTheColumnWidth()
+    {
+        // Length is judged on the raw value: a route that stores what it was sent would otherwise
+        // insert 203 characters from a value that trims to 200 and surface a 22001 as a 500.
         var padded = "  " + new string('w', ControlPlaneDbContext.MaxIdentifierLength) + "  ";
 
-        Assert.Null(IdentifierRules.Check(padded));
+        Assert.Equal(IdentifierProblem.TooLong, IdentifierRules.Check(padded));
+        Assert.Null(IdentifierRules.Normalize(padded, out _));
     }
 
     [Fact]
