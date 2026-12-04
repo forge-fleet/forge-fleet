@@ -12,7 +12,8 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// the in-memory-free store, and the Contracts applier are the production wiring; only the
 /// authentication scheme and the connection string are substituted.
 /// </summary>
-public sealed class ControlPlaneFactory(string connectionString) : WebApplicationFactory<Program>
+public sealed class ControlPlaneFactory(string connectionString, bool authenticated = true)
+    : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -26,15 +27,29 @@ public sealed class ControlPlaneFactory(string connectionString) : WebApplicatio
 
         builder.ConfigureServices(services =>
         {
-            services
-                .AddAuthentication(TestAuthHandler.SchemeName)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
+            var authentication = services.AddAuthentication(
+                authenticated ? TestAuthHandler.SchemeName : AnonymousAuthHandler.SchemeName);
+
+            if (authenticated)
+            {
+                authentication.AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
                     TestAuthHandler.SchemeName,
                     configureOptions: null);
+            }
+            else
+            {
+                authentication.AddScheme<AuthenticationSchemeOptions, AnonymousAuthHandler>(
+                    AnonymousAuthHandler.SchemeName,
+                    configureOptions: null);
+            }
         });
     }
 
-    /// <summary>Seeds a run directly through the database, the way a create-run API eventually will.</summary>
+    /// <summary>
+    /// Seeds a run directly through the database, bypassing the create endpoint. Only the command
+    /// tests use this; the create tests go through HTTP so the insert path is covered. The attempt id
+    /// derives from the run id because a run is now unique per attempt.
+    /// </summary>
     public void SeedRun(string runId, Contracts.Lifecycle.AgentRunState target = Contracts.Lifecycle.AgentRunState.Running)
     {
         using var scope = Services.CreateScope();
@@ -46,7 +61,7 @@ public sealed class ControlPlaneFactory(string connectionString) : WebApplicatio
             RunId = runId,
             TaskId = "task-1",
             AgentId = "developer",
-            AttemptId = "attempt-1",
+            AttemptId = $"attempt-{runId}",
             LeaseEpoch = 1,
             Deadline = now.AddHours(1),
             CreatedAt = now,

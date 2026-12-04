@@ -26,7 +26,10 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         return new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
     }
 
-    /// <summary>Seeds a Running run at version 2 by walking the table, then persisting it.</summary>
+    /// <summary>
+    /// Seeds a Running run at version 2 by walking the table, then persisting it. The attempt id
+    /// derives from the run id because a run is unique per attempt.
+    /// </summary>
     private static async Task SeedRunningRunAsync(ControlPlaneDbContext db, string runId = "run-1")
     {
         var run = new AgentRun
@@ -34,7 +37,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             RunId = runId,
             TaskId = "task-1",
             AgentId = "developer",
-            AttemptId = "attempt-1",
+            AttemptId = $"attempt-{runId}",
             LeaseEpoch = 1,
             Deadline = Now.AddHours(1),
             CreatedAt = Now,
@@ -45,6 +48,18 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
         await db.SaveChangesAsync();
     }
+
+    private NewAgentRun NewRun(string runId, string attemptId, string key, DateTimeOffset now) => new()
+    {
+        RunId = runId,
+        TaskId = "task-1",
+        AgentId = "developer",
+        AttemptId = attemptId,
+        Deadline = now.AddHours(1),
+        CreatedAt = now,
+        IdempotencyKey = key,
+        ActorId = "owner-1",
+    };
 
     private static AgentCommand Command(
         AgentCommandType type,
@@ -211,6 +226,132 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.Commands.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Create_PersistsTheRunAndOneRunStartedEvent()
+    {
+        var store = await CreateStoreAsync();
+        var now = Now;
+
+        var result = await store.CreateAsync(
+            NewRun("run-new", "attempt-new", "create-key", now),
+            default);
+
+        var created = Assert.IsType<CreateRunResult.Created>(result);
+        Assert.Equal(AgentRunState.Pending, created.Run.State);
+        Assert.Equal(0, created.Run.Version);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        var stored = await verify.AgentRuns.SingleAsync();
+        Assert.Equal("run-new", stored.RunId);
+        Assert.Equal(AgentRunState.Pending, stored.State);
+        Assert.Equal("create-key", stored.CreateIdempotencyKey);
+
+        var started = await verify.Outbox.SingleAsync();
+        Assert.Equal(Contracts.Events.AgentEventNames.RunStarted, started.EventType);
+        Assert.Null(started.DispatchedAt);
+    }
+
+    [Fact]
+    public async Task Create_Replay_ReturnsTheOriginal_AndWritesNothing()
+    {
+        var store = await CreateStoreAsync();
+        var run = NewRun("run-new", "attempt-new", "create-key", Now);
+
+        var first = await store.CreateAsync(run, default);
+        var replay = await store.CreateAsync(run with { RunId = "run-other" }, default);
+
+        Assert.IsType<CreateRunResult.Created>(first);
+        var replayed = Assert.IsType<CreateRunResult.Replayed>(replay);
+        Assert.Equal("run-new", replayed.Run.RunId);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Single(await verify.AgentRuns.ToListAsync());
+        Assert.Single(await verify.Outbox.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Create_SecondKeyForSameAttempt_Conflicts_AndWritesNothing()
+    {
+        var store = await CreateStoreAsync();
+
+        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), default);
+        var second = await store.CreateAsync(
+            NewRun("run-other", "attempt-new", "different-key", Now),
+            default);
+
+        var conflict = Assert.IsType<CreateRunResult.Conflicted>(second);
+        Assert.Equal(CreateRunConflictReason.AttemptAlreadyHasRun, conflict.Reason);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Single(await verify.AgentRuns.ToListAsync());
+        Assert.Single(await verify.Outbox.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Create_ForcedOutboxFailure_LeavesNeitherTheRunNorTheEvent()
+    {
+        // A database-level failure after the run row is added is the only honest way to prove the
+        // run and its event share one transaction: an endpoint-level exception could be caught before
+        // anything was written. The trigger refuses the outbox insert for this actor only.
+        await using (var setup = await fixture.CreateDbContextAsync())
+        {
+            await setup.Database.ExecuteSqlRawAsync(
+                """
+                CREATE FUNCTION control_plane.reject_forced_outbox() RETURNS trigger AS $$
+                BEGIN
+                    IF NEW."PayloadJson" LIKE '%force-outbox-failure%' THEN
+                        RAISE EXCEPTION 'forced outbox failure';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+
+                CREATE TRIGGER reject_forced_outbox
+                    BEFORE INSERT ON control_plane.outbox
+                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_outbox();
+                """);
+        }
+
+        try
+        {
+            var store = await CreateStoreAsync();
+            var run = NewRun("run-new", "attempt-new", "create-key", Now) with
+            {
+                ActorId = "force-outbox-failure",
+            };
+
+            // The message proves the trigger fired, so the test cannot pass on an unrelated failure.
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.CreateAsync(run, default));
+            Assert.Contains("forced outbox failure", failure.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await using var cleanup = await fixture.CreateDbContextAsync();
+            await cleanup.Database.ExecuteSqlRawAsync(
+                """
+                DROP TRIGGER IF EXISTS reject_forced_outbox ON control_plane.outbox;
+                DROP FUNCTION IF EXISTS control_plane.reject_forced_outbox();
+                """);
+        }
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Empty(await verify.AgentRuns.ToListAsync());
+        Assert.Empty(await verify.Outbox.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Find_ReturnsThePersistedRun_OrNull()
+    {
+        var store = await CreateStoreAsync();
+        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), default);
+
+        var found = await store.FindAsync("run-new", default);
+        Assert.NotNull(found);
+        Assert.Equal("attempt-new", found.AttemptId);
+
+        Assert.Null(await store.FindAsync("run-missing", default));
     }
 
     [Fact]

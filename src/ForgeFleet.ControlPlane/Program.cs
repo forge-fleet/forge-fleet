@@ -42,13 +42,8 @@ app.UseAuthentication();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
+app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
-
-app.MapGet("/v1/agent-runs/{runId}", (string runId) =>
-    Results.Problem(
-        title: "Not implemented",
-        detail: $"Run inspection (SPEC §12.3) is designed but not built yet. Requested run '{runId}'.",
-        statusCode: StatusCodes.Status501NotImplemented));
 
 app.InitializeDatabase();
 

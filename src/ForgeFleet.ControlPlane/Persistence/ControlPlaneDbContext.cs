@@ -36,6 +36,11 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // The concurrency token is a plain long the applier already treats as authoritative,
             // so we guard writes explicitly rather than adding a second, invisible token.
             run.Property(r => r.Version).IsConcurrencyToken();
+
+            // A second create for the same attempt must fail in the database, not race in the
+            // endpoint: a run is one attempt's execution, so at most one run exists per attempt.
+            run.HasIndex(r => r.AttemptId).IsUnique();
+            run.Property(r => r.CreateIdempotencyKey).HasMaxLength(200);
         });
 
         modelBuilder.Entity<CommandRecord>(command =>

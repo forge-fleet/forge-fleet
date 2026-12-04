@@ -4,6 +4,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ForgeFleet.ControlPlane.Tests;
 
@@ -131,17 +134,20 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task AnonymousCaller_Is401_AndTheRunIsUnchanged()
     {
-        TestAuthHandler.AllowAnonymous = true;
-        try
-        {
-            var response = await _client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(Steer(SeededRunVersion)));
+        using var anonymousFactory = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
+        using var anonymous = anonymousFactory.CreateClient();
 
-            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-        }
-        finally
-        {
-            TestAuthHandler.AllowAnonymous = false;
-        }
+        var response = await anonymous.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(Steer(SeededRunVersion)));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Persistence.ControlPlaneDbContext>();
+        Assert.Equal(
+            SeededRunVersion,
+            (await db.AgentRuns.SingleAsync(r => r.RunId == RunId)).Version);
     }
 
     [Fact]

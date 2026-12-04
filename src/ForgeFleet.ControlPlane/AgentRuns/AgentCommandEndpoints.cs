@@ -29,7 +29,7 @@ public static class AgentCommandEndpoints
     {
         // The actor comes from the authenticated identity, never from the body. Refusing
         // anonymous callers keeps command authority tied to validated authentication. SPEC §9.1.
-        if (ActorIdOf(user) is not { } actorId)
+        if (OperatorIdentity.ActorIdOf(user) is not { } actorId)
         {
             return Results.Problem(
                 title: "Authentication required",
@@ -155,15 +155,6 @@ public static class AgentCommandEndpoints
 
     private static IResult Invalid(string detail) =>
         Results.Problem(title: "Invalid command", detail: detail, statusCode: StatusCodes.Status400BadRequest);
-
-    /// <summary>
-    /// The authenticated caller's identity, or <see langword="null"/> when there is none. Taken
-    /// from the token, not from anything the client wrote in the request body. SPEC §9.1.
-    /// </summary>
-    private static string? ActorIdOf(ClaimsPrincipal user) =>
-        user.Identity is { IsAuthenticated: true }
-            ? user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub") ?? user.Identity.Name
-            : null;
 }
 
 /// <summary>

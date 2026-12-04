@@ -35,6 +35,15 @@ public sealed class AgentRunRecord
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }
 
+    /// <summary>
+    /// The idempotency key of the request that created this row. Stored on the run rather than in a
+    /// separate table because the unique index on <see cref="AttemptId"/> already makes "at most one
+    /// run per attempt" a database guarantee, and the key is what distinguishes a retry from a
+    /// different attempt at the same work. Null for a row written before run creation existed.
+    /// SPEC §16.4.
+    /// </summary>
+    public string? CreateIdempotencyKey { get; set; }
+
     public AgentRun ToDomain() => AgentRun.Restore(new AgentRunSnapshot
     {
         RunId = RunId,
@@ -54,7 +63,13 @@ public sealed class AgentRunRecord
         FinishedAt = FinishedAt,
     });
 
-    public static AgentRunRecord FromDomain(AgentRun run) => new()
+    public static AgentRunRecord FromDomain(AgentRun run) => FromDomain(run, createIdempotencyKey: null);
+
+    /// <param name="createIdempotencyKey">
+    /// The key of the create that persisted this row, or <see langword="null"/> for a row written
+    /// outside the create path (a test seed, or a run created before this path existed).
+    /// </param>
+    public static AgentRunRecord FromDomain(AgentRun run, string? createIdempotencyKey) => new()
     {
         RunId = run.RunId,
         TaskId = run.TaskId,
@@ -71,5 +86,6 @@ public sealed class AgentRunRecord
         CreatedAt = run.CreatedAt,
         StartedAt = run.StartedAt,
         FinishedAt = run.FinishedAt,
+        CreateIdempotencyKey = createIdempotencyKey,
     };
 }
