@@ -8,8 +8,9 @@ namespace ForgeFleet.ControlPlane.Tests;
 
 /// <summary>
 /// Supplies a test principal without minting JWTs. The endpoint still derives the actor from an
-/// authenticated identity rather than from the request body, and <see cref="AllowAnonymous"/> can
-/// be flipped to prove the 401 path stays honest.
+/// authenticated identity rather than from the request body. The 401 path uses a separate factory
+/// with <see cref="AnonymousAuthHandler"/> rather than a static switch here, because a static flag
+/// is shared by every test class running in parallel.
 /// </summary>
 public sealed class TestAuthHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
@@ -20,15 +21,8 @@ public sealed class TestAuthHandler(
     public const string SchemeName = "TestOperator";
     public const string Subject = "operator-42";
 
-    public static bool AllowAnonymous { get; set; }
-
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        if (AllowAnonymous)
-        {
-            return Task.FromResult(AuthenticateResult.NoResult());
-        }
-
         var identity = new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, Subject)],
             SchemeName);

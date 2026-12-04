@@ -29,6 +29,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0017](0017-lapsed-lease-holds-the-reservation.md)         | A lapsed lease reclaims the slot, not the reservation                                 | Accepted (PoC)  |
 | [0018](0018-finalization-credential-spends-the-reserve.md) | The finalization reserve is reachable only through a separate finalization credential | Accepted (PoC)  |
 | [0019](0019-per-credential-request-counting.md)            | The request allowance is per credential, over one attempt-wide ceiling                | Accepted (PoC)  |
+| [0020](0020-one-run-per-attempt.md)                        | A run exists once per attempt, guarded by a unique index                              | Accepted        |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

@@ -7,9 +7,9 @@ using Microsoft.EntityFrameworkCore;
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
 /// <summary>
-/// Applies commands to runs held in PostgreSQL. One transaction covers the run update, the command
-/// row, and the outbox event, so neither a crash nor a concurrent duplicate can leave them
-/// inconsistent. SPEC §10, §12.3, §16.4.
+/// Applies commands to runs held in PostgreSQL and creates new runs. One transaction covers the
+/// run row, the command row, and the outbox event, so neither a crash nor a concurrent duplicate
+/// can leave them inconsistent. SPEC §10, §12.3, §16.4.
 /// </summary>
 /// <remarks>
 /// Three layers guard a duplicate or a race:
@@ -18,6 +18,8 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// <item><c>Version</c> is an EF concurrency token, so a stale update raises rather than overwriting.</item>
 /// <item>The applier still decides legality; this class never re-derives a rule.</item>
 /// </list>
+/// A create is guarded differently: the unique index on <c>AttemptId</c> is what makes "one run per
+/// attempt" a database guarantee rather than an endpoint convention. SPEC §16.4.
 /// </remarks>
 public sealed class PostgresAgentRunStore(
     ControlPlaneDbContext db,
@@ -140,6 +142,114 @@ public sealed class PostgresAgentRunStore(
         return new CommandSubmission(
             CommandSubmissionStatus.Submitted,
             new CommandAcceptance(record.CommandId, record.RunId, result, record.Sequence));
+    }
+
+    public async Task<CreateRunResult> CreateAsync(NewAgentRun run, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+
+        // A retry is answered from the stored run rather than by inserting again. Matched on the
+        // attempt rather than the key: a run is one attempt's execution, so a create that arrives
+        // under a fresh key is still a duplicate, not a second run. This read is only the fast path;
+        // the unique index on AttemptId is what makes the rule hold against a concurrent create.
+        // SPEC §10, §16.4.
+        var existing = await db.AgentRuns
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => r.AttemptId == run.AttemptId, cancellationToken);
+
+        if (existing is not null)
+        {
+            return ReplayOrConflict(existing, run);
+        }
+
+        var agentRun = AgentRun.Create(
+            run.RunId,
+            run.TaskId,
+            run.AgentId,
+            run.AttemptId,
+            run.Deadline,
+            run.CreatedAt);
+
+        var record = AgentRunRecord.FromDomain(agentRun, run.IdempotencyKey);
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        db.AgentRuns.Add(record);
+
+        // The started event is the run's first event and belongs to the same transaction as the row,
+        // so a crash cannot leave a run no consumer will ever see announced. SPEC §16.4 step 1.
+        db.Outbox.Add(new OutboxMessage
+        {
+            RunId = agentRun.RunId,
+            EventType = AgentEventNames.RunStarted,
+            PayloadJson = JsonSerializer.Serialize(new
+            {
+                runId = agentRun.RunId,
+                taskId = agentRun.TaskId,
+                agentId = agentRun.AgentId,
+                attemptId = agentRun.AttemptId,
+                state = agentRun.State.ToString(),
+                version = agentRun.Version,
+                deadline = agentRun.Deadline,
+                actorId = run.ActorId,
+            }),
+            OccurredAt = run.CreatedAt,
+        });
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex)
+        {
+            // The unique index on AttemptId, and the primary key, are the last line of defense when
+            // two creates pass the read above. Losing that race is a duplicate, not an error.
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug(
+                    ex,
+                    "Concurrent create for attempt {AttemptId}; treating as a duplicate.",
+                    run.AttemptId);
+            }
+
+            var winner = await db.AgentRuns
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.AttemptId == run.AttemptId, cancellationToken);
+
+            if (winner is null)
+            {
+                throw;
+            }
+
+            return ReplayOrConflict(winner, run);
+        }
+
+        return new CreateRunResult.Created(record);
+    }
+
+    public Task<AgentRunRecord?> FindAsync(string runId, CancellationToken cancellationToken) =>
+        db.AgentRuns.AsNoTracking().FirstOrDefaultAsync(r => r.RunId == runId, cancellationToken);
+
+    /// <summary>
+    /// Answers a create that found an existing run for the attempt. Only the create that made the
+    /// run is a replay; a different key asking for different work is a conflict, because returning
+    /// the stored run would report success for a create that never happened. SPEC §16.3, §16.4.
+    /// </summary>
+    private static CreateRunResult ReplayOrConflict(AgentRunRecord existing, NewAgentRun requested)
+    {
+        var isSameCreate = string.Equals(
+                existing.CreateIdempotencyKey,
+                requested.IdempotencyKey,
+                StringComparison.Ordinal)
+            && string.Equals(existing.TaskId, requested.TaskId, StringComparison.Ordinal)
+            && string.Equals(existing.AgentId, requested.AgentId, StringComparison.Ordinal);
+
+        return isSameCreate
+            ? new CreateRunResult.Replayed(existing)
+            : new CreateRunResult.Conflicted(CreateRunConflictReason.AttemptAlreadyHasRun);
     }
 
     /// <summary>

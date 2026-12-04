@@ -1,9 +1,10 @@
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Persistence;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
 /// <summary>
-/// The persistence boundary behind the command endpoint. Kept as an interface so the endpoint is
+/// The persistence boundary behind the run endpoints. Kept as an interface so an endpoint is
 /// testable against a substitute without a database, while production uses PostgreSQL.
 /// </summary>
 public interface IAgentRunStore
@@ -13,4 +14,15 @@ public interface IAgentRunStore
     /// submission status rather than an exception, because "no such run" is an ordinary answer.
     /// </summary>
     Task<CommandSubmission> SubmitAsync(AgentCommand command, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Persists a new run and its <c>RunStarted</c> event in one transaction, or reports why it could
+    /// not. A retry of the same create is answered from the stored row rather than inserting twice.
+    /// One call rather than a getter and an adder, because a caller composing two calls cannot be
+    /// atomic across processes. SPEC §10, §12.3, ADR-0011.
+    /// </summary>
+    Task<CreateRunResult> CreateAsync(NewAgentRun run, CancellationToken cancellationToken);
+
+    /// <summary>The run as persisted, or <see langword="null"/> when no such run exists. SPEC §12.3 (404).</summary>
+    Task<AgentRunRecord?> FindAsync(string runId, CancellationToken cancellationToken);
 }

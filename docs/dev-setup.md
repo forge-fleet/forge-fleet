@@ -40,8 +40,8 @@ cd src/ForgeFleet.ControlPlane
 dotnet run
 ```
 
-The host applies EF Core migrations at startup and does not seed sample runs. Run creation is
-not implemented yet.
+The host applies EF Core migrations at startup and does not seed sample runs. A run is created
+through the API rather than by hand; it stays `Pending` because nothing assigns a lease yet:
 
 Development command requests use bearer JWTs. From the project directory, create a local token:
 
@@ -50,8 +50,25 @@ dotnet user-jwts create --name local-operator --audience forgefleet-control-plan
 ```
 
 The tool stores the signing key in .NET user-secrets and prints the token. Send it as
-`Authorization: Bearer <token>`. Outside Development, no authentication scheme is configured,
-so command requests fail closed with `401` until a production issuer is selected. See the
+`Authorization: Bearer <token>`.
+
+With a token in `$OPERATOR_TOKEN`, create a run and read it back:
+
+```bash
+curl -s -i http://localhost:5031/v1/agent-runs \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" \
+  -H "Idempotency-Key: create-task42-001" \
+  -H 'Content-Type: application/json' \
+  -d '{"taskId":"task-42","agentId":"dotnet-developer","attemptId":"attempt-42","durationMinutes":90}'
+```
+
+The `201` carries `Location: /v1/agent-runs/<id>`. Repeating the same request with the same
+`Idempotency-Key` answers `200` with the original run and creates nothing; reusing the attempt id
+under a different key is `409`. `GET /v1/agent-runs/<id>` reports the stored state (still
+`Pending` until the Worker assigns it), and an unknown id is `404`.
+
+Outside Development, no authentication scheme is configured, so run and command requests fail
+closed with `401` until a production issuer is selected. See the
 [dotnet user-jwts documentation](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/jwt-authn?view=aspnetcore-10.0).
 
 Migrations live in

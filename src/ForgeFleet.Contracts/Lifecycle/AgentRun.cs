@@ -32,6 +32,49 @@ public sealed class AgentRun
     public RunBudget Budget { get; init; } = RunBudget.Unlimited;
 
     /// <summary>
+    /// A run that has just been accepted and not yet assigned: <see cref="AgentRunState.Pending"/>,
+    /// version 0, and no lease. The server picks every field the client must not choose, so the
+    /// create endpoint has no way to persist a caller-supplied state, version, or fencing epoch.
+    /// SPEC §9.1, §11.2, §12.3.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="deadline"/> is not after <paramref name="createdAt"/>. Every attempt has a
+    /// bounded lifetime, so a run that is born expired is a caller bug rather than a state.
+    /// SPEC §3.
+    /// </exception>
+    public static AgentRun Create(
+        string runId,
+        string taskId,
+        string agentId,
+        string attemptId,
+        DateTimeOffset deadline,
+        DateTimeOffset createdAt)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
+
+        if (deadline <= createdAt)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(deadline),
+                deadline,
+                "A run's deadline must be after its creation time; every attempt has a bounded lifetime. SPEC §3.");
+        }
+
+        return new AgentRun
+        {
+            RunId = runId,
+            TaskId = taskId,
+            AgentId = agentId,
+            AttemptId = attemptId,
+            Deadline = deadline,
+            CreatedAt = createdAt,
+        };
+    }
+
+    /// <summary>
     /// Rebuilds a run from persisted state. Used by a store when loading a row; every other
     /// caller should let <see cref="TryTransition"/> move the run, so the fields with private
     /// setters stay writable only through the state machine.
