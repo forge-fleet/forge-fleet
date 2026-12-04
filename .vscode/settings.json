@@ -41,6 +41,7 @@
     "incluster",
     "inlines",
     "isready",
+    "issuecomment",
     "journalctl",
     "jwts",
     "kubeconfig",
