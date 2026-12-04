@@ -63,9 +63,12 @@ public sealed class ControlPlaneWorkerClient(
             logger.LogWarning("Worker registration answered {StatusCode}; refusing to start.", (int)response.StatusCode);
             return RegistrationResult.Refused;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        // A malformed 2xx body is a protocol failure too: an unreadable JSON shape (a numeric state) or
+        // a non-JSON content type (a proxy's HTML error page) must become a refusal, not an exception
+        // that faults the loop. SPEC §16.3, ADR-0025.
+        catch (Exception ex) when (IsTransportFailure(ex, cancellationToken))
         {
-            logger.LogWarning(ex, "Control Plane unreachable while registering; refusing to start.");
+            logger.LogWarning(ex, "Control Plane unreachable or unreadable while registering; refusing to start.");
             return RegistrationResult.Refused;
         }
     }
@@ -91,9 +94,9 @@ public sealed class ControlPlaneWorkerClient(
             var body = await response.Content.ReadFromJsonAsync<WorkerBody>(Json, cancellationToken);
             return body is null ? null : ParseState(body.State);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (IsTransportFailure(ex, cancellationToken))
         {
-            logger.LogWarning(ex, "Control Plane unreachable while heartbeating the registration.");
+            logger.LogWarning(ex, "Control Plane unreachable or unreadable while heartbeating the registration.");
             return null;
         }
     }
@@ -115,7 +118,7 @@ public sealed class ControlPlaneWorkerClient(
             logger.LogWarning("Worker deregistration answered {StatusCode}.", (int)response.StatusCode);
             return false;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (IsTransportFailure(ex, cancellationToken) || ex is TaskCanceledException)
         {
             logger.LogWarning(ex, "Control Plane unreachable while deregistering; the registration will age out.");
             return false;
@@ -134,6 +137,21 @@ public sealed class ControlPlaneWorkerClient(
         nameof(WorkerState.Unready) => WorkerState.Unready,
         _ => null,
     };
+
+    /// <summary>
+    /// Whether a failure is a transport fault or an unreadable response, rather than the caller's own
+    /// cancellation. A malformed body throws <see cref="JsonException"/> or
+    /// <see cref="NotSupportedException"/> from the deserializer, and both are "the Control Plane did not
+    /// answer in a shape this client understands" — a refusal, never a crash. ADR-0025.
+    /// </summary>
+    private static bool IsTransportFailure(Exception exception, CancellationToken cancellationToken) =>
+        exception switch
+        {
+            JsonException or NotSupportedException => true,
+            HttpRequestException => true,
+            TaskCanceledException => !cancellationToken.IsCancellationRequested,
+            _ => false,
+        };
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)
     {

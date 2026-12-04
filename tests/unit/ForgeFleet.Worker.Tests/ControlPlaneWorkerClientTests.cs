@@ -68,6 +68,41 @@ public sealed class ControlPlaneWorkerClientTests
     }
 
     [Fact]
+    public async Task ANumericStateValue_IsRefused_NotThrown()
+    {
+        var (client, handler) = CreateClient();
+        handler.Respond(HttpStatusCode.OK, "{\"workerId\":\"worker-a\",\"state\":7}");
+
+        // A numeric JSON value cannot bind to the string property, so the deserializer throws; that is a
+        // protocol failure to refuse, not a crash that faults the loop. SPEC §16.3, ADR-0025.
+        var result = await client.RegisterAsync(WorkerState.Ready, CancellationToken.None);
+
+        Assert.Equal(WorkerRegistrationOutcome.Refused, result.Outcome);
+    }
+
+    [Fact]
+    public async Task ANonJsonBody_IsRefused_NotThrown()
+    {
+        var (client, handler) = CreateClient();
+        handler.Respond(HttpStatusCode.OK, "<html>proxy error</html>", "text/html");
+
+        var result = await client.RegisterAsync(WorkerState.Ready, CancellationToken.None);
+
+        Assert.Equal(WorkerRegistrationOutcome.Refused, result.Outcome);
+    }
+
+    [Fact]
+    public async Task AMalformedHeartbeat_IsUnconfirmed_NotThrown()
+    {
+        var (client, handler) = CreateClient();
+        handler.Respond(HttpStatusCode.OK, "<html>proxy error</html>", "text/html");
+
+        var state = await client.HeartbeatAsync(CancellationToken.None);
+
+        Assert.Null(state);
+    }
+
+    [Fact]
     public async Task ANonSuccess_IsRefused()
     {
         var (client, handler) = CreateClient();
@@ -84,11 +119,13 @@ public sealed class ControlPlaneWorkerClientTests
     {
         private HttpStatusCode _status = HttpStatusCode.OK;
         private string _body = "{}";
+        private string _contentType = "application/json";
 
-        public void Respond(HttpStatusCode status, string body)
+        public void Respond(HttpStatusCode status, string body, string contentType = "application/json")
         {
             _status = status;
             _body = body;
+            _contentType = contentType;
         }
 
         protected override Task<HttpResponseMessage> SendAsync(
@@ -96,7 +133,7 @@ public sealed class ControlPlaneWorkerClientTests
             CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(_status)
             {
-                Content = new StringContent(_body, Encoding.UTF8, "application/json"),
+                Content = new StringContent(_body, Encoding.UTF8, _contentType),
             });
     }
 }

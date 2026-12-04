@@ -27,6 +27,14 @@ public sealed class WorkerRecord
     /// <summary>Null until an egress policy exists. SPEC §18.</summary>
     public long? EgressPolicyRevision { get; set; }
 
+    /// <summary>
+    /// When the worker deregistered, or null while it is registered. Deregistering tombstones rather
+    /// than deletes, so a platform <see cref="WorkerState.Unready"/> verdict outlives it and a
+    /// subsequent registration cannot lift the gate. A tombstoned row is not registered for readiness
+    /// or heartbeat. ADR-0025.
+    /// </summary>
+    public DateTimeOffset? DeregisteredAt { get; set; }
+
     public Worker ToDomain() => new()
     {
         WorkerId = WorkerId,

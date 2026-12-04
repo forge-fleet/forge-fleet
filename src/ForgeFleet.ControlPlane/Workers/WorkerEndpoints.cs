@@ -132,6 +132,7 @@ public static class WorkerEndpoints
         string workerId,
         ClaimsPrincipal user,
         IWorkerStore store,
+        TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
         if (WorkerIdentity.AuthorizeCanonical(user, workerId, out var authorizedWorkerId) is { } refusal)
@@ -139,7 +140,7 @@ public static class WorkerEndpoints
             return refusal;
         }
 
-        await store.DeregisterAsync(authorizedWorkerId, cancellationToken);
+        await store.DeregisterAsync(authorizedWorkerId, timeProvider.GetUtcNow(), cancellationToken);
         return Results.NoContent();
     }
 

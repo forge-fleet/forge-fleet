@@ -282,8 +282,9 @@ to change that rule.
   `Worker.IsReadyAt` / `ReadinessAt` is the one readiness predicate the Control Plane and the Worker
   share; a non-positive timeout throws. A heartbeat moves liveness and never changes the declared
   state — only a fresh registration sets `Ready` — and `Unready` is refused as a registration state
-  because it is the platform's verdict, then kept sticky against a refresh so the refused party cannot
-  clear it. Nothing writes `Unready` yet; it waits for the registration reconciler. Expiry is the
+  because it is the platform's verdict, then kept sticky against a refresh, a heartbeat, **and a
+  deregister/register cycle** — deregistration tombstones the row rather than deleting it, so the
+  refused party cannot clear it. Nothing writes `Unready` yet; it waits for the registration reconciler. Expiry is the
   trigger, not a sweeper: a stale registration stops being ready by the passage of time, and a lease
   claim from an unknown, draining, unready, or stale worker is `409` rather than served
   ([ADR-0025](docs/adr/0025-worker-registration-and-readiness.md)).

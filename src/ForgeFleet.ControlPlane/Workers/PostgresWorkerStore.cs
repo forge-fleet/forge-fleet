@@ -59,7 +59,10 @@ public sealed class PostgresWorkerStore(
         // write. The missing-row case needs no lock — the primary key decides that race and the retry
         // resolves it. SPEC §7, ADR-0011, ADR-0025.
         var record = await RowLocks.LockWorkerAsync(db, workerId, cancellationToken);
-        var created = record is null;
+
+        // A tombstoned worker coming back is a creation from the caller's view: there was no live
+        // registration a moment ago. ADR-0025.
+        var created = record is null || record.DeregisteredAt is not null;
 
         if (record is null)
         {
@@ -78,13 +81,15 @@ public sealed class PostgresWorkerStore(
         else
         {
             // A refresh keeps RegisteredAt: a restart must not look like a new worker, and the id is
-            // the identity. The declared state is the worker's to set on registration, which is how a
-            // worker that was Draining comes back Ready. ADR-0025.
+            // the identity. A tombstoned row (a deregistered worker coming back) revives in place, so
+            // its prior verdict is still here to consult. ADR-0025.
+            record.DeregisteredAt = null;
             record.LastHeartbeatAt = now;
 
-            // Unready is the platform's verdict and a worker's own registration may not clear it, or a
-            // worker (or one transient blip that makes the loop re-register) would erase the very gate
-            // it was refused by. Only a platform writer clears it, and none exists yet. ADR-0025.
+            // Unready is the platform's verdict and no worker request clears it — not a refresh, not a
+            // heartbeat, and not a deregister/register cycle. Only a platform writer clears it, and none
+            // exists yet. Deregistration tombstones rather than deletes so this row is still here to
+            // say so. SPEC §16.3, ADR-0025.
             if (record.State is not WorkerState.Unready)
             {
                 record.State = registration.State;
@@ -111,9 +116,9 @@ public sealed class PostgresWorkerStore(
 
         var record = await RowLocks.LockWorkerAsync(db, workerId, cancellationToken);
 
-        if (record is null)
+        if (record is null || record.DeregisteredAt is not null)
         {
-            // No registration is a fact the caller must see as "not registered", not a row invented
+            // No live registration is a fact the caller must see as "not registered", not a row invented
             // here. A heartbeat cannot create an identity the worker never asked for. ADR-0025.
             await transaction.CommitAsync(cancellationToken);
             return null;
@@ -130,7 +135,7 @@ public sealed class PostgresWorkerStore(
         return record.ToDomain();
     }
 
-    public async Task DeregisterAsync(string workerId, CancellationToken cancellationToken)
+    public async Task DeregisterAsync(string workerId, DateTimeOffset now, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
 
@@ -138,12 +143,14 @@ public sealed class PostgresWorkerStore(
 
         var record = await RowLocks.LockWorkerAsync(db, workerId, cancellationToken);
 
-        if (record is not null)
+        if (record is not null && record.DeregisteredAt is null)
         {
-            // Deleting the row is the honest statement: the worker no longer exists as far as the
-            // platform is concerned, so a later claim is refused as NotRegistered. Deregistering a
-            // worker that is already gone is not an error. ADR-0025.
-            db.Workers.Remove(record);
+            // Tombstone rather than delete: deleting the row would let a following registration insert
+            // a fresh one as Ready and lift a platform Unready verdict, which is exactly the gate this
+            // change exists to hold. The row is then invisible to readiness and heartbeat, so a claim is
+            // still refused as NotRegistered. Deregistering an already-gone worker is not an error.
+            // ADR-0025.
+            record.DeregisteredAt = now;
             await db.SaveChangesAsync(cancellationToken);
         }
 
@@ -166,7 +173,7 @@ public sealed class PostgresWorkerStore(
             .AsNoTracking()
             .SingleOrDefaultAsync(w => w.WorkerId == workerId, cancellationToken);
 
-        return record is null
+        return record is null || record.DeregisteredAt is not null
             ? WorkerReadiness.NotRegistered
             : record.ToDomain().ReadinessAt(now, options.Value.HeartbeatTimeout);
     }

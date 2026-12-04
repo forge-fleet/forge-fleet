@@ -340,6 +340,37 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task DeregisterThenRegister_CannotLiftAStoredUnreadyVerdict()
+    {
+        // The full worker-driven path: DELETE then PUT. A graceful stop deregisters and the next start
+        // registers, so if the cycle reset the state the refused party would lift the gate on restart.
+        // SPEC §19, ADR-0025.
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            db.Workers.Add(new WorkerRecord
+            {
+                WorkerId = WorkerId,
+                RegisteredAt = now,
+                LastHeartbeatAt = now,
+                State = Contracts.Lifecycle.WorkerState.Unready,
+                Capabilities = [],
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var unregister = await _client.DeleteAsync($"/v1/workers/{WorkerId}");
+        Assert.Equal(HttpStatusCode.NoContent, unregister.StatusCode);
+
+        var register = await RegisterAsync(new { state = "Ready" });
+
+        Assert.Equal(HttpStatusCode.Created, register.StatusCode);
+        var body = await register.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("Unready", body!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Register_WithAnOverLongWorkerId_Is400_WithFieldTooLong()
     {
         // The id is the primary key of a varchar(200) column, so a value past it is a bad request, not
