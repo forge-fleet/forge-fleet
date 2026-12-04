@@ -56,6 +56,70 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Claim_ThatLosesTheEventSequenceToARejectedCommand_RetriesInsteadOfFailing()
+    {
+        await using var seed = await CreateDbContextAsync();
+        await CreatePendingRunAsync(seed, "run-1", Now);
+
+        // The claim pauses after it has read the next per-run sequence (2) but before it inserts it.
+        var pause = new PauseBeforeEventSaveInterceptor();
+        var claimStore = new PostgresLeaseStore(
+            new ControlPlaneDbContext(fixture.BuildOptions(pause)),
+            Options.Create(new LeaseOptions { LeaseDuration = TimeSpan.FromSeconds(60) }),
+            NullLogger<PostgresLeaseStore>.Instance);
+
+        var claimTask = Task.Run(() => claimStore.ClaimAsync("worker-a", Now, CancellationToken.None));
+
+        try
+        {
+            await pause.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // A rejected command never updates agent_runs, so it takes no row lock and does not see
+            // the claim's uncommitted lease. It reads the same next sequence the claim did and
+            // commits first, which makes the claim's insert collide when it resumes.
+            var submission = new PostgresAgentRunStore(
+                await CreateDbContextAsync(),
+                NullLogger<PostgresAgentRunStore>.Instance);
+            var submitted = await submission.SubmitAsync(
+                new AgentCommand
+                {
+                    CommandId = "cmd-1",
+                    RunId = "run-1",
+                    Sequence = 0,
+                    Type = AgentCommandType.ExtendBudget,
+                    ActorId = "owner-1",
+                    IdempotencyKey = "key-1",
+                    ExpectedRunVersion = 0,
+                    CreatedAt = Now,
+                    ExpiresAt = Now.AddMinutes(5),
+                },
+                Now,
+                default);
+            Assert.IsType<CommandApplyResult.Rejected>(submitted.Acceptance!.Result);
+        }
+        finally
+        {
+            pause.Resume();
+        }
+
+        // The claim must recover: a grant, not a thrown DbUpdateException that the endpoint maps to 500.
+        var claim = await claimTask;
+        Assert.IsType<LeaseClaim.Granted>(claim);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(AgentRunState.Starting, (await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1")).State);
+        Assert.Single(await verify.Leases.ToListAsync());
+
+        // Both writers ended up in the run's stream with distinct sequences, so neither lost its event.
+        var sequences = await verify.AgentEvents
+            .Where(e => e.RunId == "run-1")
+            .Select(e => e.Sequence)
+            .OrderBy(s => s)
+            .ToListAsync();
+        Assert.Equal([1L, 2L, 3L], sequences);
+    }
+
+    [Fact]
     public async Task Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneEvent()
     {
         await using var db = await CreateDbContextAsync();
