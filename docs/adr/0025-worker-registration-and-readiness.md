@@ -167,8 +167,9 @@ back and leaves the registry.
 - `AnUnreadyVerdict_IsSticky_AgainstBothARefreshAndABeat` — the party the gate refused cannot clear it
   with an ordinary registration or a heartbeat.
 - `IdentifierRulesTests` and `Register_WithAnOverLongWorkerId_Is400_WithFieldTooLong` — a worker id the
-  column cannot store is a `400`, not an unhandled `500`; the rule judges the raw value, so padding
-  cannot carry an id past the width, and the same rule bounds a capability name
+  column cannot store is a `400`, not an unhandled `500`. Length and control characters are judged on
+  the stored (trimmed) value, so padding cannot carry an id past the width and a value stored clean is
+  not refused; the same rule bounds a capability name
   (`Register_WithAControlCharacterInACapability_Is400...`, `Register_WithAnOverLongCapability_Is400...`).
 - `ARefresh_TakesTheRowLock_SoItsReadCannotGoStale` — a refresh reads under `FOR UPDATE`, so it cannot
   decide from state a concurrent platform verdict has already replaced. Removing the lock fails it.
@@ -182,7 +183,8 @@ back and leaves the registry.
 - `DeregisteringAnUnreadyWorker_ThenRegistering_CannotLiftTheVerdict` and its endpoint twin — the
   tombstone means a `DELETE` + `PUT` cycle cannot reset the verdict. Replacing the tombstone with a
   delete fails both.
-- `Deregister_RemovesTheRow_AndIsIdempotent` — a shutdown that repeats itself is not an error.
+- `Deregister_TombstonesTheRow_AndIsIdempotent` — a shutdown that repeats itself is not an error, and
+  the row it leaves behind is what carries a verdict across the cycle.
 - `ARegistration_DoesNotWriteAnAgentEvent` — pins the recorded gap.
 
 `WorkerEndpointTests` drives the three routes through HTTP: `201` then `200` for register/refresh, `403`

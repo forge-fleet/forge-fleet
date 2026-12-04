@@ -331,6 +331,19 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_IdentifierWithTrailingWhitespace_IsAccepted_AndStoredTrimmed()
+    {
+        // A trailing newline is trimmed and stored clean; refusing it would tighten the run API. SPEC §12.3.
+        var response = await PostAsync(Body(taskId: "task-1\n"), $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        var get = await _client.GetAsync($"/v1/agent-runs/{body!["runId"]!.GetValue<string>()}");
+        var run = await get.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("task-1", run!["taskId"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Create_OverLongIdentifier_Is400_WithFieldTooLong()
     {
         var response = await PostAsync(

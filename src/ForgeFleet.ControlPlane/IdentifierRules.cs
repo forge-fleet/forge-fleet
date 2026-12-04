@@ -9,11 +9,12 @@ namespace ForgeFleet.ControlPlane;
 /// SPEC §12.3, §16.3.
 /// </summary>
 /// <remarks>
-/// Control characters are judged on the raw value wherever they appear. Length is judged on the value
-/// that will be stored, because padding that the caller's route trims cannot overflow the column and
-/// refusing it would tighten an API for no gain. A route where the value *is* the identity (the worker
-/// id) additionally refuses a non-canonical padded form, because there the raw and trimmed forms must
-/// not both address one row.
+/// Both checks are judged on the value that will be stored — the caller's trimmed form — because padding
+/// a route trims cannot overflow the column, and a value that is stored clean should not be refused.
+/// Only a NUL is unstorable in a <c>text</c> column; the other control characters are refused as a
+/// product choice, so an identifier never stores an invisible character. A route where the value *is*
+/// the identity (the worker id) additionally refuses a non-canonical padded form, because there the raw
+/// and trimmed forms must not both address one row.
 /// </remarks>
 public static class IdentifierRules
 {
@@ -32,16 +33,18 @@ public static class IdentifierRules
             return null;
         }
 
-        // PostgreSQL's UTF-8 text type refuses a NUL or another control character (22021). Padding is
-        // harmless and is trimmed, but a control character anywhere in the value is not to write.
-        if (value.AsSpan().IndexOfAnyInRange('\0', '\u001f') >= 0
-            || value.Contains('\u007f', StringComparison.Ordinal))
+        // Judged on the stored (trimmed) value, so a value that is stored clean is not refused. A NUL
+        // is unstorable in a PostgreSQL text column (22021); the other control characters are storable,
+        // and refusing them is a product choice — an identifier that is stored with an invisible
+        // character is a value nobody typed on purpose.
+        var stored = value.Trim();
+        if (stored.AsSpan().IndexOfAnyInRange('\0', '\u001f') >= 0
+            || stored.Contains('\u007f', StringComparison.Ordinal))
         {
             problem = IdentifierProblem.ControlCharacter;
             return null;
         }
 
-        var stored = value.Trim();
         if (stored.Length > ControlPlaneDbContext.MaxIdentifierLength)
         {
             problem = IdentifierProblem.TooLong;
