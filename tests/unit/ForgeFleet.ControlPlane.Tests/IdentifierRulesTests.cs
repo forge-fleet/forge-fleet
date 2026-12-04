@@ -50,6 +50,16 @@ public sealed class IdentifierRulesTests
     }
 
     [Fact]
+    public void WhitespacePaddingThatTrimsClean_IsNotARefusedControlCharacter()
+    {
+        // A trailing tab or newline is both a C0 control character and whitespace Trim removes. Judged
+        // on the stored value, so a value that is stored clean is accepted — otherwise the run API would
+        // refuse an identifier it used to trim and keep. SPEC §12.3.
+        Assert.Equal("task", IdentifierRules.Normalize("task\n", out var problem));
+        Assert.Null(problem);
+    }
+
+    [Fact]
     public void AControlCharacter_IsRefused()
     {
         Assert.Equal(IdentifierProblem.ControlCharacter, IdentifierRules.Check("worker\0a"));
