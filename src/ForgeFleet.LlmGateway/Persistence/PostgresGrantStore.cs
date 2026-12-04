@@ -393,8 +393,9 @@ public sealed class PostgresGrantStore(
         // access while the finalization token remains usable; SPEC §15.2 replaces ordinary access
         // rather than keeping both. A null scope revokes every credential, which is what the hard
         // limit and the operator want. Rows are locked in key order so two revocations cannot
-        // deadlock, and the grant row is not touched: the ledger, its counters, and any live claim
-        // outlive a credential being withdrawn. SPEC LLM-04, ADR-0018.
+        // deadlock, and a scoped revoke leaves the grant row alone: the ledger, its counters, and any
+        // live claim outlive a credential being withdrawn, and the other credential keeps spending
+        // them. SPEC LLM-04, ADR-0018.
         var records = await db.Credentials
             .FromSql($"""
                 SELECT c.* FROM llm_gateway.llm_grant_credentials c
