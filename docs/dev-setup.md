@@ -74,11 +74,46 @@ Outside Development, no authentication scheme is configured, so run and command 
 closed with `401` until a production issuer is selected. See the
 [dotnet user-jwts documentation](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/jwt-authn?view=aspnetcore-10.0).
 
+### Delivering commands to the Worker
+
+A submitted command stays `Accepted` until a worker pulls it, then moves to `Delivered`,
+`Acknowledged`, and `Applied`. With a worker holding a lease, inspect one command as the operator:
+
+```bash
+curl -s http://localhost:5031/v1/agent-runs/<runId>/commands/<commandId> \
+  -H "Authorization: Bearer $OPERATOR_TOKEN"
+```
+
+`deliveryStatus` reports the state that stands; an unknown command is `404`. The worker pulls by hand
+with the token whose subject is its own worker id (`$WORKER_TOKEN`), passing the lease, its epoch, and
+the last sequence it finished with:
+
+```bash
+curl -s "http://localhost:5031/v1/workers/worker-local/runs/<runId>/commands?leaseId=<leaseId>&leaseEpoch=1&afterSequence=0" \
+  -H "Authorization: Bearer $WORKER_TOKEN"
+```
+
+The body carries `commands`, `nextSequence`, and `hasMore`; an empty batch is a normal `200`. A stale
+epoch is a `409` naming the `fence`, so a worker that lost the run learns it instead of draining
+another worker's commands. Report the outcome with `Acknowledged`, `Applied`, or `Failed`:
+
+```bash
+curl -s -X POST "http://localhost:5031/v1/workers/worker-local/runs/<runId>/commands/<commandId>/acknowledgement" \
+  -H "Authorization: Bearer $WORKER_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"leaseId":"<leaseId>","leaseEpoch":1,"status":"Acknowledged"}'
+```
+
+The pull reads the command table and advances a delivery only through `CommandDelivery.TryAdvance`;
+it never applies a command to a runtime. The transport is the Development bearer token, not the
+mutual-TLS outbound channel [SPEC §6.1](../SPEC.md#61-what-runs-where) wants
+([ADR-0022](adr/0022-command-delivery-pull.md)).
+
 ### Running the Worker
 
-The Worker claims, renews, and releases a lease for a pending run, and does nothing else with it:
-it creates no Job and no namespace. Give it the Control Plane's URL and a Development token whose
-subject is the worker id:
+The Worker claims a lease for a pending run, pulls that run's commands and acknowledges them as
+received, and gives the lease up on shutdown. It creates no Job, no namespace, and applies no command
+to a runtime. Give it the Control Plane's URL and a Development token whose subject is the worker id:
 
 ```bash
 cd src/ForgeFleet.ControlPlane

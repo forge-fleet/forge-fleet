@@ -10,6 +10,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
 {
     public DbSet<AgentRunRecord> AgentRuns => Set<AgentRunRecord>();
     public DbSet<CommandRecord> Commands => Set<CommandRecord>();
+    public DbSet<CommandDeliveryRecord> CommandDeliveries => Set<CommandDeliveryRecord>();
     public DbSet<LeaseRecord> Leases => Set<LeaseRecord>();
     public DbSet<OutboxMessage> Outbox => Set<OutboxMessage>();
 
@@ -77,6 +78,21 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // This index is the concurrent-duplicate guard: two racing deliveries of one
             // idempotency key cannot both insert. SPEC §16.4.
             command.HasIndex(c => new { c.RunId, c.IdempotencyKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<CommandDeliveryRecord>(delivery =>
+        {
+            delivery.ToTable("command_deliveries");
+            // A delivery is keyed by the command and the claiming epoch, because one command may be
+            // handed to successive holders and each grant is its own row. The composite key is also
+            // what makes a redelivery inside one epoch find this row instead of inserting another,
+            // which is the lost-acknowledgement case. SPEC §10, §16.4, ADR-0022.
+            delivery.HasKey(d => new { d.CommandId, d.LeaseEpoch });
+            delivery.Property(d => d.Status).HasConversion<string>().HasMaxLength(32);
+
+            // The pull reads a run's undelivered commands for the current epoch, so it filters on
+            // both; the run and epoch are how a worker-scoped batch is selected.
+            delivery.HasIndex(d => new { d.RunId, d.LeaseEpoch });
         });
 
         modelBuilder.Entity<OutboxMessage>(outbox =>

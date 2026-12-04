@@ -18,10 +18,35 @@ public sealed class CommandDelivery
     public string? Result { get; private set; }
     public string? ErrorCode { get; private set; }
 
+    /// <summary>
+    /// Rebuilds a delivery from persisted state. A store is the only caller; every other caller
+    /// lets <see cref="TryAdvance"/> move it, so the transition table stays the only place an
+    /// allowed move is decided. SPEC §10, §16.4.
+    /// </summary>
+    public static CommandDelivery Restore(CommandDeliverySnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        return new CommandDelivery
+        {
+            CommandId = snapshot.CommandId,
+            RunId = snapshot.RunId,
+            LeaseEpoch = snapshot.LeaseEpoch,
+            Status = snapshot.Status,
+            Attempt = snapshot.Attempt,
+            DeliveredAt = snapshot.DeliveredAt,
+            AcknowledgedAt = snapshot.AcknowledgedAt,
+            Result = snapshot.Result,
+            ErrorCode = snapshot.ErrorCode,
+        };
+    }
+
     private static readonly Dictionary<CommandDeliveryStatus, CommandDeliveryStatus[]> Allowed = new()
     {
         [CommandDeliveryStatus.Accepted] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed],
-        [CommandDeliveryStatus.Delivered] = [CommandDeliveryStatus.Acknowledged, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed],
+        // Delivered -> Delivered is a redelivery: a worker that lost the response asks again and the
+        // same row is handed over as a retry, which is what at-least-once means. SPEC §16.4.
+        [CommandDeliveryStatus.Delivered] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Acknowledged, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed],
         [CommandDeliveryStatus.Acknowledged] = [CommandDeliveryStatus.Applied, CommandDeliveryStatus.Failed],
         [CommandDeliveryStatus.Rejected] = [],
         [CommandDeliveryStatus.Applied] = [],
@@ -46,6 +71,8 @@ public sealed class CommandDelivery
         switch (to)
         {
             case CommandDeliveryStatus.Delivered:
+                // Every hand-over counts, including a redelivery of a row that was already
+                // Delivered: this is the retry counter SPEC §16.4 asks for, not an idempotency claim.
                 Attempt++;
                 DeliveredAt = now;
                 break;

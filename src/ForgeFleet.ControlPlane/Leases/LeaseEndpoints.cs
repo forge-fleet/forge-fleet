@@ -36,7 +36,7 @@ public static class LeaseEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (Authorize(user, workerId) is { } refusal)
+        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
         {
             return refusal;
         }
@@ -67,7 +67,7 @@ public static class LeaseEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (Authorize(user, workerId) is { } refusal)
+        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
         {
             return refusal;
         }
@@ -114,7 +114,7 @@ public static class LeaseEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (Authorize(user, workerId) is { } refusal)
+        if (WorkerIdentity.Authorize(user, workerId) is { } refusal)
         {
             return refusal;
         }
@@ -145,32 +145,6 @@ public static class LeaseEndpoints
             LeaseReleaseOutcome.StaleEpoch => Refused(leaseId, LeaseFence.StaleEpoch),
             var outcome => throw new InvalidOperationException($"Unhandled release outcome {outcome}."),
         };
-    }
-
-    /// <summary>
-    /// The caller must be authenticated and must be the worker it names. A mismatch is <c>403</c>
-    /// rather than a silent substitution: acting under another worker's name would put the fence on
-    /// the wrong party. SPEC §9.1, ADR-0003.
-    /// </summary>
-    private static IResult? Authorize(ClaimsPrincipal user, string workerId)
-    {
-        if (OperatorIdentity.ActorIdOf(user) is not { } caller)
-        {
-            return Results.Problem(
-                title: "Authentication required",
-                detail: "A worker lease call needs an authenticated worker identity. Authentication is not configured yet (ADR-0003).",
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        if (!string.Equals(caller, workerId, StringComparison.Ordinal))
-        {
-            return Results.Problem(
-                title: "Worker identity mismatch",
-                detail: "A worker may only claim, renew, or release leases under its own identity.",
-                statusCode: StatusCodes.Status403Forbidden);
-        }
-
-        return null;
     }
 
     /// <summary>

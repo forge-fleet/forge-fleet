@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204122012_LeaseFencing";
+    public override string LastMigrationId => "20261204142740_CommandDelivery";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -97,6 +97,45 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("agent_runs", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandDeliveryRecord", b =>
+            {
+                b.Property<string>("CommandId")
+                    .HasColumnType("text");
+
+                b.Property<long>("LeaseEpoch")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset?>("AcknowledgedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Attempt")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset?>("DeliveredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("ErrorCode")
+                    .HasColumnType("text");
+
+                b.Property<string>("Result")
+                    .HasColumnType("text");
+
+                b.Property<string>("RunId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.HasKey("CommandId", "LeaseEpoch");
+
+                b.HasIndex("RunId", "LeaseEpoch");
+
+                b.ToTable("command_deliveries", "control_plane");
             });
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandRecord", b =>

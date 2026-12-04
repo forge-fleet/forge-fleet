@@ -64,6 +64,66 @@ public sealed class CommandDeliveryTests
     }
 
     [Fact]
+    public void DeliveredCommand_MayBeRedelivered_AsARetryThatCountsAnotherAttempt()
+    {
+        // A worker that lost the response asks again inside the same epoch; at-least-once means the
+        // same row is handed over once more and Attempt counts it. SPEC §16.4.
+        var delivery = CreateDelivery();
+        delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now);
+
+        Assert.True(delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now.AddSeconds(5)));
+
+        Assert.Equal(CommandDeliveryStatus.Delivered, delivery.Status);
+        Assert.Equal(2, delivery.Attempt);
+        Assert.Equal(Now.AddSeconds(5), delivery.DeliveredAt);
+    }
+
+    [Fact]
+    public void AcknowledgedCommand_IsNotRedelivered()
+    {
+        // Once the worker has acknowledged, it owes an outcome; handing the command over again would
+        // be a duplicate the table does not allow. SPEC §16.4.
+        var delivery = CreateDelivery();
+        delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now);
+        delivery.TryAdvance(CommandDeliveryStatus.Acknowledged, Now);
+
+        Assert.False(delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now));
+        Assert.Equal(CommandDeliveryStatus.Acknowledged, delivery.Status);
+    }
+
+    [Fact]
+    public void Restore_RoundTripsEveryField_SoAStoreMutatesOnlyThroughTryAdvance()
+    {
+        var snapshot = new CommandDeliverySnapshot
+        {
+            CommandId = "cmd-9",
+            RunId = "run-9",
+            LeaseEpoch = 4,
+            Status = CommandDeliveryStatus.Acknowledged,
+            Attempt = 2,
+            DeliveredAt = Now,
+            AcknowledgedAt = Now.AddSeconds(1),
+            Result = "applied",
+            ErrorCode = null,
+        };
+
+        var delivery = CommandDelivery.Restore(snapshot);
+
+        Assert.Equal("cmd-9", delivery.CommandId);
+        Assert.Equal("run-9", delivery.RunId);
+        Assert.Equal(4, delivery.LeaseEpoch);
+        Assert.Equal(CommandDeliveryStatus.Acknowledged, delivery.Status);
+        Assert.Equal(2, delivery.Attempt);
+        Assert.Equal(Now, delivery.DeliveredAt);
+        Assert.Equal(Now.AddSeconds(1), delivery.AcknowledgedAt);
+        Assert.Equal("applied", delivery.Result);
+
+        // A restored row still obeys the table rather than trusting its snapshot.
+        Assert.True(delivery.TryAdvance(CommandDeliveryStatus.Applied, Now.AddSeconds(2)));
+        Assert.False(delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now.AddSeconds(3)));
+    }
+
+    [Fact]
     public void UndeliveredCommand_CanExpire_WithoutBeingDelivered()
     {
         var delivery = CreateDelivery();
