@@ -307,17 +307,40 @@ explicitly set to ask.
 
 ## Custom agents
 
-Two roles have their own agent definitions under [.github/agents](.github/agents), each pinning
-its own model in the frontmatter so the choice is metadata rather than something to remember:
+Three roles have their own agent definitions under [.github/agents](.github/agents). The preferred
+model for each lives in the agent body and in the table below, not in frontmatter — see
+[portability](#portability) for why.
 
-| Agent                                              | Preferred model                                                  | Use                                                                                                   |
-| -------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [Implementer](.github/agents/implementer.agent.md) | `deepseek-v4.1-flash:cloud`, fallback `minimax-m3.1-flash:cloud` | Writes and changes source, tests, migrations. Owns the design-then-edit loop and the build/test gate. |
-| [Scribe](.github/agents/scribe.agent.md)           | `glm-5.3-flash:cloud`, fallback `mimo-v2.6-flash:cloud`          | Maintains ADRs, guides, and cross-links. Has no rights outside Markdown.                              |
+| Agent                                              | Preferred model                                                  | Use                                                                                                      |
+| -------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [Implementer](.github/agents/implementer.agent.md) | `deepseek-v4.1-flash:cloud`, fallback `minimax-m3.1-flash:cloud` | Writes and changes source, tests, migrations. Owns the design-then-edit loop and the build/test gate.    |
+| [Scribe](.github/agents/scribe.agent.md)           | `glm-5.3-flash:cloud`, fallback `mimo-v2.6-flash:cloud`          | Maintains ADRs, guides, and cross-links. Has no rights outside Markdown.                                 |
+| [Reviewer](.github/agents/reviewer.agent.md)       | `deepseek-v4.1-pro:cloud`, else `deepseek-v4.1-flash:cloud`      | Runs the [PR review skill](.github/skills/pr-review/SKILL.md). Read-only: reports findings, never edits. |
 
-Both agents inherit [AGENTS.md](AGENTS.md); their bodies carry only the role-specific loop. The
-main agent may run either as a subagent — the implementer for a bounded code change, the scribe
-after behaviour settles.
+Each agent inherits [AGENTS.md](AGENTS.md); its body carries only the role-specific loop. The main
+agent may run any of them as a subagent — the implementer for a bounded code change, the scribe
+after behaviour settles, the reviewer before a merge.
+
+### Reasoning levels
+
+`ollama.thinkingLevels` in the DOTNET profile binds a thinking effort to a model id, because the
+provider default is expensive: on a 7-rule task the same model emitted **15,340 tokens at the
+default and 397 at `low`**, with identical rule coverage and 47.8 s → 3.1 s. The measured floors:
+
+| Model                         | Level    | Evidence                                                    |
+| ----------------------------- | -------- | ----------------------------------------------------------- |
+| `deepseek-v4.1-flash`         | `low`    | score 1.00; `off` is faster still but the margin is thin    |
+| `glm-5.3-flash`               | `low`    | score 1.00 at 347 tokens / 1.4 s; `off` drops a rule (0.86) |
+| `deepseek-v4.1-pro`           | `medium` | a reviewer benefits from reasoning; not yet benchmarked     |
+| `mimo-v2.6-flash`             | `low`    | fallback for bulk doc work                                  |
+| `minimax-m3.1-flash`          | `low`    | 124 s at default for a task deepseek does in 55 s           |
+| `glm-5.3`, `nemotron-3-ultra` | avoid    | 260 s and 219 s for that same task                          |
+
+Treat `low` as the default floor here and raise it only for a role whose job is finding what a test
+misses. Re-measure before adding a model: the level a provider honours is not portable between
+models, and `medium` was *slower* than default on two of the three tested.
+
+### Portability
 
 Two constraints keep the files portable across harnesses:
 
