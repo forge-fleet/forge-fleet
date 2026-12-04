@@ -178,6 +178,8 @@ jobs:
       - name: Run review
         id: review
         timeout-minutes: 10
+        # The fallback step keys off this outcome, so a failure must not abort the job.
+        continue-on-error: true
         env:
           # Copilot CLI authenticates to GitHub with the workflow's own token. No PAT,
           # nothing long-lived, nothing to rotate.
@@ -185,10 +187,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
           BASE_REF: ${{ steps.pr.outputs.base }}
+          # Scratch paths live outside the checkout. The agent has shell(git:*), so a file
+          # in the working tree could be staged by a later command and committed.
+          REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
+          REVIEW_ERR: ${{ runner.temp }}/ai-review/review.err
         run: |
           set -euo pipefail
           git fetch --no-tags origin "$BASE_REF"
+          mkdir -p "$(dirname "$REVIEW_MD")"
           echo "REVIEW_START=$(date +%s)" >> "$GITHUB_ENV"
+          # The exit status is captured, not swallowed: the agent's own `gh pr comment` is
+          # the only posting path, so "did it run" is the only honest signal that a review
+          # exists. The old guard asked whether *any* comment started with the marker, which
+          # the agent was never told to emit — so it always found nothing and always posted
+          # a duplicate.
+          status=0
           copilot --agent=reviewer \
             -p "$(cat .github/prompts/ai-review.prompt.md)" \
             -s --no-ask-user \
@@ -196,41 +209,44 @@ jobs:
             --allow-tool='shell(gh:*)' \
             --allow-tool='shell(dotnet:*)' \
             --model=ollama/deepseek-v4.1-flash \
-            > review.md 2> review.err || true
+            > "$REVIEW_MD" 2> "$REVIEW_ERR" || status=$?
           echo "REVIEW_SECONDS=$(( $(date +%s) - REVIEW_START ))" >> "$GITHUB_ENV"
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Copilot CLI exited $status; the fallback step will post what it captured."
+          fi
+          exit "$status"
 
+      # Posting is the agent's job: the prompt tells it to run `gh pr comment`. This step
+      # exists only for the case where it could not — the CLI crashed, timed out, or the
+      # model never got as far as posting. Gating on the step outcome is the only
+      # non-circular test: a marker search can only ever find an earlier fallback comment.
       - name: Post review (fallback when the agent did not post)
-        if: always()
+        if: always() && steps.review.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
+          REVIEW_ERR: ${{ runner.temp }}/ai-review/review.err
         run: |
           set -euo pipefail
-          if [ -s review.err ]; then
+          if [ -s "$REVIEW_ERR" ]; then
             echo '::group::review stderr'
-            cat review.err
+            cat "$REVIEW_ERR"
             echo '::endgroup::'
           fi
-          # The agent posts its own comment unless it failed. Only post the captured
-          # output when no comment carries our marker, so a failed run still leaves a
-          # visible trace instead of failing silently.
-          if [ ! -s review.md ]; then
-            echo "::warning::Reviewer produced no output."
-            exit 0
-          fi
-          if gh pr view "$PR_NUMBER" --json comments \
-               --jq '[.comments[].body] | any(startswith("## AI review"))' | grep -q true; then
-            echo "Reviewer posted its own comment."
+          if [ ! -s "$REVIEW_MD" ]; then
+            echo "::warning::Reviewer produced no output and no review was posted. See the log above."
             exit 0
           fi
           {
             echo "## AI review"
             echo
-            echo "<sub>Advisory only — not a required check. \`deepseek-v4.1-flash\` on Ollama.</sub>"
+            echo "<sub>Advisory only — not a required check. The reviewer run failed; this is"
+            echo "its captured output, not a completed review.</sub>"
             echo
-            cat review.md
-          } > comment.md
-          gh pr comment "$PR_NUMBER" --body-file comment.md
+            cat "$REVIEW_MD"
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/comment.md"
 
       # The job summary is the run's own record: what was reviewed, how long the model
       # took, and the finding counts. It is written even when the review failed, so a
@@ -238,10 +254,12 @@ jobs:
       - name: Write job summary
         if: always()
         env:
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
           BASE_REF: ${{ steps.pr.outputs.base }}
           REVIEW_SECONDS: ${{ env.REVIEW_SECONDS }}
           HEAD_SHA: ${{ steps.pr.outputs.head }}
+          REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
         run: |
           set -euo pipefail
           # The heading is "N x P1, N x P2, N x P3"; take the first match per level.
@@ -252,16 +270,18 @@ jobs:
               | head -1 | grep -oE '[0-9]+' | head -1 || true
           }
 
-          body=""
-          if [ -s review.md ]; then
-            body=$(cat review.md)
-          else
-            body=$(gh pr view "$PR_NUMBER" --json comments \
-              --jq '[.comments[] | select(.body | startswith("## AI review"))] | last | .body // ""' 2>/dev/null || true)
+          # The review is a PR comment the agent posted, so read the newest one authored by
+          # the workflow. review.md is only a fallback: on the normal path it is the CLI's
+          # stdout, which is not the same text as the comment.
+          body=$(gh pr view "$PR_NUMBER" --json comments \
+            --jq '[.comments[] | select(.author.login == "github-actions")] | last | .body // ""' \
+            2>/dev/null || true)
+          if [ -z "$body" ] && [ -s "$REVIEW_MD" ]; then
+            body=$(cat "$REVIEW_MD")
           fi
 
           if [ -z "$body" ]; then
-            status="no output"
+            status="no review"
           elif printf '%s' "$body" | grep -qiE 'no (P1|findings)'; then
             status="clean"
           else
@@ -290,4 +310,6 @@ jobs:
 
       - name: Remove provider credentials
         if: always()
-        run: rm -f "$HOME/.copilot/providers.json" review.md review.err comment.md
+        run: |
+          rm -f "$HOME/.copilot/providers.json"
+          rm -rf "$RUNNER_TEMP/ai-review" "$RUNNER_TEMP/comment.md"
