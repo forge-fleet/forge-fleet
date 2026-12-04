@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204102617_UniqueAttemptAndCreateKey";
+    public override string LastMigrationId => "20261204111928_BoundRunIdentifiers";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -35,11 +35,13 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("AgentId")
                     .IsRequired()
-                    .HasColumnType("text");
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
 
                 b.Property<string>("AttemptId")
                     .IsRequired()
-                    .HasColumnType("text");
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
 
                 b.Property<string>("CleanupStatus")
                     .IsRequired()
@@ -79,7 +81,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("TaskId")
                     .IsRequired()
-                    .HasColumnType("text");
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
 
                 b.Property<long>("Version")
                     .IsConcurrencyToken()

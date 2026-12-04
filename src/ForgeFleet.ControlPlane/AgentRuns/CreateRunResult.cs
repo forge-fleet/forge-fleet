@@ -7,6 +7,12 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// because only one of them created a resource, and a caller that cannot tell them apart would send
 /// a misleading <c>201</c> on every retry. SPEC §16.4.
 /// </summary>
+/// <remarks>
+/// The store, not the endpoint, decides between these: only the store can see whether the attempt
+/// already has a run, so the choice between "create", "replay", and "refuse the deadline" cannot be
+/// split across a read and a write. That is also why an expiring deadline is judged here rather than
+/// before the lookup — a rejected retry of an expired run would otherwise look like a fresh create.
+/// </remarks>
 public abstract record CreateRunResult
 {
     private CreateRunResult()
@@ -22,6 +28,12 @@ public abstract record CreateRunResult
     /// </summary>
     public sealed record Replayed(AgentRunRecord Run) : CreateRunResult;
 
-    /// <summary>The create could not be honoured as asked; nothing was persisted.</summary>
+    /// <summary>The create conflicts with the run the attempt already has. Nothing was persisted.</summary>
     public sealed record Conflicted(CreateRunConflictReason Reason) : CreateRunResult;
+
+    /// <summary>
+    /// The request is well formed but cannot be honoured as sent — today only a fresh run whose
+    /// deadline is not in the future. Nothing was persisted. SPEC §3, §16.3.
+    /// </summary>
+    public sealed record Rejected(CreateRunRejectionReason Reason) : CreateRunResult;
 }

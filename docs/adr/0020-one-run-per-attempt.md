@@ -1,11 +1,11 @@
 # ADR-0020: A run exists once per attempt, guarded by a unique index
 
-|                  |                                                                                                                                                                                                                                                                     |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted                                                                                                                                                                                                                                                             |
-| **Date**         | 2026-12-04                                                                                                                                                                                                                                                          |
-| **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.4 Delivery and reconciliation](../../SPEC.md#164-delivery-and-reconciliation)                                                      |
-| **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0007](0007-command-application-layer.md) command application |
+|                  |                                                                                                                                                                                                                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**       | Accepted                                                                                                                                                                                                                                                                                                  |
+| **Date**         | 2026-12-04                                                                                                                                                                                                                                                                                                |
+| **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.4 Delivery and reconciliation](../../SPEC.md#164-delivery-and-reconciliation)                                                                                           |
+| **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0007](0007-command-application-layer.md) command application                                                                             |
 | **Verification** | [PostgresAgentRunStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresAgentRunStoreTests.cs) · [AgentRunEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentRunEndpointTests.cs) · [AgentRunCreateTests](../../tests/unit/ForgeFleet.Contracts.Tests/AgentRunCreateTests.cs) |
 
 ## Context
@@ -35,6 +35,12 @@ would race for one lease epoch and one namespace.
   the same create arrives again. A create that never created a resource must not claim one.
 - A create for an attempt that already has a run is `409`, whether the key matches or not, unless it
   matches the stored key *and* the task and agent it was created with. Only then is it a replay.
+- A replay is answered from the stored row **before** the request's own deadline is judged. A late
+  retry of an absolute-deadline create is the case where the caller most needs the original answer:
+  rejecting it as an invalid request looks like a failed create, and the likely next move is a new
+  attempt — the exact double-run the unique index exists to prevent. So the endpoint resolves only
+  length and the lifetime maximum; the store decides *expired fresh create* (rejected `400`) versus
+  *late replay* (conflict `409`) once it has looked for the existing run.
 - The [ADR-0004](0004-postgresql-storage.md) transactional outbox is reused unchanged: the run row
   and its single `RunStarted` event are written in one transaction, so a forced failure leaves
   neither. The store's fast-path read is a convenience; the unique index is what makes the rule hold
@@ -58,10 +64,31 @@ a lease decision in the endpoint that owns no lease.
 - The stored key is scoped to one attempt rather than global. Two attempts created under the same
   key (a client reusing a template string) are two runs, which is correct at the attempt level and
   would be wrong for a global key namespace.
-- `GET /v1/agent-runs/{id}` reports `hasBudget: false` unconditionally. No code attaches a budget
-  ledger to a run, and the Gateway's ledger is keyed by attempt in another schema; a constant is
-  honest where a cross-schema read would couple two services for a field that is always empty. When
-  creation starts attaching a ledger, the field becomes a lookup.
+- Identifiers are bounded to 200 characters in the column, the model, and the endpoint. 200 is the
+  Gateway's `AttemptId` width, so the two services agree on what an attempt id is and an id the
+  Control Plane accepts can be minted a token. It also keeps a unique-index btree row well under the
+  2704-byte limit, so an over-long id is a `400` rather than a `500` from deep in the insert.
+- A request may ask for at most 90 minutes of lifetime (`MaxRunLifetime`), refused rather than
+  clamped: silently shortening it would run the attempt for less time than the caller planned. 90
+  minutes is the illustrative `execution.maxDurationSeconds` of §16.9 and the local deadline of
+  §19.1, and it moves with `AgentLifecyclePolicy` when that becomes the source of truth.
+- No project or owner scoping exists yet, so `403`/`404`-by-ownership is not implemented. The `404`
+  text says only that the run does not exist rather than implying a check; §12.3's "run not
+  accessible" becomes accurate when scoping lands. Until then `AttemptId` is globally unique, so two
+  projects that reuse the same attempt id collide on the second create.
+- `GET /v1/agent-runs/{id}` reports `hasBudget: false` unconditionally. The stated reason is that
+  **no code attaches a budget ledger to a run**, not that the Gateway's ledger is unreachable: it is
+  `llm_gateway.llm_grants`, keyed by `TokenHash` with `AttemptId` as an indexed column, so
+  `WHERE "AttemptId" = @id` already works and would add no new coupling. The field waits for
+  creation to attach a ledger rather than guessing presence from a table another service writes;
+  until then a constant is honest. When a ledger is attached, the lookup is already available.
+- **`capabilities` is absent from the inspection body, deliberately.** SPEC §12.3 lists "state,
+  budget, deadline, capabilities" for `GET /v1/agent-runs/{id}`. There is no worker adapter yet
+  ([`IAgentRuntime`](../../src/ForgeFleet.Contracts/Runtime/IAgentRuntime.cs) has no implementation),
+  so there is nothing honest to advertise. Reporting `RuntimeCapabilities.None` would be a claim
+  about the runtime, not an empty field; §16.3 requires a missing capability to be named rather than
+  substituted, so the field is omitted and the omission is recorded here and in SPEC §27 rather than
+  filled with a plausible default.
 - The outbox is written and still has no consumer, so a run announces itself to nobody yet. That is
   the same deliberate gap [ADR-0004](0004-postgresql-storage.md) recorded for commands.
 
@@ -69,8 +96,11 @@ a lease decision in the endpoint that owns no lease.
 
 `dotnet test ForgeFleet.sln`. The store tests run against real PostgreSQL and cover: a create
 persisting exactly one run and one `RunStarted` event; a same-key retry replaying without a second
-row; a second key for one attempt conflicting without a write; and a trigger-forced outbox failure
-leaving neither the run nor the event. The endpoint tests drive creation and inspection through HTTP
-so the insert path a real caller uses is the path under test, covering `201`/`200`/`409`/`404`/`401`
-and `400` for a missing key, a past or doubled deadline, and a client-supplied `state`, `version`, or
-`leaseEpoch`.
+row; a second key for one attempt conflicting without a write; a replay of an expired run conflicting
+without reviving it; a fresh run with a past deadline rejected without a write; and a trigger-forced
+outbox failure leaving neither the run nor the event. The endpoint tests drive creation and
+inspection through HTTP so the insert path a real caller uses is the path under test, covering
+`201`/`200`/`409`/`404`/`401` and `400` for a missing or over-long key, an over-long identifier, a
+past or doubled or over-long deadline, and a client-supplied `state`, `version`, or `leaseEpoch`.
+`Create_LateReplayOfAnAbsoluteDeadline_Is409_NotA400` pins the ordered-deadline behaviour with a
+mutable clock.

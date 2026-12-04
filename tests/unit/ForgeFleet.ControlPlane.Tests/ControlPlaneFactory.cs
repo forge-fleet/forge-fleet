@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ForgeFleet.ControlPlane.Tests;
 
@@ -15,6 +16,13 @@ namespace ForgeFleet.ControlPlane.Tests;
 public sealed class ControlPlaneFactory(string connectionString, bool authenticated = true)
     : WebApplicationFactory<Program>
 {
+    /// <summary>
+    /// The clock the host resolves. Only the replay-expiry test moves it; every other test reads it
+    /// as it stands. Created here rather than in the host so the test owns the same instance the
+    /// endpoint sees.
+    /// </summary>
+    public MutableTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         // The fixture created the schema already; migrating again per host is wasted work.
@@ -27,6 +35,10 @@ public sealed class ControlPlaneFactory(string connectionString, bool authentica
 
         builder.ConfigureServices(services =>
         {
+            // Replace the host's TimeProvider.System singleton so a test can advance time.
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(Clock);
+
             var authentication = services.AddAuthentication(
                 authenticated ? TestAuthHandler.SchemeName : AnonymousAuthHandler.SchemeName);
 
