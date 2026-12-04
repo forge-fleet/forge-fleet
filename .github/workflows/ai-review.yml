@@ -106,16 +106,41 @@ jobs:
       # A command needs an acknowledgement, or the person who typed it cannot tell whether
       # the run started. This is the only comment the workflow posts on its own behalf;
       # the review itself goes to the PR from the next steps.
-      - name: Acknowledge command
-        if: github.event_name == 'issue_comment'
+      # Every trigger gets an acknowledgement, not just `/ai-review`: without one the person
+      # who started a review cannot tell whether it began, and the run link is the only way
+      # to watch a job that takes minutes. The comment is edited in place by later steps
+      # (via the PR_STICKY_COMMENT_ID this step stores), so a reviewer reads one status line
+      # that moves from "running" to the verdict instead of a thread of run notices.
+      - name: Acknowledge start
+        id: ack
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIGGER: ${{ github.event_name }}
+          BASE: ${{ steps.pr.outputs.base }}
+          HEAD: ${{ steps.pr.outputs.head }}
         run: |
           set -euo pipefail
-          gh pr comment "$PR" --body \
-            "AI review started: ${RUN_URL}. It appears as the **AI review** check."
+          body=$(cat <<EOF
+          ### AI review: running…
+
+          | | |
+          | --- | --- |
+          | Trigger | \`${TRIGGER}\` |
+          | Model | \`deepseek-v4.1-flash\` on Ollama |
+          | Base | \`${BASE}\` |
+          | Head | \`${HEAD:0:7}\` |
+          | Run | [view logs](${RUN_URL}) |
+
+          <sub>Advisory only — not a required check. This comment is updated in place.</sub>
+          EOF
+          )
+          url=$(gh pr comment "$PR" --body "$body")
+          # The comment id is what lets a later step edit this same comment instead of
+          # stacking a new one. gh prints the comment URL, not the id.
+          id="${url##*#issuecomment-}"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
       # The comment trigger needs a checkout of the PR head, which is not what the event's
       # default branch checkout provides.
@@ -195,7 +220,10 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin "$BASE_REF"
           mkdir -p "$(dirname "$REVIEW_MD")"
-          echo "REVIEW_START=$(date +%s)" >> "$GITHUB_ENV"
+          # A shell variable, not $GITHUB_ENV: GITHUB_ENV only reaches *later* steps, so
+          # `$REVIEW_SECONDS` was unbound here under `set -u` and aborted the step exactly
+          # when `copilot` failed — the case this fallback exists for.
+          review_start=$(date +%s)
           # The exit status is captured, not swallowed: the agent's own `gh pr comment` is
           # the only posting path, so "did it run" is the only honest signal that a review
           # exists. The old guard asked whether *any* comment started with the marker, which
@@ -210,7 +238,7 @@ jobs:
             --allow-tool='shell(dotnet:*)' \
             --model=ollama/deepseek-v4.1-flash \
             > "$REVIEW_MD" 2> "$REVIEW_ERR" || status=$?
-          echo "REVIEW_SECONDS=$(( $(date +%s) - REVIEW_START ))" >> "$GITHUB_ENV"
+          echo "REVIEW_SECONDS=$(( $(date +%s) - review_start ))" >> "$GITHUB_ENV"
           if [ "$status" -ne 0 ]; then
             echo "::warning::Copilot CLI exited $status; the fallback step will post what it captured."
           fi
@@ -251,6 +279,66 @@ jobs:
       # The job summary is the run's own record: what was reviewed, how long the model
       # took, and the finding counts. It is written even when the review failed, so a
       # broken run is legible from the Actions page instead of only in the logs.
+      # The acknowledgement must not lie for long: once the review is finished (or failed)
+      # the same comment is rewritten with the outcome and a link to the review comment.
+      # Editing beats posting a second comment — a review thread that grows by one notice
+      # per run is noise, and the status line is what people actually look at.
+      - name: Finalize status comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.pr }}
+          COMMENT_ID: ${{ steps.ack.outputs.id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
+          BASE: ${{ steps.pr.outputs.base }}
+          HEAD: ${{ steps.pr.outputs.head }}
+          REVIEW_SECONDS: ${{ env.REVIEW_SECONDS }}
+          REVIEW_MD: ${{ runner.temp }}/ai-review/review.md
+        run: |
+          set -euo pipefail
+          if [ -z "${COMMENT_ID:-}" ]; then
+            echo "No status comment to update."
+            exit 0
+          fi
+
+          case "${REVIEW_OUTCOME:-}" in
+            success) state="complete" ;;
+            failure) state="failed" ;;
+            *)       state="skipped" ;;
+          esac
+
+          # Point at the review the agent posted, not this status line. The agent's comment
+          # is the one that is neither the status comment nor any earlier status comment,
+          # so exclude anything that still says "running" or "complete"/"failed".
+          review_url=$(gh pr view "$PR" --json comments \
+            --jq '[.comments[] | select(.author.login == "github-actions")
+                   | select(.body | startswith("### AI review:") | not)][-1].url // ""' \
+            2>/dev/null || true)
+          if [ -z "$review_url" ]; then
+            review_line="no review comment — see the [run log](${RUN_URL})"
+          else
+            review_line="[read the review](${review_url})"
+          fi
+
+          body=$(cat <<EOF
+          ### AI review: ${state}
+
+          | | |
+          | --- | --- |
+          | Model | \`deepseek-v4.1-flash\` on Ollama |
+          | Result | ${review_line} |
+          | Time | ${REVIEW_SECONDS:-?} s |
+          | Base | \`${BASE}\` |
+          | Head | \`${HEAD:0:7}\` |
+          | Run | [logs](${RUN_URL}) |
+
+          <sub>Advisory only — not a required check.</sub>
+          EOF
+          )
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+            --method PATCH -f body="$body" > /dev/null
+
       - name: Write job summary
         if: always()
         env:
