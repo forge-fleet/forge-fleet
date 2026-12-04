@@ -23,10 +23,22 @@ non-interactively in CI.
    ```
    A red gate is the first finding.
 4. Trace each claim in the pull request body to a test that would fail without the change.
-5. Post one comment on the pull request with `gh pr comment "$PR_NUMBER" --body-file <file>`.
-   Posting the comment **is** the deliverable: the workflow treats a successful run as
-   "the review exists" and never posts on your behalf. Write the body to a file under
-   `$RUNNER_TEMP`, not in the checkout.
+5. **Update the existing review comment — do not create a new one.** The workflow puts two
+   values in your environment:
+
+   - `COMMENT_ID` — the status comment this run already exists on the pull request.
+   - `REVIEW_MARKER` — a literal HTML marker, `<!-- ai-review:findings -->`.
+
+   Write your review to a file under `$RUNNER_TEMP`, put `$REVIEW_MARKER` on its own first
+   line, then replace the whole comment body:
+
+   ```bash
+   gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" \
+     --method PATCH -F body=@"$RUNNER_TEMP/review-body.md"
+   ```
+
+   Editing is what keeps a pull request to one comment. Never run `gh pr comment` in this
+   job: a new comment per push is exactly what this step exists to avoid.
 
 ## Hard rules
 
@@ -40,10 +52,12 @@ The skill's rules apply unchanged. In CI they matter more, not less:
 
 ## Output shape
 
-The **first line of the comment** is the verdict and nothing else. It must start with the
-emoji, so a reader sees the result without scrolling:
+The comment body you PATCH starts with `$REVIEW_MARKER` on its own line, so the next run can
+find the same comment. Immediately after the marker, the **first visible line is the verdict
+and nothing else**, so a reader sees the result without scrolling:
 
 ```
+<!-- ai-review:findings -->
 ## AI review ❌
 
 <one line: what is wrong, and how many P1s>
