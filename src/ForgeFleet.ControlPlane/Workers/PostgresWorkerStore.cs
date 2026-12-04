@@ -58,9 +58,7 @@ public sealed class PostgresWorkerStore(
         // two registrations for one worker must not each read the old state and overwrite the other's
         // write. The missing-row case needs no lock — the primary key decides that race and the retry
         // resolves it. SPEC §7, ADR-0011, ADR-0025.
-        var record = await db.Workers
-            .FromSql($"""SELECT * FROM control_plane.workers WHERE "WorkerId" = {workerId} FOR UPDATE""")
-            .SingleOrDefaultAsync(cancellationToken);
+        var record = await RowLocks.LockWorkerAsync(db, workerId, cancellationToken);
         var created = record is null;
 
         if (record is null)
@@ -111,9 +109,7 @@ public sealed class PostgresWorkerStore(
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var record = await db.Workers
-            .FromSql($"""SELECT * FROM control_plane.workers WHERE "WorkerId" = {workerId} FOR UPDATE""")
-            .SingleOrDefaultAsync(cancellationToken);
+        var record = await RowLocks.LockWorkerAsync(db, workerId, cancellationToken);
 
         if (record is null)
         {
@@ -140,9 +136,7 @@ public sealed class PostgresWorkerStore(
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var record = await db.Workers
-            .FromSql($"""SELECT * FROM control_plane.workers WHERE "WorkerId" = {workerId} FOR UPDATE""")
-            .SingleOrDefaultAsync(cancellationToken);
+        var record = await RowLocks.LockWorkerAsync(db, workerId, cancellationToken);
 
         if (record is not null)
         {
