@@ -2,7 +2,7 @@
 
 |                  |                                                                                                                                                                                                                                                                                                      |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted                                                                                                                                                                                                                                                                                             |
+| **Status**       | Accepted (the outbox row is superseded in part by [ADR-0023](0023-durable-agent-event-log.md))                                                                                                                                                                                                       |
 | **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                           |
 | **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.4 Delivery and reconciliation](../../SPEC.md#164-delivery-and-reconciliation) · [§19.1 Non-functional targets](../../SPEC.md#191-non-functional-targets-mvp-goals) |
 | **Related**      | [ADR index](README.md) · [ADR-0001](0001-dotnet-modular-monolith.md) · [ADR-0007](0007-command-application-layer.md)                                                                                                                                                                                 |
@@ -29,11 +29,11 @@ The specific guarantees that must be the database's, not the application's:
 EF Core with Npgsql over PostgreSQL 18, schema owned by migrations in
 `src/ForgeFleet.ControlPlane/Persistence/Migrations`, with three tables:
 
-| Table        | Purpose                                          | Constraint that does the work                                |
-| ------------ | ------------------------------------------------ | ------------------------------------------------------------ |
-| `agent_runs` | Run lifecycle state, `Version` concurrency token | `Version` is an EF concurrency token                         |
-| `commands`   | Instruction **and** the decision reached for it  | unique `(RunId, IdempotencyKey)`, unique `(RunId, Sequence)` |
-| `outbox`     | Pending events, written in the same transaction  | `DispatchedAt` index for the not-yet-existent dispatcher     |
+| Table        | Purpose                                                                                                                          | Constraint that does the work                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `agent_runs` | Run lifecycle state, `Version` concurrency token                                                                                 | `Version` is an EF concurrency token                         |
+| `commands`   | Instruction **and** the decision reached for it                                                                                  | unique `(RunId, IdempotencyKey)`, unique `(RunId, Sequence)` |
+| ~~`outbox`~~ | ~~Pending events, written in the same transaction~~ — superseded by `agent_events` ([ADR-0023](0023-durable-agent-event-log.md)) | ~~`DispatchedAt` index for the not-yet-existent dispatcher~~ |
 
 Decisions worth recording because they are not obvious:
 
@@ -52,9 +52,10 @@ Decisions worth recording because they are not obvious:
   The snapshot is a value object carrying the persisted fields, so reconstruction takes one
   parameter instead of one per column, and the state machine remains the only way to *move* a
   run while persistence can still *recreate* one.
-- **The outbox is written though nothing consumes it.** The Worker Controller that would read it
-  does not exist. Writing it now is deliberate: an outbox added later cannot backfill commands
-  accepted while it was missing.
+- ~~**The outbox is written though nothing consumes it.**~~ Superseded by
+  [ADR-0023](0023-durable-agent-event-log.md): the outbox had no reader and was, in shape, the event
+  log. It is now `agent_events`, ordered per run and read by the history endpoint. Its rows were
+  projected into the new table before it was dropped.
 
 `docker-compose.yml` runs PostgreSQL 18 on port **54318**. Note that the 18+ image moved its
 data directory, so the volume mounts `/var/lib/postgresql`, not `/var/lib/postgresql/data`;

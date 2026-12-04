@@ -33,6 +33,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0020](0020-one-run-per-attempt.md)                        | A run exists once per attempt, guarded by a unique index                              | Accepted                                   |
 | [0021](0021-lease-lifecycle-and-expiry.md)                 | The lease lifecycle, its expiry trigger, and the expired-`Starting` requeue           | Accepted (PoC)                             |
 | [0022](0022-command-delivery-pull.md)                      | Command delivery: a pull over the command table, fenced by the lease                  | Accepted (PoC)                             |
+| [0023](0023-durable-agent-event-log.md)                    | The durable event log: `agent_events` replaces the outbox; history endpoint           | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -76,7 +77,7 @@ creates no Job, so no run executes yet.
 steps 1–2 real: `CommandDelivery` is persisted one row per command per epoch, the worker pulls the commands
 for a run it leases with a sequence cursor, expires what outlived its window, and reports back under the
 same lease fence. It settles the **cloud ↔ worker** half of the §25 transport question by reading the
-command table rather than draining the outbox; the Controller ↔ Supervisor half and mutual TLS remain open.
+command table rather than draining the event log; the Controller ↔ Supervisor half and mutual TLS remain open.
 Nothing applies a command to a runtime yet.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming

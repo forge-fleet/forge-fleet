@@ -9,7 +9,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// <summary>
 /// Exercises the store against real PostgreSQL, because the guarantees under test are the
 /// database's: the unique idempotency index, the version concurrency token, and one transaction
-/// covering the run, the command, and the outbox event. SPEC §20.1.
+/// covering the run, the command, and the event row. SPEC §20.1, ADR-0023.
 /// </summary>
 public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>, IAsyncLifetime
@@ -82,7 +82,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         };
 
     [Fact]
-    public async Task NewCommand_IsPersisted_WithOneOutboxEvent()
+    public async Task NewCommand_IsPersisted_WithOneEvent()
     {
         await using var db = await fixture.CreateDbContextAsync();
         await SeedRunningRunAsync(db);
@@ -95,7 +95,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.Commands.ToListAsync());
-        Assert.Single(await verify.Outbox.ToListAsync());
+        Assert.Single(await verify.AgentEvents.ToListAsync());
 
         var run = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
         Assert.Equal(3, run.Version);
@@ -116,7 +116,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.Commands.ToListAsync());
-        Assert.Single(await verify.Outbox.ToListAsync());
+        Assert.Single(await verify.AgentEvents.ToListAsync());
         Assert.Equal(3, (await verify.AgentRuns.SingleAsync()).Version);
     }
 
@@ -135,7 +135,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Empty(await verify.Commands.ToListAsync());
-        Assert.Empty(await verify.Outbox.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
         Assert.Equal(2, (await verify.AgentRuns.SingleAsync()).Version);
     }
 
@@ -257,7 +257,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.Commands.ToListAsync());
-        Assert.Single(await verify.Outbox.ToListAsync());
+        Assert.Single(await verify.AgentEvents.ToListAsync());
         Assert.Equal(3, (await verify.AgentRuns.SingleAsync()).Version);
     }
 
@@ -282,9 +282,10 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         Assert.Equal(AgentRunState.Pending, stored.State);
         Assert.Equal("create-key", stored.CreateIdempotencyKey);
 
-        var started = await verify.Outbox.SingleAsync();
-        Assert.Equal(Contracts.Events.AgentEventNames.RunStarted, started.EventType);
-        Assert.Null(started.DispatchedAt);
+        var started = await verify.AgentEvents.SingleAsync();
+        Assert.Equal(Contracts.Events.AgentEventNames.RunStarted, started.Type);
+        Assert.Equal(1, started.Sequence);
+        Assert.Equal(Contracts.Events.AgentEventSource.Observed, started.Source);
     }
 
     [Fact]
@@ -302,7 +303,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.AgentRuns.ToListAsync());
-        Assert.Single(await verify.Outbox.ToListAsync());
+        Assert.Single(await verify.AgentEvents.ToListAsync());
     }
 
     [Fact]
@@ -340,7 +341,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Empty(await verify.AgentRuns.ToListAsync());
-        Assert.Empty(await verify.Outbox.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
     }
 
     [Fact]
@@ -359,31 +360,31 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.AgentRuns.ToListAsync());
-        Assert.Single(await verify.Outbox.ToListAsync());
+        Assert.Single(await verify.AgentEvents.ToListAsync());
     }
 
     [Fact]
-    public async Task Create_ForcedOutboxFailure_LeavesNeitherTheRunNorTheEvent()
+    public async Task Create_ForcedEventFailure_LeavesNeitherTheRunNorTheEvent()
     {
         // A database-level failure after the run row is added is the only honest way to prove the
         // run and its event share one transaction: an endpoint-level exception could be caught before
-        // anything was written. The trigger refuses the outbox insert for this actor only.
+        // anything was written. The trigger refuses the event insert for this actor only.
         await using (var setup = await fixture.CreateDbContextAsync())
         {
             await setup.Database.ExecuteSqlRawAsync(
                 """
-                CREATE FUNCTION control_plane.reject_forced_outbox() RETURNS trigger AS $$
+                CREATE FUNCTION control_plane.reject_forced_event() RETURNS trigger AS $$
                 BEGIN
-                    IF NEW."PayloadJson" LIKE '%force-outbox-failure%' THEN
-                        RAISE EXCEPTION 'forced outbox failure';
+                    IF NEW."PayloadJson" LIKE '%force-event-failure%' THEN
+                        RAISE EXCEPTION 'forced event failure';
                     END IF;
                     RETURN NEW;
                 END;
                 $$ LANGUAGE plpgsql;
 
-                CREATE TRIGGER reject_forced_outbox
-                    BEFORE INSERT ON control_plane.outbox
-                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_outbox();
+                CREATE TRIGGER reject_forced_event
+                    BEFORE INSERT ON control_plane.agent_events
+                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_event();
                 """);
         }
 
@@ -392,26 +393,77 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             var store = await CreateStoreAsync();
             var run = NewRun("run-new", "attempt-new", "create-key", Now) with
             {
-                ActorId = "force-outbox-failure",
+                ActorId = "force-event-failure",
             };
 
             // The message proves the trigger fired, so the test cannot pass on an unrelated failure.
             var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.CreateAsync(run, Now, default));
-            Assert.Contains("forced outbox failure", failure.ToString(), StringComparison.Ordinal);
+            Assert.Contains("forced event failure", failure.ToString(), StringComparison.Ordinal);
         }
         finally
         {
             await using var cleanup = await fixture.CreateDbContextAsync();
             await cleanup.Database.ExecuteSqlRawAsync(
                 """
-                DROP TRIGGER IF EXISTS reject_forced_outbox ON control_plane.outbox;
-                DROP FUNCTION IF EXISTS control_plane.reject_forced_outbox();
+                DROP TRIGGER IF EXISTS reject_forced_event ON control_plane.agent_events;
+                DROP FUNCTION IF EXISTS control_plane.reject_forced_event();
                 """);
         }
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Empty(await verify.AgentRuns.ToListAsync());
-        Assert.Empty(await verify.Outbox.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Submit_ForcedEventFailure_LeavesNeitherTheCommandNorTheStateChange()
+    {
+        // The command row, the run's new version, and the event share one transaction. A database-level
+        // failure on the event insert is the only honest proof: an exception thrown before the write
+        // could pass while the two were still separate. SPEC §16.11, ADR-0023.
+        await using (var setup = await fixture.CreateDbContextAsync())
+        {
+            await setup.Database.ExecuteSqlRawAsync(
+                """
+                CREATE FUNCTION control_plane.reject_forced_command_event() RETURNS trigger AS $$
+                BEGIN
+                    IF NEW."Type" = 'CommandAccepted' THEN
+                        RAISE EXCEPTION 'forced command event failure';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+
+                CREATE TRIGGER reject_forced_command_event
+                    BEFORE INSERT ON control_plane.agent_events
+                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_command_event();
+                """);
+        }
+
+        try
+        {
+            await using var db = await fixture.CreateDbContextAsync();
+            await SeedRunningRunAsync(db);
+            var store = await CreateStoreAsync();
+
+            var failure = await Assert.ThrowsAnyAsync<Exception>(
+                () => store.SubmitAsync(Command(AgentCommandType.Steer, 2), Now, default));
+            Assert.Contains("forced command event failure", failure.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await using var cleanup = await fixture.CreateDbContextAsync();
+            await cleanup.Database.ExecuteSqlRawAsync(
+                """
+                DROP TRIGGER IF EXISTS reject_forced_command_event ON control_plane.agent_events;
+                DROP FUNCTION IF EXISTS control_plane.reject_forced_command_event();
+                """);
+        }
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Empty(await verify.Commands.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
+        Assert.Equal(2, (await verify.AgentRuns.SingleAsync()).Version);
     }
 
     [Fact]

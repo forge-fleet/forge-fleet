@@ -44,7 +44,8 @@ would race for one lease epoch and one namespace.
   attempt — the exact double-run the unique index exists to prevent. So the endpoint resolves only
   length and the lifetime maximum; the store decides *expired fresh create* (rejected `400`) versus
   *late replay* (conflict `409`) once it has looked for the existing run.
-- The [ADR-0004](0004-postgresql-storage.md) transactional outbox is reused unchanged: the run row
+- The [ADR-0004](0004-postgresql-storage.md) transactional outbox is reused unchanged (the outbox has
+  since become the `agent_events` history, [ADR-0023](0023-durable-agent-event-log.md)): the run row
   and its single `RunStarted` event are written in one transaction, so a forced failure leaves
   neither. The store's fast-path read is a convenience; the unique index is what makes the rule hold
   against two concurrent creates, and losing that race is answered as a duplicate rather than an

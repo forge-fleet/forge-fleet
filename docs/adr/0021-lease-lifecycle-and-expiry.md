@@ -104,7 +104,7 @@ says the caller is. That is a PoC boundary, not a solved authentication story.
 - Two racing claims yield one lease, one epoch advance, and one `RunLeased` event; the loser answers
   `204`. `SKIP LOCKED` provides that, so the second claim skips the run the first holds instead of
   blocking behind it.
-- A forced outbox failure leaves no lease, no transition, and no epoch advance, because all four
+- A forced event failure leaves no lease, no transition, and no epoch advance, because all four
   writes — lease row, run state, epoch, event — share one commit.
 - A lapsed lease is recoverable without an operator: the next claim ends it and reclaims the run one
   epoch higher. The cost is that a worker which is merely partitioned loses its run rather than
@@ -120,9 +120,9 @@ says the caller is. That is a PoC boundary, not a solved authentication story.
 
 `dotnet test ForgeFleet.sln`. Against real PostgreSQL through Testcontainers:
 
-- `Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneOutboxEvent` — one transaction produces
+- `Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneEvent` — one transaction produces
   the lease, the transition, the epoch, and the event.
-- `Claim_ForcedOutboxFailure_LeavesNoLeaseNoTransitionAndNoEpochAdvance` — a trigger refuses the
+- `Claim_ForcedEventFailure_LeavesNoLeaseNoTransitionAndNoEpochAdvance` — a trigger refuses the
   event insert and nothing survives, which an endpoint-level exception could not prove.
 - `TwoRacingClaims_YieldOneLeaseOneEpochAdvance_AndOneNoContent` — two independent contexts race one
   pending run.

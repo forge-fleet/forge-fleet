@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Deliveries;
+using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.Shared;
@@ -52,6 +53,10 @@ builder.Services.AddScoped<ILeaseStore, PostgresLeaseStore>();
 // received. This makes SPEC §16.4 steps 1-2 real; acting on the command is a later step. ADR-0022.
 builder.Services.AddScoped<ICommandDeliveryStore, PostgresCommandDeliveryStore>();
 
+// A run's durable history: the platform's own record of what happened, read per request with no
+// in-process buffer. The writers in this service append to it in their own transaction. ADR-0011, ADR-0023.
+builder.Services.AddScoped<IAgentEventStore, PostgresAgentEventStore>();
+
 var app = builder.Build();
 
 app.UseAuthentication();
@@ -62,6 +67,7 @@ app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
 app.MapLeaseEndpoints();
 app.MapCommandDeliveryEndpoints();
+app.MapAgentRunEventEndpoints();
 
 app.InitializeDatabase();
 

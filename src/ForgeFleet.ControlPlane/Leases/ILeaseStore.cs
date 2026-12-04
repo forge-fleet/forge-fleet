@@ -10,7 +10,7 @@ public interface ILeaseStore
     /// <summary>
     /// Grants at most one claimable run to <paramref name="workerId"/>: chooses a <c>Pending</c> run
     /// with no lease in force, ends any lease that has lapsed, inserts the new lease, advances the
-    /// run's fencing epoch, moves <c>Pending → Starting</c>, and writes the outbox event — all in one
+    /// run's fencing epoch, moves <c>Pending → Starting</c>, and writes the event row — all in one
     /// locked transaction. Returns <see cref="LeaseClaim.NothingAvailable"/> when there is no work,
     /// which is an ordinary answer rather than an error. SPEC §11.3, §16.4.
     /// </summary>
