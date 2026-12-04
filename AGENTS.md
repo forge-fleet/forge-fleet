@@ -126,16 +126,31 @@ It does not run on every push. Start one of three ways, each of which shows up a
   starts another review),
 - run **AI review** from the Actions tab with a PR number.
 
-Four constraints make it safe to run with a provider key:
+Seven constraints make it safe to run with a provider key:
 
 - **`pull_request`, never `pull_request_target`.** Under `_target` the job gets base-repository
   secrets while the tree is the contributor's code, so any fork PR could read the key.
-- **Same-repository branches only.** The `if:` guard skips forks, which never receive secrets.
+- **Fork PRs are refused twice, and the second check is the load-bearing one.** The
+  `pull_request` arm sees the head repository in its payload; the `issue_comment` arm does not,
+  so `Resolve pull request` compares `headRepository.nameWithOwner` against the base repository
+  after the API lookup and **fails before any secret is read or the checkout happens**. This is
+  what stops a `/ai-review` comment on a fork PR from executing that fork's prompt with this
+  repository's `OLLAMA_API_KEY`. Removing it is not a cleanup — it is the vulnerability.
+- **Paid triggers require write access.** `/ai-review` only starts a run when
+  `author_association` is `MEMBER`, `OWNER`, or `COLLABORATOR`, so a stranger cannot spend the
+  provider budget on a public PR. Label and dispatch already require it.
 - **The key reaches the runner only as `secrets.OLLAMA_API_KEY`**, from an organisation or
   repository secret. Copilot CLI's `providers.json` stores it as plain text — `$VAR` is not
   expanded — so the file is written in one step and removed in an `always()` cleanup step.
-- **`timeout-minutes: 20`.** A review is 10–30 model calls at 40–120 s each; an unbounded job
-  silently bills for an hour.
+- **`timeout-minutes: 20` on the review step, 30 on the job.** A review is 10–30 model calls at
+  40–120 s each *plus* the gate the reviewer runs itself (restore, build, and the Postgres tests
+  that need Docker), so the step gets 20 and the job 30. The job must stay above the step: if the
+  job timeout fired first, the `always()` steps — fallback post, status comment, summary, label
+  release, credential cleanup — would all be skipped.
+- **Docker is required, and checked.** `PostgresFixture` uses Testcontainers, so the test half of
+  the gate needs a daemon. The workflow verifies it with `docker info` and pre-pulls
+  `postgres:18-alpine` before the reviewer starts: without that, a runner change would surface as
+  "tests failed" and produce a false P1 instead of an honest tooling error.
 
 The review procedure itself lives in [.github/skills/pr-review](.github/skills/pr-review/SKILL.md),
 not in the workflow's prompt. Change the skill to change how reviews are done.
