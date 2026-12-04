@@ -114,6 +114,13 @@ comment. It is **advisory and must never become a required check**: a model that
 finding cannot be allowed to block a merge, and a model that fails to run cannot be allowed to
 leave a required check pending. The deterministic gate above is what protects `main`.
 
+It does not run on every push. Start one of three ways, each of which shows up as the
+**AI review** check on the pull request:
+
+- comment `/ai-review` on the PR,
+- apply the `ai-review` label,
+- run **AI review** from the Actions tab with a PR number.
+
 Four constraints make it safe to run with a provider key:
 
 - **`pull_request`, never `pull_request_target`.** Under `_target` the job gets base-repository
