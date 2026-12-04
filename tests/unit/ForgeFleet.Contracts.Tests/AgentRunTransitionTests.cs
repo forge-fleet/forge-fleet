@@ -12,7 +12,6 @@ public sealed class AgentRunTransitionTests
         TaskId = "task-1",
         AgentId = "developer",
         AttemptId = "attempt-1",
-        LeaseEpoch = 1,
         Deadline = Now.AddMinutes(90),
         CreatedAt = Now,
     };
@@ -30,6 +29,7 @@ public sealed class AgentRunTransitionTests
 
     [Theory]
     [InlineData(AgentRunState.Pending, AgentRunState.Starting)]
+    [InlineData(AgentRunState.Starting, AgentRunState.Pending)]
     [InlineData(AgentRunState.Starting, AgentRunState.Running)]
     [InlineData(AgentRunState.Starting, AgentRunState.Terminating)]
     [InlineData(AgentRunState.Running, AgentRunState.Pausing)]
@@ -55,6 +55,8 @@ public sealed class AgentRunTransitionTests
     [InlineData(AgentRunState.Finalizing, AgentRunState.Running)]
     [InlineData(AgentRunState.Checkpointing, AgentRunState.Running)]
     [InlineData(AgentRunState.Pending, AgentRunState.Running)]
+    [InlineData(AgentRunState.Running, AgentRunState.Starting)]
+    [InlineData(AgentRunState.Paused, AgentRunState.Pending)]
     public void ForbiddenEdges_AreRejected(AgentRunState from, AgentRunState to)
     {
         Assert.False(AgentRunTransitions.CanTransition(from, to));
@@ -134,6 +136,23 @@ public sealed class AgentRunTransitionTests
     public void OrdinaryLlmWork_IsOnlyAllowedWhileTheRunIsActuallyWorking(AgentRunState state, bool expected)
     {
         Assert.Equal(expected, state.AcceptsOrdinaryLlmWork());
+    }
+
+    [Fact]
+    public void ALeaseThatLapsesBeforeAnyWork_ReturnsTheRunToTheQueue_AndReclaimingBumpsTheEpoch()
+    {
+        // Starting -> Pending is the one backward edge, and it exists only for this case: nothing was
+        // provisioned, so the attempt need not be spent. SPEC §11.2, §11.3, ADR-0021.
+        var run = CreateRun();
+
+        Assert.True(run.TryTransition(AgentRunState.Starting, Now));
+        Assert.True(run.TryTransition(AgentRunState.Pending, Now));
+
+        Assert.Equal(AgentRunState.Pending, run.State);
+
+        var epoch = run.AdvanceLeaseEpoch();
+        Assert.Equal(1, epoch);
+        Assert.Equal(1, run.LeaseEpoch);
     }
 
     [Fact]

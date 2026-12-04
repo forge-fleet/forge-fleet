@@ -7,6 +7,7 @@ namespace ForgeFleet.Contracts.Events;
 public static class AgentEventNames
 {
     public const string RunStarted = nameof(RunStarted);
+    public const string RunLeased = nameof(RunLeased);
     public const string CommandAccepted = nameof(CommandAccepted);
     public const string CommandDelivered = nameof(CommandDelivered);
     public const string CommandApplied = nameof(CommandApplied);

@@ -60,7 +60,6 @@ public sealed class AgentCommandApplierTests
             TaskId = "task-1",
             AgentId = "developer",
             AttemptId = "attempt-1",
-            LeaseEpoch = 1,
             Deadline = Now.AddHours(1),
             CreatedAt = Now,
         };

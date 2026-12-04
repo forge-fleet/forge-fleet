@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using ForgeFleet.ControlPlane.AgentRuns;
+using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -36,6 +37,16 @@ builder.Services.AddDbContext<ControlPlaneDbContext>(options =>
             npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", ControlPlaneDbContext.Schema)));
 builder.Services.AddScoped<IAgentRunStore, PostgresAgentRunStore>();
 
+// A lease is what makes Pending -> Starting reachable: the Worker claims one, renews it while it
+// holds the run, and gives it up on shutdown. SPEC §11.3, ADR-0021.
+builder.Services
+    .AddOptions<LeaseOptions>()
+    .Bind(builder.Configuration.GetSection(LeaseOptions.SectionName))
+    .Validate(
+        options => options.LeaseDuration > TimeSpan.Zero,
+        "ControlPlane:Lease:LeaseDuration must be positive, or every granted lease would be born lapsed.");
+builder.Services.AddScoped<ILeaseStore, PostgresLeaseStore>();
+
 var app = builder.Build();
 
 app.UseAuthentication();
@@ -44,6 +55,7 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
 app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
+app.MapLeaseEndpoints();
 
 app.InitializeDatabase();
 

@@ -1,0 +1,356 @@
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.AgentRuns;
+using ForgeFleet.ControlPlane.Leases;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Exercises leasing against real PostgreSQL, because the guarantees under test are the database's:
+/// the filtered unique index on the live lease, the row locks, and the fact that the lease, the
+/// transition, the epoch, and the outbox event share one commit. SPEC §11.3, §20.1, ADR-0021.
+/// </summary>
+public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public async Task InitializeAsync() => await fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
+
+    private async Task<PostgresLeaseStore> CreateStoreAsync()
+    {
+        var db = await CreateDbContextAsync();
+        return new PostgresLeaseStore(
+            db,
+            Options.Create(new LeaseOptions { LeaseDuration = TimeSpan.FromSeconds(60) }),
+            NullLogger<PostgresLeaseStore>.Instance);
+    }
+
+    /// <summary>Creates the run through the store's own create path, so no row is written by hand.</summary>
+    private static async Task<string> CreatePendingRunAsync(ControlPlaneDbContext db, string runId, DateTimeOffset now)
+    {
+        var store = new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
+        var result = await store.CreateAsync(
+            new NewAgentRun
+            {
+                RunId = runId,
+                TaskId = "task-1",
+                AgentId = "developer",
+                AttemptId = $"attempt-{runId}",
+                Deadline = now.AddHours(1),
+                CreatedAt = now,
+                IdempotencyKey = $"create-{runId}",
+                ActorId = "owner-1",
+            },
+            now,
+            default);
+
+        return Assert.IsType<CreateRunResult.Created>(result).Run.RunId;
+    }
+
+    [Fact]
+    public async Task Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneOutboxEvent()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+
+        var claim = await store.ClaimAsync("worker-a", Now, default);
+
+        var granted = Assert.IsType<LeaseClaim.Granted>(claim);
+        Assert.Equal("run-1", granted.Lease.RunId);
+        Assert.Equal(1, granted.Lease.LeaseEpoch);
+        Assert.Equal("worker-a", granted.Lease.WorkerId);
+
+        await using var verify = await CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        Assert.Equal(AgentRunState.Starting, run.State);
+        Assert.Equal(1, run.LeaseEpoch);
+        Assert.Equal(1, run.Version);
+
+        var lease = await verify.Leases.SingleAsync();
+        Assert.Equal(granted.Lease.LeaseId, lease.LeaseId);
+        Assert.Null(lease.EndedAt);
+
+        // Create wrote RunStarted; the claim must add exactly one RunLeased beside it.
+        var leased = await verify.Outbox.Where(o => o.EventType == "RunLeased").ToListAsync();
+        var only = Assert.Single(leased);
+        Assert.Equal("run-1", only.RunId);
+    }
+
+    [Fact]
+    public async Task Claim_WithNothingPending_IsNoContentRatherThanAnError()
+    {
+        var store = await CreateStoreAsync();
+
+        var claim = await store.ClaimAsync("worker-a", Now, default);
+
+        Assert.IsType<LeaseClaim.NothingAvailable>(claim);
+    }
+
+    [Fact]
+    public async Task Claim_ForcedOutboxFailure_LeavesNoLeaseNoTransitionAndNoEpochAdvance()
+    {
+        await using (var setup = await CreateDbContextAsync())
+        {
+            await setup.Database.ExecuteSqlRawAsync(
+                """
+                CREATE FUNCTION control_plane.reject_forced_lease_outbox() RETURNS trigger AS $$
+                BEGIN
+                    IF NEW."EventType" = 'RunLeased' THEN
+                        RAISE EXCEPTION 'forced lease outbox failure';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $$ LANGUAGE plpgsql;
+
+                CREATE TRIGGER reject_forced_lease_outbox
+                    BEFORE INSERT ON control_plane.outbox
+                    FOR EACH ROW EXECUTE FUNCTION control_plane.reject_forced_lease_outbox();
+                """);
+        }
+
+        try
+        {
+            await using var db = await CreateDbContextAsync();
+            await CreatePendingRunAsync(db, "run-1", Now);
+            var store = await CreateStoreAsync();
+
+            var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.ClaimAsync("worker-a", Now, default));
+            Assert.Contains("forced lease outbox failure", failure.ToString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await using var cleanup = await CreateDbContextAsync();
+            await cleanup.Database.ExecuteSqlRawAsync(
+                """
+                DROP TRIGGER IF EXISTS reject_forced_lease_outbox ON control_plane.outbox;
+                DROP FUNCTION IF EXISTS control_plane.reject_forced_lease_outbox();
+                """);
+        }
+
+        await using var verify = await CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        Assert.Equal(AgentRunState.Pending, run.State);
+        Assert.Equal(0, run.LeaseEpoch);
+        Assert.Empty(await verify.Leases.ToListAsync());
+        Assert.Empty(await verify.Outbox.Where(o => o.EventType == "RunLeased").ToListAsync());
+    }
+
+    [Fact]
+    public async Task TwoRacingClaims_YieldOneLeaseOneEpochAdvance_AndOneNoContent()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+
+        var first = await CreateStoreAsync();
+        var second = await CreateStoreAsync();
+
+        var results = await Task.WhenAll(
+            first.ClaimAsync("worker-a", Now, default),
+            second.ClaimAsync("worker-b", Now, default));
+
+        Assert.Single(results.OfType<LeaseClaim.Granted>());
+        Assert.Single(results.OfType<LeaseClaim.NothingAvailable>());
+
+        await using var verify = await CreateDbContextAsync();
+        var lease = await verify.Leases.SingleAsync();
+        Assert.Null(lease.EndedAt);
+
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(AgentRunState.Starting, run.State);
+        Assert.Equal(1, run.LeaseEpoch);
+        Assert.Single(await verify.Outbox.Where(o => o.EventType == "RunLeased").ToListAsync());
+    }
+
+    [Fact]
+    public async Task Heartbeat_FromTheOwner_ExtendsTheExpiry_WithoutMovingTheRun()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        var later = Now.AddSeconds(30);
+        var beat = await store.HeartbeatAsync("worker-a", granted.LeaseId, granted.LeaseEpoch, later, default);
+
+        Assert.Equal(LeaseFence.Accepted, beat.Fence);
+        Assert.Equal(later.AddSeconds(60), beat.Lease!.ExpiresAt);
+        Assert.Equal(later, beat.Lease.HeartbeatAt);
+        Assert.Equal(granted.LeaseEpoch, beat.Lease.LeaseEpoch);
+
+        await using var verify = await CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(AgentRunState.Starting, run.State);
+        Assert.Equal(Now.AddSeconds(90), (await verify.Leases.SingleAsync()).ExpiresAt);
+    }
+
+    [Fact]
+    public async Task Heartbeat_FromAnotherWorker_IsRefused_AndDoesNotExtendTheLease()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        var beat = await store.HeartbeatAsync("worker-b", granted.LeaseId, granted.LeaseEpoch, Now.AddSeconds(10), default);
+
+        Assert.Equal(LeaseFence.WrongWorker, beat.Fence);
+        Assert.Null(beat.Lease);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(Now.AddSeconds(60), (await verify.Leases.SingleAsync()).ExpiresAt);
+    }
+
+    [Fact]
+    public async Task Heartbeat_WithAStaleEpoch_IsRefused_AndDoesNotExtendTheLease()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        var beat = await store.HeartbeatAsync(
+            "worker-a",
+            granted.LeaseId,
+            granted.LeaseEpoch - 1,
+            Now.AddSeconds(10),
+            default);
+
+        Assert.Equal(LeaseFence.StaleEpoch, beat.Fence);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(Now.AddSeconds(60), (await verify.Leases.SingleAsync()).ExpiresAt);
+    }
+
+    [Fact]
+    public async Task AnExpiredLease_MakesTheRunClaimableAgain_AtAHigherEpoch_AndTheOldEpochIsRejected()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var first = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        // Past the 60-second lease with no heartbeat, so the holder is presumed gone. SPEC §11.3.
+        var afterExpiry = Now.AddSeconds(61);
+        var second = Assert.IsType<LeaseClaim.Granted>(
+            await store.ClaimAsync("worker-b", afterExpiry, default)).Lease;
+
+        Assert.Equal(first.RunId, second.RunId);
+        Assert.Equal(first.LeaseEpoch + 1, second.LeaseEpoch);
+        Assert.Equal("worker-b", second.WorkerId);
+
+        // A late write from the old epoch is the case the fence exists for: it must be refused even
+        // though the old worker still believes it owns the lease. Removing CheckWrite fails this.
+        var lateBeat = await store.HeartbeatAsync(
+            "worker-a",
+            first.LeaseId,
+            first.LeaseEpoch,
+            afterExpiry.AddSeconds(1),
+            default);
+        Assert.Equal(LeaseFence.StaleEpoch, lateBeat.Fence);
+
+        var lateRelease = await store.ReleaseAsync(
+            "worker-a",
+            first.LeaseId,
+            first.LeaseEpoch,
+            afterExpiry.AddSeconds(1),
+            default);
+        Assert.Equal(LeaseReleaseOutcome.StaleEpoch, lateRelease.Outcome);
+
+        await using var verify = await CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(AgentRunState.Starting, run.State);
+        Assert.Equal(2, run.LeaseEpoch);
+
+        var old = await verify.Leases.SingleAsync(l => l.LeaseId == first.LeaseId);
+        Assert.Equal(Now.AddSeconds(60), old.EndedAt);
+        Assert.Null((await verify.Leases.SingleAsync(l => l.LeaseId == second.LeaseId)).EndedAt);
+    }
+
+    [Fact]
+    public async Task ReleasingALeaseBeforeAnyWork_ReturnsTheRunToTheQueue_AndItIsClaimableAtOnce()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var first = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        var release = await store.ReleaseAsync("worker-a", first.LeaseId, first.LeaseEpoch, Now.AddSeconds(5), default);
+
+        Assert.Equal(LeaseReleaseOutcome.Released, release.Outcome);
+
+        await using (var verify = await CreateDbContextAsync())
+        {
+            var run = await verify.AgentRuns.SingleAsync();
+            Assert.Equal(AgentRunState.Pending, run.State);
+            Assert.Equal(Now.AddSeconds(5), (await verify.Leases.SingleAsync()).EndedAt);
+        }
+
+        // No expiry wait: the released lease no longer blocks the run. SPEC §11.3.
+        var second = Assert.IsType<LeaseClaim.Granted>(
+            await store.ClaimAsync("worker-b", Now.AddSeconds(6), default)).Lease;
+        Assert.Equal(first.LeaseEpoch + 1, second.LeaseEpoch);
+    }
+
+    [Fact]
+    public async Task ReleasingTwice_IsIdempotent_ForTheOwner()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        await store.ReleaseAsync("worker-a", granted.LeaseId, granted.LeaseEpoch, Now.AddSeconds(1), default);
+        var again = await store.ReleaseAsync("worker-a", granted.LeaseId, granted.LeaseEpoch, Now.AddSeconds(2), default);
+
+        Assert.Equal(LeaseReleaseOutcome.AlreadyEnded, again.Outcome);
+    }
+
+    [Fact]
+    public async Task Release_FromAnotherWorker_IsRefused_AndLeavesTheLeaseLive()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+        var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
+
+        var result = await store.ReleaseAsync("worker-b", granted.LeaseId, granted.LeaseEpoch, Now.AddSeconds(1), default);
+
+        Assert.Equal(LeaseReleaseOutcome.WrongWorker, result.Outcome);
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Null((await verify.Leases.SingleAsync()).EndedAt);
+        Assert.Equal(AgentRunState.Starting, (await verify.AgentRuns.SingleAsync()).State);
+    }
+
+    [Fact]
+    public async Task Release_OfAnUnknownLease_IsReportedAsNotFound()
+    {
+        var store = await CreateStoreAsync();
+
+        var result = await store.ReleaseAsync("worker-a", "lease-missing", 1, Now, default);
+
+        Assert.Equal(LeaseReleaseOutcome.LeaseNotFound, result.Outcome);
+    }
+
+    [Fact]
+    public async Task Claim_DoesNotTakeARunWhoseLeaseIsStillLive()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-1", Now);
+        var store = await CreateStoreAsync();
+
+        await store.ClaimAsync("worker-a", Now, default);
+        var second = await store.ClaimAsync("worker-b", Now.AddSeconds(30), default);
+
+        Assert.IsType<LeaseClaim.NothingAvailable>(second);
+    }
+}

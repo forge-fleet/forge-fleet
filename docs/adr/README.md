@@ -31,6 +31,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0018](0018-finalization-credential-spends-the-reserve.md) | The finalization reserve is reachable only through a separate finalization credential | Accepted (PoC)                             |
 | [0019](0019-per-credential-request-counting.md)            | The request allowance is per credential, over one attempt-wide ceiling                | Accepted (PoC)                             |
 | [0020](0020-one-run-per-attempt.md)                        | A run exists once per attempt, guarded by a unique index                              | Accepted                                   |
+| [0021](0021-lease-lifecycle-and-expiry.md)                 | The lease lifecycle, its expiry trigger, and the expired-`Starting` requeue           | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -61,6 +62,14 @@ the credential's scope — so the soft-limit path the spec names for finalizatio
 finalization was refused. [ADR-0019](0019-per-credential-request-counting.md) closes it: the request
 allowance is per credential, the attempt-wide total stays one ceiling, and a finalization mint's
 request allowance takes effect instead of being discarded.
+
+[ADR-0021](0021-lease-lifecycle-and-expiry.md) makes [§11.3](../../SPEC.md#113-leases-and-fencing)
+real at the Control Plane: a lease is a row with a filtered unique index on the live grant, the run
+carries the fencing epoch, expiry is the trigger rather than a sweeper (the shape
+[ADR-0012](0012-crash-safe-in-flight-request-accounting.md) chose), and a run whose holder vanished
+before any work began returns to the queue through a narrow, spec-recorded `Starting → Pending` edge
+instead of spending the attempt. The Worker now claims, renews, and releases a lease; it still
+creates no Job, so no run executes yet.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

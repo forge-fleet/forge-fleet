@@ -41,7 +41,8 @@ dotnet run
 ```
 
 The host applies EF Core migrations at startup and does not seed sample runs. A run is created
-through the API rather than by hand; it stays `Pending` because nothing assigns a lease yet:
+through the API rather than by hand; it stays `Pending` until the Worker claims a lease for it,
+and a claimed run sits at `Starting` because nothing creates a Job yet:
 
 Development command requests use bearer JWTs. From the project directory, create a local token:
 
@@ -67,11 +68,40 @@ The `201` carries `Location: /v1/agent-runs/<id>`. Repeating the same request wi
 under a different key is `409`, and so is a retry of a run that has already passed its deadline.
 Identifiers and the key are capped at 200 characters, and the lifetime at 90 minutes, so an
 oversized value is a `400` rather than a `500`. `GET /v1/agent-runs/<id>` reports the stored state
-(still `Pending` until the Worker assigns it), and an unknown id is `404`.
+(`Pending` until the Worker claims it, then `Starting`), and an unknown id is `404`.
 
 Outside Development, no authentication scheme is configured, so run and command requests fail
 closed with `401` until a production issuer is selected. See the
 [dotnet user-jwts documentation](https://learn.microsoft.com/en-us/aspnet/core/security/authentication/jwt-authn?view=aspnetcore-10.0).
+
+### Running the Worker
+
+The Worker claims, renews, and releases a lease for a pending run, and does nothing else with it:
+it creates no Job and no namespace. Give it the Control Plane's URL and a Development token whose
+subject is the worker id:
+
+```bash
+cd src/ForgeFleet.ControlPlane
+dotnet user-jwts create --name worker-local --audience forgefleet-control-plane --valid-for 8h -o token
+```
+
+Copy that token into `src/ForgeFleet.Worker/appsettings.local.json` (gitignored; see
+[the example](../src/ForgeFleet.Worker/appsettings.local.json.example)), set
+`Worker:ControlPlane:BaseUrl` to the Control Plane's URL, and run from the Worker's directory:
+
+```bash
+cd src/ForgeFleet.Worker
+dotnet run
+```
+
+Create a run with the Control Plane running and the Worker logs the claim at lease epoch `1`; a
+second claim for the same run returns `204` until the lease lapses or is released. The Worker releases
+its lease on `Ctrl+C`. It refuses to start without a URL and a token rather than idling as if
+healthy ([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+
+The worker id must equal the token's subject, because the Control Plane refuses a worker acting under
+another identity; this is Development authentication, not a production worker identity
+([ADR-0003](adr/0003-development-jwt-authentication.md), [ADR-0021](adr/0021-lease-lifecycle-and-expiry.md)).
 
 Migrations live in
 [src/ForgeFleet.ControlPlane/Persistence/Migrations](../src/ForgeFleet.ControlPlane/Persistence/Migrations).
@@ -93,11 +123,12 @@ need `docker compose up`. They do need a running Docker daemon.
 
 Build output goes to `artifacts/` (`Directory.Build.props`), which is gitignored.
 
-`tests/unit` holds four suites: `ForgeFleet.Contracts.Tests` (pure domain),
+`tests/unit` holds five suites: `ForgeFleet.Contracts.Tests` (pure domain),
 `ForgeFleet.ControlPlane.Tests` (PostgreSQL integration, needs Docker),
+`ForgeFleet.Worker.Tests` (the Worker loop around a scripted Control Plane),
 `ForgeFleet.LlmGateway.Tests` (the real gateway pipeline around a fake provider), and
-`ForgeFleet.Integrations.Tests` (the real token client around a fake GitHub handler). The last two
-need no external service and generate their own keys, so they run anywhere.
+`ForgeFleet.Integrations.Tests` (the real token client around a fake GitHub handler). All but the
+Control Plane suite need no external service, so they run anywhere.
 
 ## Secrets
 
@@ -166,7 +197,36 @@ Testcontainers for the same reason — see
 One PostgreSQL server holds **one database with one schema per service** (`control_plane`,
 `llm_gateway`). Each schema has its own `__EFMigrationsHistory`, so a migration or rollback in one
 service never reasons about another's history. This keeps a single container for local development
-without letting two contexts contend for the same table names. Migrations live in
+without letting two contexts contend for the same table names. ### Running the Worker
+
+The Worker claims, renews, and releases a lease for a pending run, and does nothing else with it:
+it creates no Job and no namespace. Give it the Control Plane's URL and a Development token whose
+subject is the worker id:
+
+```bash
+cd src/ForgeFleet.ControlPlane
+dotnet user-jwts create --name worker-local --audience forgefleet-control-plane --valid-for 8h -o token
+```
+
+Copy that token into `src/ForgeFleet.Worker/appsettings.local.json` (gitignored; see
+[the example](../src/ForgeFleet.Worker/appsettings.local.json.example)), set
+`Worker:ControlPlane:BaseUrl` to the Control Plane's URL, and run from the Worker's directory:
+
+```bash
+cd src/ForgeFleet.Worker
+dotnet run
+```
+
+Create a run with the Control Plane running and the Worker logs the claim at lease epoch `1`; a
+second claim for the same run returns `204` until the lease lapses or is released. The Worker releases
+its lease on `Ctrl+C`. It refuses to start without a URL and a token rather than idling as if
+healthy ([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+
+The worker id must equal the token's subject, because the Control Plane refuses a worker acting under
+another identity; this is Development authentication, not a production worker identity
+([ADR-0003](adr/0003-development-jwt-authentication.md), [ADR-0021](adr/0021-lease-lifecycle-and-expiry.md)).
+
+Migrations live in
 [src/ForgeFleet.LlmGateway/Persistence/Migrations](../src/ForgeFleet.LlmGateway/Persistence/Migrations):
 
 ```bash
