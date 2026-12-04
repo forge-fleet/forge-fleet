@@ -229,6 +229,15 @@ public sealed class WorkerLoop(
 
                 break;
 
+            case LeaseAcquisition.NotReady notReady:
+                // The platform answered a verdict, not an outage. Say which — an operator (or an alert
+                // keyed on "unavailable") must not react to a healthy Control Plane as if it were down.
+                // The registration heartbeat is the path that can change the verdict. SPEC §19, ADR-0025.
+                logger.LogWarning(
+                    "Not offered work because this worker is {Readiness}; the Control Plane is up. SPEC §19, ADR-0025.",
+                    notReady.Reason);
+                break;
+
             case LeaseAcquisition.Unavailable:
                 logger.LogWarning("Control Plane unavailable; taking no new work. SPEC §19 LC-09.");
                 break;
