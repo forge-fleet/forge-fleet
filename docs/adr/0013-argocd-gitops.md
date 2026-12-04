@@ -6,6 +6,7 @@
 | **Date**    | 2026-12-01                                                                                                                                                                                                                                                                                                                |
 | **Spec**    | [§3 Required properties](../../SPEC.md#3-required-properties) · [§6 System context](../../SPEC.md#6-system-context) · [§19.2 Operations](../../SPEC.md#192-observability-and-operations) · [§21 Roadmap](../../SPEC.md#21-roadmap) · [§22 Repository layout](../../SPEC.md#22-repository-layout-and-engineering-approach) |
 | **Related** | [ADR index](README.md) · [ADR-0002 sandbox runtime](README.md) · [ADR-0005 policy ownership](README.md) · [Infrastructure management](../architecture/infrastructure-management.md) · [Local macOS/K3s guide](../guides/local-macos-k3s.md) · [AGENTS.md](../../AGENTS.md)                                                |
+| **Verification** | Nothing yet — Proposed. The gate is the P2 exit condition in [infrastructure management §14](../architecture/infrastructure-management.md#14-implementation-roadmap) |
 
 ## Context
 

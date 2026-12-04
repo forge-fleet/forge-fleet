@@ -52,11 +52,12 @@ literal path constant, not something assembled from request input, and a test fe
 containing `url`, `base_url`, and `path` fields to show the call still goes to the configured
 root. `/healthz` reports whether a key is configured, never its value.
 
-**Grants are persisted in PostgreSQL, not held in process memory.** Superseded by
-[ADR-0011](0011-stateless-services-and-grant-persistence.md): the paragraph below records what the
-first M0 cut did and why it was wrong for more than one instance. Kept for history.
+**Grants are persisted in PostgreSQL, not held in process memory**
+([ADR-0011](0011-stateless-services-and-grant-persistence.md)). The historical paragraph below
+records what the first M0 cut did and why it was wrong for more than one instance.
 
-**Grants were held in process memory for the first PoC cut.** `GrantStore` was a concrete, process-local
+~~**Grants were held in process memory for the first PoC cut.**~~ *(Superseded by
+[ADR-0011](0011-stateless-services-and-grant-persistence.md).)* `GrantStore` was a concrete, process-local
 `ConcurrentDictionary` keyed by token hash, and it owns the per-attempt budget and counters as well
 as revocation. The state is not optional: the mint call and every later call that presents the
 token are separate requests, and the per-attempt caps of [LLM-01](../../SPEC.md#151-functional-requirements)
@@ -64,12 +65,12 @@ and the reserve-then-reconcile rule of [LLM-02](../../SPEC.md#151-functional-req
 be evaluated without a ledger that survives between them. A restart loses every grant, which fails
 safe: an agent whose token vanished is refused rather than over-served.
 
-It is deliberately a class, not an interface. There is one implementation and no test substitutes
-it, so an interface would be an abstraction with no second case — the opposite of the KISS rule in
-[AGENTS.md](../../AGENTS.md). Revocation is a method on the store rather than a filter over an
-enumerated collection, so no caller can observe another attempt's session. Sharing this across
-Gateway replicas, and making it durable, is an M2 concern; because there is no interface to satisfy,
-that change is a single type to replace rather than a contract to extend.
+~~It is deliberately a class, not an interface.~~ *(Superseded: the store is now the
+`IGrantStore` interface of [ADR-0011](0011-stateless-services-and-grant-persistence.md), because the
+atomicity boundary is the store's to define.)* There was one implementation and no test substitutes
+it, so an interface would have been an abstraction with no second case — the opposite of the KISS
+rule in [AGENTS.md](../../AGENTS.md). Revocation is a method on the store rather than a filter over
+an enumerated collection, so no caller can observe another attempt's session.
 
 **`Contracts` gained a small `Llm` namespace, not a hosting dependency.** The grant, the decision,
 the token functions, and the metered record are domain vocabulary with no I/O, which keeps rule 2

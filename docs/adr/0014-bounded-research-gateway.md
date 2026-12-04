@@ -6,6 +6,7 @@
 | **Date**    | 2026-12-01                                                                                                                                                                                                                                                        |
 | **Spec**    | [§17 Security](../../SPEC.md#17-security-and-managed-egress) · [§18 Egress profiles](../../SPEC.md#18-egress-profiles-and-credentials) · [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [SEC-03, SEC-04](../../SPEC.md#17-security-and-managed-egress) |
 | **Related** | [ADR index](README.md) · [Egress profiles §4.6, §6](../egress-profiles.md) · [Threat model T9](../security/threat-model.md) · [Infrastructure management](../architecture/infrastructure-management.md) · [ADR-0013 GitOps](0013-argocd-gitops.md)                |
+| **Verification** | Nothing yet — Proposed; the acceptance list at the end of this record is the gate once built |
 
 ## Context
 

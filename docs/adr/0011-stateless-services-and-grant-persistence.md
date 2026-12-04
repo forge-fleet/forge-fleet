@@ -4,8 +4,8 @@
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Status**       | Accepted                                                                                                                                                                                                                                                                                                                                         |
 | **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                                                                       |
-| **Gap closed**   | The `InFlight` counter gap noted below is closed by [ADR-0012](0012-crash-safe-in-flight-request-accounting.md), which replaces the counter with per-claim leases. The budget-reservation gap it records is closed by [ADR-0015](0015-claim-scoped-budget-reservations.md), which scopes the reservation to the claim and releases it on expiry. |
-| **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [§3 Required properties](../../SPEC.md#3-required-properties) · [§19.1 targets](../../SPEC.md#191-non-functional-targets-mvp-goals)                                                                                |
+| **Gap closed**   | The `InFlight` counter gap noted below is closed by [ADR-0012](0012-crash-safe-in-flight-request-accounting.md), which replaces the counter with per-claim leases. The budget-reservation gap it records is closed by [ADR-0015](0015-claim-scoped-budget-reservations.md), which scopes the reservation to the claim; [ADR-0017](0017-lapsed-lease-holds-the-reservation.md) then holds it past a lapsed lease. |
+| **Spec**         | [§7 Deployment and stateless services](../../SPEC.md#7-deployment-topology-and-sizing) · [§10 Data model](../../SPEC.md#10-data-model) · [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [§3 Required properties](../../SPEC.md#3-required-properties) · [§19.1 targets](../../SPEC.md#191-non-functional-targets-mvp-goals)                                                                                |
 | **Related**      | [ADR index](README.md) · [ADR-0004 storage](0004-postgresql-storage.md) · [ADR-0008 gateway tokens](0008-attempt-scoped-llm-tokens.md) · [M0 evidence](../m0-poc.md)                                                                                                                                                                             |
 | **Verification** | [PostgresGrantStoreTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/PostgresGrantStoreTests.cs) · [RunBudgetTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunBudgetTests.cs) · [GatewayMeteringTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/GatewayMeteringTests.cs)                                                              |
 
@@ -13,9 +13,8 @@
 
 The M0 Gateway kept issued grants, request counters, and the budget ledger in a
 `ConcurrentDictionary` on a singleton. That was correct for one process and wrong for the
-deployment [§7](../../SPEC.md#7-deployment-topology-and-sizing) and
-[§19.1](../../SPEC.md#191-non-functional-targets-mvp-goals) imply: services run as several
-instances, and nothing in the spec makes the Gateway the exception.
+deployment [§7](../../SPEC.md#7-deployment-topology-and-sizing) allows: services are stateless,
+so the Gateway is not the exception.
 
 The failure mode is quiet rather than loud. Two instances each hold their own counters, so an
 attempt with `MaxConcurrentRequests: 1` can run two requests at once, and a budget with room for
