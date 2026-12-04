@@ -136,9 +136,13 @@ Seven constraints make it safe to run with a provider key:
   after the API lookup and **fails before any secret is read or the checkout happens**. This is
   what stops a `/ai-review` comment on a fork PR from executing that fork's prompt with this
   repository's `OLLAMA_API_KEY`. Removing it is not a cleanup — it is the vulnerability.
-- **Paid triggers require write access.** `/ai-review` only starts a run when
-  `author_association` is `MEMBER`, `OWNER`, or `COLLABORATOR`, so a stranger cannot spend the
-  provider budget on a public PR. Label and dispatch already require it.
+- **Every trigger is authorised, before any spend.** `Check the requester is a repository
+  member` asks the API for `github.actor`'s permission and refuses anything below `write`.
+  This is why the label arm cannot be left to the event payload: `labeled` does not record who
+  applied the label, and `ready_for_review` is fired by the PR author, so neither proves a
+  member asked. `triage` is enough to label but not to spend, and a public-repo stranger
+  resolves to `read`. `workflow_dispatch` is exempt because starting a workflow already needs
+  write access. The check runs at step 2, before the provider key is written at step 10.
 - **The key reaches the runner only as `secrets.OLLAMA_API_KEY`**, from an organisation or
   repository secret. Copilot CLI's `providers.json` stores it as plain text — `$VAR` is not
   expanded — so the file is written in one step and removed in an `always()` cleanup step.
