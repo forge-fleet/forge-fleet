@@ -86,6 +86,23 @@ dotnet format ForgeFleet.sln --verify-no-changes
 
 All three must be clean before you call work done. Build output goes to `artifacts/`.
 
+`dotnet build -warnaserror` is also the analyzer gate. [SonarAnalyzer.CSharp](Directory.Packages.props)
+runs the same rules SonarLint reports standalone in the IDE, so there is no SonarQube server and no
+analysis token: `.editorconfig` elevates the whole `Sonar` category to `warning`, and `-warnaserror`
+turns every finding into a build error. `SonarAnalyzer.CSharp` is licensed under the **Sonar
+Source-Available License v1.0**, not an OSI license; it is a build-time analyzer with
+`PrivateAssets="all"`, is not redistributed, and `ForgeFleet.Contracts` ships no reference to it.
+
+To see only the findings your change introduced — the IDE's view — run:
+
+```bash
+./scripts/ci/check-analyzers.sh            # diffs against origin/main
+./scripts/ci/check-analyzers.sh HEAD~1     # or any ref
+```
+
+CI runs it as its own step on pull requests, after the whole-solution build, so a failure names the
+changed files rather than the whole build.
+
 The M0 PoC checks need Docker but no cluster or credential:
 
 ```bash
@@ -96,9 +113,10 @@ The M0 PoC checks need Docker but no cluster or credential:
 
 What those gates did and did not demonstrate is recorded in [docs/m0-poc.md](docs/m0-poc.md).
 
-CI runs the same three commands — with coverage collected — on every pull request and on
-every push to `main`, so a green local run means a green pipeline. The gate lives in
-[.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all.
+CI runs the same three commands — plus the changed-files analyzer gate — with coverage collected, on
+every pull request and on every push to `main`, so a green local run means a green pipeline. The
+gate lives in [.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at
+all.
 
 **`ci.yml` must never gain a `paths` filter.** Its job, "Build, test, format", is the required
 status check in the `main` ruleset. A filtered workflow reports no status on an unmatched change,

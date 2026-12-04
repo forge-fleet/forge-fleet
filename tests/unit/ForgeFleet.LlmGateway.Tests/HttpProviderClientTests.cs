@@ -52,7 +52,7 @@ public sealed class HttpProviderClientTests
 
     private static ProviderRequest RequestFor(string json) => new()
     {
-        Body = JsonDocument.Parse(json).RootElement.Clone(),
+        Body = JsonElement.Parse(json),
     };
 
     private const string SimpleBody = """{ "model": "deepseek-v4.1-flash:cloud", "messages": [] }""";

@@ -76,7 +76,7 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
 
             // Replace the registered clock, not add a second one: the store and the service must
             // read the same time or a lease could appear expired to one and live to the other.
-            services.RemoveAll(typeof(TimeProvider));
+            services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Clock);
         });
     }

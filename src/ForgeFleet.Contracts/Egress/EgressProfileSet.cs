@@ -37,15 +37,13 @@ public sealed class EgressProfileSet
             }
         }
 
-        foreach (var profile in byName.Values)
+        var dangling = byName
+            .SelectMany(profile => profile.Value.Inherits.Select(parent => (Name: profile.Key, Parent: parent)))
+            .Where(reference => !byName.ContainsKey(reference.Parent));
+
+        foreach (var (name, parent) in dangling)
         {
-            foreach (var parent in profile.Inherits)
-            {
-                if (!byName.ContainsKey(parent))
-                {
-                    errors.Add($"Profile '{profile.Name}' inherits unknown profile '{parent}'.");
-                }
-            }
+            errors.Add($"Profile '{name}' inherits unknown profile '{parent}'.");
         }
 
         if (errors.Count == 0)
@@ -104,20 +102,14 @@ public sealed class EgressProfileSet
             return new EgressPolicySetResult<EgressPolicy>.Failure(errors);
         }
 
-        foreach (var entry in exact.Concat(wildcards))
+        foreach (var entry in exact.Concat(wildcards).Where(limits.IsGloballyDenied))
         {
-            if (limits.IsGloballyDenied(entry))
-            {
-                errors.Add($"Profile set allows globally denied domain '{entry}'.");
-            }
+            errors.Add($"Profile set allows globally denied domain '{entry}'.");
         }
 
-        foreach (var port in ports)
+        foreach (var port in ports.Where(port => !limits.PermittedPorts.Contains(port)))
         {
-            if (!limits.PermittedPorts.Contains(port))
-            {
-                errors.Add($"Profile set allows port {port}, outside the installation maximum.");
-            }
+            errors.Add($"Profile set allows port {port}, outside the installation maximum.");
         }
 
         if (errors.Count > 0)
@@ -194,7 +186,7 @@ public sealed class EgressProfileSet
 
     private static bool TryFindCycle(
         string start,
-        IReadOnlyDictionary<string, EgressProfile> byName,
+        Dictionary<string, EgressProfile> byName,
         out string path)
     {
         var visiting = new HashSet<string>(StringComparer.Ordinal);
@@ -210,15 +202,9 @@ public sealed class EgressProfileSet
 
             trail.Add(name);
 
-            if (byName.TryGetValue(name, out var profile))
+            if (byName.TryGetValue(name, out var profile) && profile.Inherits.Any(Walk))
             {
-                foreach (var parent in profile.Inherits)
-                {
-                    if (Walk(parent))
-                    {
-                        return true;
-                    }
-                }
+                return true;
             }
 
             visiting.Remove(name);

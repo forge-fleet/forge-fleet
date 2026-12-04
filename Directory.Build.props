@@ -21,4 +21,10 @@
     <Using Include="System.Diagnostics.CodeAnalysis" />
   </ItemGroup>
 
+  <!-- SonarLint's standalone rules as a build analyzer, so CI enforces them without a server.
+       PrivateAssets keeps it out of any output: it analyses, it is not redistributed. -->
+  <ItemGroup>
+    <PackageReference Include="SonarAnalyzer.CSharp" PrivateAssets="all" IncludeAssets="analyzers;build" />
+  </ItemGroup>
+
 </Project>
