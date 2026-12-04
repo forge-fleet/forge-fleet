@@ -14,6 +14,14 @@ public sealed record GrantSnapshot
 
     public required RunBudgetState Budget { get; init; }
 
+    /// <summary>
+    /// Requests made through the credential that presented this token. The attempt-wide total is
+    /// <see cref="RequestsUsed"/>; per-credential counting is what lets a finalization credential
+    /// spend its own allowance after ordinary work has exhausted the ordinary one. SPEC §15.2,
+    /// ADR-0019.
+    /// </summary>
+    public required int CredentialRequestsUsed { get; init; }
+
     public required int RequestsUsed { get; init; }
 
     /// <summary>Live in-flight claims, each with its lease. Expired claims are excluded when read.</summary>

@@ -29,6 +29,15 @@ public sealed class GatewayOptions
 
     public long OutputTokenLimitPerAttempt { get; set; } = 100_000;
 
+    /// <summary>
+    /// Requests a finalization credential may make when the operator does not ask for a number. The
+    /// finalization scope is deliberately limited (SPEC §15.2), so this is far below
+    /// <see cref="RequestsPerAttempt"/>: it is enough to write a summary and a report, not to carry on
+    /// the attempt. A finalization mint that names its own allowance overrides this, still clamped by
+    /// <see cref="RequestsPerAttempt"/>. SPEC §15.2, ADR-0019.
+    /// </summary>
+    public int FinalizationRequestAllowance { get; set; } = 20;
+
     /// <summary>Input held for finalization, unreachable by ordinary requests. SPEC §15.2.</summary>
     public long FinalizationReserveInput { get; set; } = 20_000;
 

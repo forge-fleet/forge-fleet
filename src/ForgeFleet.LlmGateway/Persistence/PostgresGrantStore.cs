@@ -53,9 +53,10 @@ public sealed class PostgresGrantStore(
             : grant.TokenHash;
 
         // Attaching to a ledger another credential already opened must not redefine that ledger. The
-        // attempt's limits and accounting were fixed when it was minted; a finalization credential
-        // only brings its own token and the right to spend the reserve. Re-upserting here would let a
-        // mint that asks for smaller limits shrink them. SPEC §15.2, ADR-0018.
+        // attempt's budget limits and accounting were fixed when it was minted; a finalization
+        // credential only brings its own token, its own request allowance, and the right to spend the
+        // reserve. Re-upserting here would let a mint that asks for smaller limits shrink them.
+        // SPEC §15.2, ADR-0018.
         if (ledgerKey == grant.TokenHash)
         {
             // A repeat registration for the same attempt replaces the row, and doing it as one
@@ -98,16 +99,36 @@ public sealed class PostgresGrantStore(
 
         // The credential is the presented token, separate from the grant it spends, and it points at
         // the ledger resolved above. Revocation state lives on the grant row, so the credential's own
-        // RevokedAt is only a mirror used to find rows to withdraw on the cheap. SPEC LLM-04,
-        // SPEC §15.2, ADR-0018.
+        // RevokedAt is only a mirror used to find rows to withdraw on the cheap. The request counters
+        // are per credential, and a re-registration must not reset what this credential already
+        // spent, so the upsert leaves "RequestsUsed" alone. SPEC LLM-04, §15.2, ADR-0018, ADR-0019.
         await db.Database.ExecuteSqlAsync(
             $"""
-            INSERT INTO llm_gateway.llm_grant_credentials ("TokenHash", "TokenHashOfGrant", "Scope", "RevokedAt")
-            VALUES ({grant.TokenHash}, {ledgerKey}, {grant.Scope.ToString()}, {grant.RevokedAt})
+            INSERT INTO llm_gateway.llm_grant_credentials (
+                "TokenHash", "TokenHashOfGrant", "Scope", "RequestLimit", "RequestsUsed", "RevokedAt")
+            VALUES ({grant.TokenHash}, {ledgerKey}, {grant.Scope.ToString()}, {grant.RequestLimit}, 0, {grant.RevokedAt})
             ON CONFLICT ("TokenHash") DO UPDATE SET
                 "TokenHashOfGrant" = EXCLUDED."TokenHashOfGrant",
                 "Scope" = EXCLUDED."Scope",
+                "RequestLimit" = EXCLUDED."RequestLimit",
                 "RevokedAt" = EXCLUDED."RevokedAt"
+            """,
+            cancellationToken).ConfigureAwait(false);
+
+        // The grant row's RequestLimit is the attempt-wide ceiling on requests: the sum of the
+        // credentials' own allowances, so ordinary plus finalization is still the attempt's limit and
+        // neither can exceed it. It is recomputed here rather than left to the grant upsert above,
+        // because that path is skipped when a finalization credential attaches to an existing ledger.
+        // Recomputing also makes a retried mint idempotent, where adding would compound the ceiling.
+        // SPEC §15.2, ADR-0019.
+        await db.Database.ExecuteSqlAsync(
+            $"""
+            UPDATE llm_gateway.llm_grants AS g
+            SET "RequestLimit" = COALESCE((
+                SELECT SUM(c."RequestLimit")
+                FROM llm_gateway.llm_grant_credentials c
+                WHERE c."TokenHashOfGrant" = g."TokenHash"), g."RequestLimit")
+            WHERE g."TokenHash" = {ledgerKey}
             """,
             cancellationToken).ConfigureAwait(false);
 
@@ -195,14 +216,18 @@ public sealed class PostgresGrantStore(
 
         // Admission is decided against the credential that presented the request, not the grant row:
         // revocation is per credential, so a finalization token must stay usable after the ordinary
-        // one is withdrawn for the transition to finalizing. SPEC §15.2, ADR-0018.
+        // one is withdrawn for the transition to finalizing. The request counters are per credential
+        // too, which is what lets a finalization credential spend its own allowance after ordinary
+        // work has exhausted the ordinary one. The attempt-wide ceiling is still the grant row's, and
+        // it is checked below as a second condition. SPEC §15.2, ADR-0018, ADR-0019.
         var decision = record
             .ToGrant()
             .WithCredential(
                 credential.TokenHash,
                 Enum.Parse<GrantScope>(credential.Scope),
+                credential.RequestLimit,
                 credential.RevokedAt)
-            .EvaluateAnyModel(now, record.RequestsUsed, leases.LiveCountAt(now));
+            .EvaluateAnyModel(now, credential.RequestsUsed, leases.LiveCountAt(now));
 
         if (!decision.IsAllowed)
         {
@@ -212,6 +237,19 @@ public sealed class PostgresGrantStore(
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return RequestClaim.Deny(decision.Denial);
+        }
+
+        // Neither credential may take the attempt past its overall request ceiling, which is the sum
+        // of the credentials' allowances. Per-credential counting alone would let ordinary and
+        // finalization each spend their own cap and together exceed the attempt. The credential
+        // check above reports its own cap; this one is the ceiling both share, which is the same
+        // rule the budget counters get from "one ledger, no budget beyond the overall hard limit".
+        // SPEC §15.2, ADR-0019.
+        if (record.RequestsUsed >= record.RequestLimit)
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return RequestClaim.Deny(ModelAccessDenial.RequestLimitReached);
         }
 
         var claimId = Guid.NewGuid().ToString("n");
@@ -233,6 +271,11 @@ public sealed class PostgresGrantStore(
 
         record.Apply(budget.Next);
         record.RequestsUsed++;
+
+        // The credential's own counter is what admission checks, so it moves with the claim as well.
+        // The claim row is what a later settle or release can attribute spend to, which is why the
+        // counter lives on the credential rather than on the request. SPEC §15.2, ADR-0019.
+        credential.RequestsUsed++;
         db.Claims.Add(new GrantClaimRecord
         {
             ClaimId = claimId,
@@ -543,15 +586,17 @@ public sealed class PostgresGrantStore(
         GrantCredentialRecord credential,
         IEnumerable<GrantClaimRecord> claims) => new()
         {
-            // The grant carries the scope of the credential that presented it, so the caller's
-            // admission decision and reservation both see the token it actually used. The hash is
-            // this credential's, not the grant row's, which is what keeps two tokens on one ledger
-            // distinguishable. SPEC §15.2, ADR-0018.
+            // The grant carries the scope and request allowance of the credential that presented it,
+            // so the caller's admission decision and reservation both see the token it actually used.
+            // The hash is this credential's, not the grant row's, which is what keeps two tokens on
+            // one ledger distinguishable. SPEC §15.2, ADR-0018, ADR-0019.
             Grant = record.ToGrant().WithCredential(
                 credential.TokenHash,
                 Enum.Parse<GrantScope>(credential.Scope),
+                credential.RequestLimit,
                 credential.RevokedAt),
             Budget = record.ToBudget(),
+            CredentialRequestsUsed = credential.RequestsUsed,
             RequestsUsed = record.RequestsUsed,
             InFlight = claims.ToLeaseSet(),
         };
