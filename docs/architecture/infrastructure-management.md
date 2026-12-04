@@ -448,6 +448,31 @@ The Kubernetes layer here complements the node allowlist in
 [the local guide](../guides/local-macos-k3s.md#91-external-isolation); neither replaces the other.
 NetworkPolicy is per-namespace and asynchronous, the node ruleset is neither.
 
+### 9.1.1 Egress proxy chart (P1)
+
+The peer rule above is what [charts/forgefleet-egress](../../charts/forgefleet-egress/README.md)
+satisfies for the proxy. It is a separate chart, not a subchart of the foundation one: the
+foundation chart owns namespaces, quotas, and the default-deny, and the proxy chart owns the proxy
+pod and the allow rules for that pod. Folding it in would give one chart two owners' objects and
+blur the "one chart per peer" rule above.
+
+```bash
+helm install forgefleet-egress charts/forgefleet-egress   # namespace: platform
+make egress-chart-check                                   # the gate CI runs
+```
+
+It installs a deny-by-default Squid (`CONNECT`, 443, no IP literals, no private ranges), a
+`ClusterIP` Service, and the proxy's own `NetworkPolicy` — an ingress allow for the proxy port and
+an egress allow for cluster DNS plus the operator's explicit internet destinations, which is the
+deliberate exception for the one workload that must reach the internet. The compiled-ACL include is
+optional at render time and the base policy's last rule is an unconditional deny, so a missing
+compiled set leaves the proxy refusing everything (EG-14).
+
+**It serves one designated policy, not one per workload.** Mapping a request to a workload needs
+authenticated short-lived proxy credentials (§8 forbids trusting a header or a claimed workspace
+ID), and that is the reconciler's job ([egress profiles §9.3](../egress-profiles.md#93-reconciliation)).
+It is out of scope for this chart and is not simulated.
+
 ## 10. Worker reconciler design (.NET)
 
 Implement initially as `BackgroundService`s in the modular Worker process, and split out a separate

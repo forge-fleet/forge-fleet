@@ -1,0 +1,115 @@
+{{- /*
+The proxy itself: one container, no sidecar, no service-account token.
+
+The security posture here is the chart's contract with the acceptance criteria, and
+scripts/egress/verify-egress-chart.sh asserts each property on the rendered output:
+
+  - non-root (uid 13, the `proxy` user) and no privilege escalation;
+  - a read-only root filesystem, with emptyDir only for the two paths Squid needs;
+  - every capability dropped;
+  - no hostNetwork and no hostPort — the pod reaches the internet on the pod network and
+    is subject to NetworkPolicy, which is the whole point of putting it here;
+  - automountServiceAccountToken false — the proxy never talks to the Kubernetes API, so
+    a token would be a credential an attacker could steal and use (SPEC §17 SEC-03);
+  - resource requests and limits, so one proxy cannot starve the node.
+*/ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "forgefleet-egress.fullname" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # Recreate rather than RollingUpdate: a second proxy must not be allowed to serve a
+  # stale compiled policy while the first is still accepting connections on a config that
+  # is being replaced (docs/architecture/infrastructure-management.md §8.1, §9.3).
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "forgefleet-egress.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "forgefleet-egress.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Restart the pod when the base configuration changes: the config is a ConfigMap
+        # mount, which Kubernetes does not otherwise refresh into a running process.
+        checksum/config: {{ .Files.Get "files/squid.conf" | sha256sum }}
+        # Records which single profile this proxy is installed to enforce, so an auditor can
+        # read it off the pod without cross-referencing values. It is a label of intent, not
+        # enforcement: the ACL itself comes from compiledAcls.configMapName.
+        forgefleet.io/egress-profile: {{ .Values.compiledAcls.defaultProfile | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: squid
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # `command` replaces the image's ENTRYPOINT (a package wrapper), and `args` replaces
+          # its CMD. Both are needed: leaving the entrypoint in place would run the wrapper
+          # with Squid's flags as its own arguments.
+          command:
+            - /usr/sbin/squid-gnutls
+          args:
+            - -N
+            - -f
+            - /etc/squid/base/squid.conf
+          ports:
+            - name: proxy
+              containerPort: {{ .Values.proxy.port }}
+              protocol: TCP
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          readinessProbe:
+            # A TCP connect, not an HTTP request: Squid answers a plain GET to its port with
+            # 400, which is a healthy proxy. Readiness means "accepting connections".
+            tcpSocket:
+              port: proxy
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: proxy
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: base-config
+              mountPath: /etc/squid/base
+              readOnly: true
+            - name: compiled-acls
+              mountPath: {{ .Values.compiledAcls.mountPath }}
+              readOnly: true
+            - name: tmp
+              mountPath: /var/tmp/squid
+      volumes:
+        - name: base-config
+          configMap:
+            name: {{ include "forgefleet-egress.fullname" . }}-config
+        - name: compiled-acls
+          {{- /*
+          A projected volume with two sources: the always-present placeholder and, when a
+          name is configured, the reconciler's ConfigMap as an OPTIONAL source. Optional
+          is what makes the include safe before the reconciler exists: a missing compiled
+          ConfigMap leaves the placeholder in place, and the base policy denies.
+          */}}
+          projected:
+            sources:
+              - configMap:
+                  name: {{ include "forgefleet-egress.placeholderAclName" . }}
+              {{- if .Values.compiledAcls.configMapName }}
+              - configMap:
+                  name: {{ .Values.compiledAcls.configMapName }}
+                  optional: true
+              {{- end }}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi

@@ -383,6 +383,20 @@ through direct connections, DNS tunnels, or node-local services. `HTTP_PROXY` / 
 convenience, not a security boundary. Registry pulls are performed by containerd on the node and
 therefore need a separate policy.
 
+The proxy chart exists: [charts/forgefleet-egress](../../charts/forgefleet-egress/README.md)
+installs a deny-by-default Squid into `platform` with the allow rules for its own pod. Render and
+check it without a cluster:
+
+```bash
+make egress-chart-check
+```
+
+It proves the rendered properties (non-root, read-only root, limits, no automounted token, no host
+network) and boots the rendered base config to show it denies an approved-looking `CONNECT` with no
+compiled ACL. It serves **one** designated policy and has no per-workload identity; do not wire an
+agent's `HTTP_PROXY` to it and expect approved domains to work until the compiled-policy reconciler
+exists. The checklist item below is therefore still unmet.
+
 ### 9.4 Acceptance tests
 
 - [ ] From the Mac, the VM has no home-directory mounts and no SSH agent forwarding.

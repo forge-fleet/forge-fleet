@@ -11,7 +11,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
 .PHONY: crds vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
-        crds catalog-check crd-schema crd-schema-check
+        egress-chart-check crds catalog-check crd-schema crd-schema-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -45,6 +45,12 @@ egress: kubeconfig
 # Prove the allowlist discriminates: internet and LAN must time out, DNS must work.
 egress-check:
 	./scripts/local/egress-check.sh
+
+# Render the egress proxy chart and assert its security properties, then boot the rendered
+# base config to prove it denies with no compiled ACL. The same command CI runs, so a local
+# pass means the egress-chart workflow passes. Needs helm and docker, no cluster.
+egress-chart-check:
+	./scripts/egress/verify-egress-chart.sh
 
 # Validate the egress profile catalogue against its CRD schema, server-side. The
 # CRD must be installed first: catalog-check installs it, then dry-runs every

@@ -1,0 +1,101 @@
+{{- /*
+The proxy's own allow rules. These belong here, not in the foundation chart: the platform
+namespace is default-deny, and the chart that owns a peer adds the rules for that peer
+(docs/architecture/infrastructure-management.md §9.1). Charts/forgefleet is not edited.
+
+Three rules, and no fourth:
+
+  1. Ingress on the proxy port, from namespaces that are allowed to use it. Nothing else may
+     connect.
+  2. Egress to cluster DNS — without it the proxy cannot resolve a name, and the platform
+     namespace's default-deny leaves it with no network at all (not even DNS).
+  3. Egress to the configured external destinations, which is the deliberate, narrow
+     exception: the proxy is the one workload that must reach the internet
+     (docs/egress-profiles.md §2). It is rendered only from .Values.egress.internetDestinations,
+     so an install that has not stated what the proxy may reach cannot reach anything.
+*/ -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "forgefleet-egress.fullname" . }}-ingress
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "forgefleet-egress.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  {{- if .Values.egress.clientNamespaces }}
+  ingress:
+    - from:
+        {{- range .Values.egress.clientNamespaces }}
+        # kubernetes.io/metadata.name is the label the API server sets on every namespace,
+        # so this selects by name without a chart having to label the namespace first.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.proxy.port }}
+  {{- else }}
+  # No client is permitted. An empty list keeps policyTypes: [Ingress] and so denies all
+  # ingress; omitting `ingress` entirely would instead allow every source, which is the
+  # failure this guard exists to prevent.
+  ingress: []
+  {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "forgefleet-egress.fullname" . }}-egress-dns
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "forgefleet-egress.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.egress.dns.namespace }}
+      ports:
+        - protocol: UDP
+          port: {{ .Values.egress.dns.port }}
+        - protocol: TCP
+          port: {{ .Values.egress.dns.port }}
+{{- if .Values.egress.internetDestinations }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "forgefleet-egress.fullname" . }}-egress-internet
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-egress.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "forgefleet-egress.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- range .Values.egress.internetDestinations }}
+    - to:
+        - ipBlock:
+            cidr: {{ .cidr }}
+            {{- with .except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+{{- end }}

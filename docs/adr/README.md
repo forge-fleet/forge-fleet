@@ -34,6 +34,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0021](0021-lease-lifecycle-and-expiry.md)                 | The lease lifecycle, its expiry trigger, and the expired-`Starting` requeue           | Accepted (PoC)                             |
 | [0022](0022-command-delivery-pull.md)                      | Command delivery: a pull over the command table, fenced by the lease                  | Accepted (PoC)                             |
 | [0023](0023-durable-agent-event-log.md)                    | The durable event log: `agent_events` replaces the outbox; history endpoint           | Accepted (PoC)                             |
+| [0024](0024-egress-proxy-chart-and-single-policy.md)       | The egress proxy is a separate chart that serves one designated policy                | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
