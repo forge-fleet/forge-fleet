@@ -1,3 +1,5 @@
+using ForgeFleet.Contracts.Llm;
+
 namespace ForgeFleet.LlmGateway;
 
 /// <summary>
@@ -22,4 +24,7 @@ public sealed record MintGrantResponse
     public required long InputTokenLimit { get; init; }
 
     public required long OutputTokenLimit { get; init; }
+
+    /// <summary>The credential issued, so the caller knows whether it can spend the finalization reserve.</summary>
+    public required GrantScope Scope { get; init; }
 }

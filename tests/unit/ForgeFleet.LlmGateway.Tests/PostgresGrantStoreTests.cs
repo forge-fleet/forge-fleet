@@ -45,6 +45,22 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         ReservedFinalizationOutput = 1_000,
     };
 
+    /// <summary>
+    /// A second credential for the same attempt, sharing one grant row and therefore one ledger.
+    /// This is the finalization token the operator mints on the transition to finalizing.
+    /// SPEC §15.2, ADR-0018.
+    /// </summary>
+    private static ModelAccessGrant FinalizationCredential(string attemptId = "attempt-1") => new()
+    {
+        AttemptId = attemptId,
+        TokenHash = $"final-{attemptId}",
+        AllowedModels = new HashSet<string>(["model-a"], StringComparer.Ordinal),
+        ExpiresAt = Now.AddMinutes(30),
+        RequestLimit = 5,
+        MaxConcurrentRequests = 1,
+        Scope = GrantScope.Finalization,
+    };
+
     [Fact]
     public async Task AGrantRegisteredByOneInstance_IsVisibleToAnother()
     {
@@ -172,7 +188,7 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         var grant = Grant(attemptId: "attempt-revoke");
         await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
 
-        var revoked = await fixture.CreateStore().RevokeAsync("attempt-revoke", Now, CancellationToken.None);
+        var revoked = await fixture.CreateStore().RevokeAsync("attempt-revoke", scope: null, Now, CancellationToken.None);
         Assert.True(revoked);
 
         var next = await fixture.CreateStore().TryBeginRequestAsync(grant.TokenHash, Now, 0, 0, CancellationToken.None);
@@ -186,7 +202,7 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         await fixture.CreateStore().RegisterAsync(Grant(attemptId: "a-revoke"), Budget(), CancellationToken.None);
         await fixture.CreateStore().RegisterAsync(Grant(attemptId: "a-keep"), Budget(), CancellationToken.None);
 
-        await fixture.CreateStore().RevokeAsync("a-revoke", Now, CancellationToken.None);
+        await fixture.CreateStore().RevokeAsync("a-revoke", scope: null, Now, CancellationToken.None);
 
         var survivor = await fixture.CreateStore()
             .TryBeginRequestAsync("hash-a-keep", Now, 0, 0, CancellationToken.None);
@@ -535,6 +551,127 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
 
         var second = await store.TryBeginRequestAsync(grant.TokenHash, late, 0, 0, CancellationToken.None);
         Assert.True(second.IsAllowed);
+    }
+
+    [Fact]
+    public async Task AnOrdinaryCredential_CannotSpendTheFinalizationReserve()
+    {
+        // The reserve exists so finalization has budget after ordinary work is done. An ordinary
+        // token must not reach it, because that token lives in the untrusted workspace; otherwise
+        // the reserve is just extra budget with extra steps. SPEC §15.2, ADR-0018.
+        var grant = Grant(maxConcurrent: 1);
+        // 2,000 usable input after the 1,000 finalization reserve; ask for 2,500.
+        await fixture.CreateStore().RegisterAsync(grant, Budget(inputLimit: 3_000), CancellationToken.None);
+
+        var refused = await fixture.CreateStore()
+            .TryBeginRequestAsync(grant.TokenHash, Now, 2_500, 0, CancellationToken.None);
+
+        Assert.Equal(ModelAccessDenial.BudgetExhausted, refused.Denial);
+    }
+
+    [Fact]
+    public async Task AFinalizationCredential_CanSpendTheFinalizationReserve()
+    {
+        // The other half of the requirement: the reserve must be reachable, or setting it aside
+        // merely starves finalization. The same request the ordinary token was refused reaches it.
+        // SPEC §15.2, ADR-0018.
+        var budget = Budget(inputLimit: 3_000);
+        await fixture.CreateStore().RegisterAsync(Grant(maxConcurrent: 1), budget, CancellationToken.None);
+        await fixture.CreateStore()
+            .RegisterAsync(FinalizationCredential(), budget, CancellationToken.None);
+
+        var allowed = await fixture.CreateStore()
+            .TryBeginRequestAsync("final-attempt-1", Now, 2_500, 0, CancellationToken.None);
+
+        Assert.True(allowed.IsAllowed);
+    }
+
+    [Fact]
+    public async Task BothCredentials_ShareOneLedger_SoNeitherCanExceedTheHardLimit()
+    {
+        // Two credentials must not mean two counters. If the finalization token had its own ledger it
+        // would believe it had the full limit available and could double the attempt's spend. Here
+        // the ordinary credential spends most of the usable budget, and the finalization credential
+        // is refused the amount that would exceed the one limit. SPEC §15.2, ADR-0018.
+        var budget = Budget(inputLimit: 3_000);
+        await fixture.CreateStore().RegisterAsync(Grant(maxConcurrent: 5), budget, CancellationToken.None);
+        await fixture.CreateStore()
+            .RegisterAsync(FinalizationCredential(), budget, CancellationToken.None);
+
+        var store = fixture.CreateStore();
+        var ordinary = await store.TryBeginRequestAsync("hash-attempt-1", Now, 1_800, 0, CancellationToken.None);
+        Assert.True(ordinary.IsAllowed);
+
+        // 2,000 usable + 1,000 reserve = 3,000 total; 1,800 is spent, so 1,200 remains.
+        var finalization = await store.TryBeginRequestAsync("final-attempt-1", Now, 1_500, 0, CancellationToken.None);
+
+        Assert.Equal(ModelAccessDenial.BudgetExhausted, finalization.Denial);
+    }
+
+    [Fact]
+    public async Task RevokingTheOrdinaryScope_LeavesTheFinalizationCredentialUsable()
+    {
+        // The transition to finalizing replaces ordinary access: the ordinary credential is
+        // withdrawn and the finalization credential carries on. Revoking everything instead would
+        // make finalization impossible, which is the stuck state this fixes. SPEC §15.2, ADR-0018.
+        var budget = Budget();
+        await fixture.CreateStore().RegisterAsync(Grant(), budget, CancellationToken.None);
+        await fixture.CreateStore()
+            .RegisterAsync(FinalizationCredential(), budget, CancellationToken.None);
+
+        var revoked = await fixture.CreateStore()
+            .RevokeAsync("attempt-1", GrantScope.Ordinary, Now, CancellationToken.None);
+        Assert.True(revoked);
+
+        var store = fixture.CreateStore();
+        var ordinary = await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None);
+        var finalization = await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None);
+
+        Assert.Equal(ModelAccessDenial.TokenRevoked, ordinary.Denial);
+        Assert.True(finalization.IsAllowed);
+    }
+
+    [Fact]
+    public async Task RevokingWithoutAScope_WithdrawsBothCredentials()
+    {
+        // The hard limit and the operator want everything gone, finalization included: SPEC §15.2
+        // grants no budget beyond the overall hard limit, even to finalization.
+        var budget = Budget();
+        await fixture.CreateStore().RegisterAsync(Grant(maxConcurrent: 5), budget, CancellationToken.None);
+        await fixture.CreateStore()
+            .RegisterAsync(FinalizationCredential(), budget, CancellationToken.None);
+
+        await fixture.CreateStore().RevokeAsync("attempt-1", scope: null, Now, CancellationToken.None);
+
+        var store = fixture.CreateStore();
+        Assert.Equal(
+            ModelAccessDenial.TokenRevoked,
+            (await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+        Assert.Equal(
+            ModelAccessDenial.TokenRevoked,
+            (await store.TryBeginRequestAsync("final-attempt-1", Now, 0, 0, CancellationToken.None)).Denial);
+    }
+
+    [Fact]
+    public async Task RegisteringAFinalizationCredential_DoesNotResetSpend()
+    {
+        // A transition to finalizing must not hand the attempt a fresh budget: SPEC §15.2 says the
+        // finalization scope grants no budget beyond the overall hard limit. Re-registering the
+        // grant row is an upsert that leaves the counters alone. SPEC §15.2, ADR-0018.
+        var budget = Budget();
+        await fixture.CreateStore().RegisterAsync(Grant(), budget, CancellationToken.None);
+
+        var store = fixture.CreateStore();
+        var ordinary = await store.TryBeginRequestAsync("hash-attempt-1", Now, 4_000, 1_000, CancellationToken.None);
+        Assert.True(ordinary.IsAllowed);
+        await store.SettleAsync("hash-attempt-1", ordinary.ClaimId!, 500, 100, CancellationToken.None);
+
+        await store.RegisterAsync(FinalizationCredential(), budget, CancellationToken.None);
+
+        var snapshot = await store.FindAsync("final-attempt-1", CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(500, snapshot.Budget.ActualInputTokens);
+        Assert.Equal(1, snapshot.Budget.ActualRequests);
     }
 
     [Fact]

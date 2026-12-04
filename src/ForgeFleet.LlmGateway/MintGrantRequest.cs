@@ -1,3 +1,5 @@
+using ForgeFleet.Contracts.Llm;
+
 namespace ForgeFleet.LlmGateway;
 
 /// <summary>
@@ -20,4 +22,12 @@ public sealed record MintGrantRequest
     public long? InputTokenLimit { get; init; }
 
     public long? OutputTokenLimit { get; init; }
+
+    /// <summary>
+    /// Which credential to issue. Ordinary is the default and is the token an agent holds; a
+    /// finalization mint is issued only by the trusted operator on the run's transition to
+    /// finalizing, and is the only credential that can spend the finalization reserve. Both share
+    /// one ledger, so neither can exceed the attempt's overall hard limit. SPEC §15.2, ADR-0018.
+    /// </summary>
+    public GrantScope? Scope { get; init; }
 }

@@ -116,6 +116,21 @@ unexpected post-forward exception is charged by the disposal backstop, and store
 claim is not returned by expiry and a late charge does not double-charge. A real client timeout and a
 provider that keeps billing after the Gateway stops reading are not exercised.
 
+**The finalization reserve, revised.** The reserve was subtracted from every ordinary request's usable
+budget and no path could spend it, so a finalizing run was refused budget that existed for it — the
+safe-but-stuck direction of SPEC §15.2. A flag on the mint request would have fixed it the wrong way:
+the ordinary attempt token lives in the agent's workspace, so a flag it can set is the agent raising its
+own ceiling. The reserve is instead reachable only through a separate finalization credential with its
+own scope, minted by the operator on the transition to finalizing, which shares the attempt's single
+ledger so neither credential can exceed the overall hard limit; revoking the ordinary scope replaces
+ordinary access and leaves finalization working. See
+[ADR-0018](adr/0018-finalization-credential-spends-the-reserve.md). Verified against real PostgreSQL
+with tests that an ordinary credential cannot reach the reserve while the finalization one can, that
+both share one ledger, that a scoped revoke leaves finalization usable while an unscoped one withdraws
+both, that attaching a credential does not reset spend, and an endpoint test that drives the whole
+sequence through the mint and revoke surfaces. A transition driven by a running run is not exercised,
+because no component creates runs yet.
+
 **Not run here.** A request to a real provider. To run it:
 
 ```bash

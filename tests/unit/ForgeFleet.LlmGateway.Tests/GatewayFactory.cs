@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ForgeFleet.Contracts.Llm;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
@@ -85,7 +86,9 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
         string attemptId = "attempt-1",
         string[]? allowedModels = null,
         int? requestLimit = null,
-        long? inputTokenLimit = null)
+        long? inputTokenLimit = null,
+        long? outputTokenLimit = null,
+        GrantScope? scope = null)
     {
         using var client = CreateClient();
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/attempt-grants")
@@ -96,6 +99,8 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
                 AllowedModels = allowedModels,
                 RequestLimit = requestLimit,
                 InputTokenLimit = inputTokenLimit,
+                OutputTokenLimit = outputTokenLimit,
+                Scope = scope,
             }),
         };
         request.Headers.Add("Authorization", $"Bearer {OperatorToken}");
@@ -103,7 +108,12 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
         using var response = await client.SendAsync(request);
         response.EnsureSuccessStatusCode();
 
-        return await response.Content.ReadFromJsonAsync<MintGrantResponse>()
+        // The Gateway writes enums as names (a numeric status is unreadable and changes meaning if
+        // a member moves), so the reader has to agree or every mint fails to deserialize.
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+
+        return await response.Content.ReadFromJsonAsync<MintGrantResponse>(options)
             ?? throw new InvalidOperationException("The mint endpoint returned no grant.");
     }
 

@@ -43,6 +43,7 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         var token = AttemptToken.Create();
         var now = time.GetUtcNow();
         var expiresAt = now.AddMinutes(ttl);
+        var scope = request.Scope ?? GrantScope.Ordinary;
 
         var grant = new ModelAccessGrant
         {
@@ -52,10 +53,14 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
             ExpiresAt = expiresAt,
             RequestLimit = requestLimit,
             MaxConcurrentRequests = concurrency,
+            Scope = scope,
         };
 
-        // The finalization reserve is a fraction of the attempt ceiling and is unreachable by
-        // ordinary requests, so finalization budget exists without a second grant. SPEC §15.2.
+        // The finalization reserve is held back from every ordinary reservation, so an agent's own
+        // token cannot spend it. Registering the finalization credential reuses the same grant row,
+        // so it spends the same counters and cannot exceed the one overall hard limit; without this
+        // the reserve was subtracted from usable budget that no path could ever spend, which failed
+        // SPEC §15.2 in the safe-but-stuck direction. ADR-0018.
         var budget = new RunBudgetState
         {
             InputLimit = inputLimit,
@@ -77,14 +82,21 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
             MaxConcurrentRequests = concurrency,
             InputTokenLimit = inputLimit,
             OutputTokenLimit = outputLimit,
+            Scope = scope,
         };
     }
 
     /// <summary>
-    /// Withdraws every live grant for an attempt ([LLM-04](../../SPEC.md#151-functional-requirements)).
+    /// Withdraws an attempt's credentials ([LLM-04](../../SPEC.md#151-functional-requirements)). A
+    /// named scope withdraws only that credential, which is how the transition to finalizing ends
+    /// ordinary access while leaving the finalization token usable; a null scope withdraws all of
+    /// them. SPEC §15.2, ADR-0018.
     /// </summary>
-    public Task<bool> RevokeAsync(string attemptId, CancellationToken cancellationToken) =>
-        grants.RevokeAsync(attemptId, time.GetUtcNow(), cancellationToken);
+    public Task<bool> RevokeAsync(
+        string attemptId,
+        GrantScope? scope,
+        CancellationToken cancellationToken) =>
+        grants.RevokeAsync(attemptId, scope, time.GetUtcNow(), cancellationToken);
 
     private static int Clamp(int? requested, int minimum, int maximum) =>
         Math.Clamp(requested ?? maximum, minimum, maximum);

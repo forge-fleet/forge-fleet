@@ -78,6 +78,12 @@ public sealed record RunBudgetState
     /// The outcome of asking to reserve. On refusal <see cref="Next"/> is this same snapshot, so a
     /// caller that persists unconditionally cannot accidentally record a reservation. SPEC §15.2.
     /// </summary>
+    /// <param name="allowFinalizationReserve">
+    /// Whether this reservation may use the budget held back for finalization. Only a finalization
+    /// credential passes <see langword="true"/>; the agent's ordinary token must not, or it could
+    /// spend the reserve it is meant to leave untouched. Both settings still respect the hard limits.
+    /// SPEC §15.2.
+    /// </param>
     public BudgetDecision TryReserve(
         long inputTokens,
         long outputTokens,
@@ -106,9 +112,10 @@ public sealed record RunBudgetState
 
     /// <summary>
     /// Returns a held reservation to the budget without recording usage. Used when the claim that
-    /// owns the reservation expires: the request is presumed never to have completed, so the amount
-    /// it held stops counting. Passing zeroes is a no-op, which is what keeps a settled claim from
-    /// releasing a second time. SPEC §15.2, ADR-0015.
+    /// owns the reservation is presumed abandoned — a whole hold past its lease — because the request
+    /// is then never going to complete, so the amount it held stops counting. Passing zeroes is a
+    /// no-op, which is what keeps a settled claim from releasing a second time.
+    /// SPEC §15.2, ADR-0015, ADR-0017.
     /// </summary>
     public RunBudgetState ReleaseReservation(long inputTokens, long outputTokens, int requests)
     {

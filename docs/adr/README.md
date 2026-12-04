@@ -48,6 +48,9 @@ never cheaper than a settled one and the ledger cannot under-count spend.
 [ADR-0017](0017-lapsed-lease-holds-the-reservation.md) closes the remaining expiry hole: a lapsed lease
 reclaims the concurrency slot immediately but holds its reservation until a longer deadline, so a
 request that outlives its lease still settles instead of having its known spend dropped.
+[ADR-0018](0018-finalization-credential-spends-the-reserve.md) then made the finalization reserve
+reachable: it was subtracted from ordinary budget that nothing could spend, and is now spendable only
+through a separate finalization credential that shares the attempt's one ledger.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

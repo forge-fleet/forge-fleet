@@ -84,9 +84,16 @@ public interface IGrantStore
     Task ChargeReservedAsync(string tokenHash, string claimId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Withdraws every live grant for an attempt and reports whether one was still usable.
-    /// Revocation must work regardless of agent state and regardless of which instance serves it.
-    /// SPEC LLM-04.
+    /// Withdraws an attempt's credentials and reports whether one was still usable. Revocation must
+    /// work regardless of agent state and regardless of which instance serves it. A null
+    /// <paramref name="scope"/> withdraws every credential for the attempt, which is what the hard
+    /// limit and the operator ask for; naming a scope withdraws only that credential, which is how
+    /// the transition to finalizing ends ordinary access while the finalization token stays usable.
+    /// SPEC LLM-04, §15.2, ADR-0018.
     /// </summary>
-    Task<bool> RevokeAsync(string attemptId, DateTimeOffset revokedAt, CancellationToken cancellationToken);
+    Task<bool> RevokeAsync(
+        string attemptId,
+        GrantScope? scope,
+        DateTimeOffset revokedAt,
+        CancellationToken cancellationToken);
 }
