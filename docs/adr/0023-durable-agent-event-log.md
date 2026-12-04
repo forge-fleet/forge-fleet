@@ -81,7 +81,7 @@ The interleaving has two shapes, and both are an ordinary retry, not a server fa
   plant its event tuple and then block on a pull's or claim's `agent_runs` lock while that holder's
   event insert blocks on the submission's tuple. PostgreSQL aborts one side with `40P01`.
 
-`AgentEventLog.IsSequenceCollision` recognises both, and **every** writer — submit, pull, acknowledge,
+`AgentEventLog.IsSequenceCollision` recognizes both, and **every** writer — submit, pull, acknowledge,
 and claim — rolls back and retries once; a second collision is surfaced, because it would mean
 something other than this known interleaving is wrong. Two tests reproduce the interleaving and fail
 without the retry:
