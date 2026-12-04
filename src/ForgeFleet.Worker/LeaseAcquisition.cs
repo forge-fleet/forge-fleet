@@ -1,3 +1,5 @@
+using ForgeFleet.Contracts.Lifecycle;
+
 namespace ForgeFleet.Worker;
 
 /// <summary>
@@ -15,6 +17,17 @@ public abstract record LeaseAcquisition
 
     public sealed record NothingAvailable : LeaseAcquisition;
 
-    /// <summary>The Control Plane could not be reached or refused the call, so no work may be taken.</summary>
+    /// <summary>
+    /// The Control Plane was unreachable or answered a failure, so no work may be taken. Distinct from
+    /// <see cref="NotReady"/>: an outage is a retry, while a readiness refusal is the platform's verdict
+    /// and is already recorded by the registration heartbeat. SPEC §19 LC-09, ADR-0025.
+    /// </summary>
     public sealed record Unavailable : LeaseAcquisition;
+
+    /// <summary>
+    /// The platform refused the claim because this worker may not be given work — draining, unready,
+    /// unknown, or stale. The claim gate names why in <see cref="Readiness"/>; the loop re-beats and
+    /// waits rather than treating a healthy Control Plane as an outage. SPEC §19, ADR-0025.
+    /// </summary>
+    public sealed record NotReady(WorkerReadiness Reason) : LeaseAcquisition;
 }

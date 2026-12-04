@@ -105,6 +105,10 @@ can.
 `POST /v1/workers/{workerId}/leases` reads readiness first and refuses a worker that is unknown,
 `Draining`, `Unready`, or past the heartbeat timeout with `409` and a stable code: `WorkerNotRegistered`
 for an absent row, `WorkerNotReady` otherwise, with a `readiness` extension naming the specific verdict.
+The Worker reads both: a `409` becomes a distinct `NotReady` outcome carrying the `readiness` verdict,
+not the `Unavailable` an outage produces, so the log names a healthy Control Plane that answered "you
+may be draining" rather than reporting it as down. A body the client cannot parse is treated as the
+closed case (`NotRegistered`), never as an outage — the platform answered, so it is up.
 A worker the platform cannot vouch for is never silently served — the fail-closed rule of
 [§19](../../SPEC.md#19-reliability-data-and-operations).
 
@@ -176,6 +180,9 @@ back and leaves the registry.
 - `Register_WithAPaddedSubjectAndPath_Is400_BecauseTheIdIsTheIdentity` and
   `Claim_WithAPaddedSubjectAndPath_Is400_NotAConfusing409` — a padded id is refused rather than trimmed
   into the key, so one identity never addresses a row it could not read. Removing the refusal fails both.
+- `ControlPlaneLeaseClientTests` — a `409` is `NotReady` with the documented `readiness` (and
+  `NotRegistered` for an unreadable body), while `500` stays `Unavailable`, `204` is nothing, and `201`
+  is acquired. Removing the `409` branch fails five of them.
 - `ControlPlaneWorkerClientTests` — a 2xx body whose `state` is absent, unknown, or numeric is
   `Refused`, never "Ready by default", and a state of `Unready` is not permission to claim. A malformed
   body — a numeric `state` field or a non-JSON content type — is a refusal or an unconfirmed beat, not
