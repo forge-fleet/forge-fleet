@@ -120,7 +120,8 @@ It does not run on every push. Start one of three ways, each of which shows up a
 **AI review** check on the pull request:
 
 - comment `/ai-review` on the PR,
-- apply the `ai-review` label,
+- apply the `ai-review` label (the workflow removes it when done, so re-applying it
+  starts another review),
 - run **AI review** from the Actions tab with a PR number.
 
 Four constraints make it safe to run with a provider key:

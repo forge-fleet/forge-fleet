@@ -434,6 +434,27 @@ jobs:
             echo "[ci.yml](https://github.com/${GITHUB_REPOSITORY}/blob/main/.github/workflows/ci.yml) protects \`main\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The label trigger is one-shot: GitHub only fires `labeled` when the label is *added*,
+      # so leaving it on means the next push or re-review has to be started by hand-removing
+      # and re-adding it. Removing it here makes "apply the label" an action that can be
+      # repeated, which is what people expect from a button.
+      #
+      # Runs before cleanup so a failure in the review still releases the trigger. Only the
+      # label path needs this; `/ai-review` and dispatch do not touch labels.
+      - name: Release the trigger label
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.pr }}
+        run: |
+          set -euo pipefail
+          if gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx 'ai-review'; then
+            gh pr edit "$PR" --remove-label ai-review
+            echo "Removed the ai-review label; apply it again to start another review."
+          else
+            echo "Label already absent."
+          fi
+
       - name: Remove provider credentials
         if: always()
         run: |
