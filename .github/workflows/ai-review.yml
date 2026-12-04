@@ -279,7 +279,7 @@ jobs:
             exit 0
           fi
           {
-            echo "## AI review"
+            echo "## AI review ❌"
             echo
             echo "<sub>Advisory only — not a required check. The reviewer run failed; this is"
             echo "its captured output, not a completed review.</sub>"
@@ -291,6 +291,7 @@ jobs:
       # The job summary is the run's own record: what was reviewed, how long the model
       # took, and the finding counts. It is written even when the review failed, so a
       # broken run is legible from the Actions page instead of only in the logs.
+      #
       # The acknowledgement must not lie for long: once the review is finished (or failed)
       # the same comment is rewritten with the outcome and a link to the review comment.
       # Editing beats posting a second comment — a review thread that grows by one notice
@@ -327,14 +328,27 @@ jobs:
             --jq '[.comments[] | select(.author.login == "github-actions")
                    | select(.body | startswith("### AI review:") | not)][-1].url // ""' \
             2>/dev/null || true)
+          review_body=$(gh pr view "$PR" --json comments \
+            --jq '[.comments[] | select(.author.login == "github-actions")
+                   | select(.body | startswith("### AI review:") | not)][-1].body // ""' \
+            2>/dev/null || true)
           if [ -z "$review_url" ]; then
             review_line="no review comment — see the [run log](${RUN_URL})"
           else
             review_line="[read the review](${review_url})"
           fi
 
+          # Carry the verdict emoji into the status line so the outcome is visible without
+          # opening the review.
+          first_line=$(printf '%s' "$review_body" | head -1)
+          case "$first_line" in
+            *"❌"*) icon="❌" ;;
+            *"✅"*) icon="✅" ;;
+            *)      icon="" ;;
+          esac
+
           body=$(cat <<EOF
-          ### AI review: ${state}
+          ### AI review: ${state} ${icon}
 
           | | |
           | --- | --- |
@@ -370,22 +384,34 @@ jobs:
               | head -1 | grep -oE '[0-9]+' | head -1 || true
           }
 
-          # The review is a PR comment the agent posted, so read the newest one authored by
-          # the workflow. review.md is only a fallback: on the normal path it is the CLI's
-          # stdout, which is not the same text as the comment.
+          # The review is a PR comment the agent posted, so read the newest one that is not
+          # a status comment. review.md is only a fallback: on the normal path it is the
+          # CLI's stdout, which is not the same text as the comment.
           body=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.author.login == "github-actions")] | last | .body // ""' \
+            --jq '[.comments[] | select(.author.login == "github-actions")
+                   | select(.body | startswith("### AI review:") | not)] | last | .body // ""' \
             2>/dev/null || true)
           if [ -z "$body" ] && [ -s "$REVIEW_MD" ]; then
             body=$(cat "$REVIEW_MD")
           fi
 
-          if [ -z "$body" ]; then
-            status="no review"
-          elif printf '%s' "$body" | grep -qiE 'no (P1|findings)'; then
-            status="clean"
-          else
-            status="findings"
+          # The prompt requires the verdict emoji in the heading, so read it rather than
+          # re-deriving a verdict from prose. Fall back to the finding counts when an older
+          # review predates the emoji contract.
+          heading=$(printf '%s' "$body" | head -1)
+          case "$heading" in
+            *"❌"*) verdict="❌" ; status="blocking" ;;
+            *"✅"*) verdict="✅" ; status="passing" ;;
+            *)      verdict="" ; status="" ;;
+          esac
+          if [ -z "$verdict" ]; then
+            if [ -z "$body" ]; then
+              verdict="❔" ; status="no review"
+            elif printf '%s' "$body" | grep -qiE 'no (P1|findings)'; then
+              verdict="✅" ; status="passing"
+            else
+              verdict="❌" ; status="has findings"
+            fi
           fi
 
           p1=$(count_level "$body" P1)
@@ -393,11 +419,11 @@ jobs:
           p3=$(count_level "$body" P3)
 
           {
-            echo "## AI review"
+            echo "## AI review ${verdict}"
             echo
             echo "| | |"
             echo "| --- | --- |"
-            echo "| Status | ${status} |"
+            echo "| Verdict | ${status} |"
             echo "| Findings | P1 ${p1} · P2 ${p2} · P3 ${p3} |"
             echo "| Model | \`deepseek-v4.1-flash\` on Ollama |"
             echo "| Review time | ${REVIEW_SECONDS:-?} s |"

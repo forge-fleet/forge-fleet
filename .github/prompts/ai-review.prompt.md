@@ -40,15 +40,26 @@ The skill's rules apply unchanged. In CI they matter more, not less:
 
 ## Output shape
 
-```
-## AI review
+The **first line of the comment** is the verdict and nothing else. It must start with the
+emoji, so a reader sees the result without scrolling:
 
-<one line: verdict, and whether you found any P1>
+```
+## AI review ❌
+
+<one line: what is wrong, and how many P1s>
 
 <findings, ordered P1 -> P3, each with the rule it violates, the file and line, and impact>
 
 <what you could not verify>
 ```
 
-If the gate is green and you found nothing, say exactly that in two lines. A short, honest
-review is worth more than a long one padded with nits.
+| Emoji | When |
+| --- | --- |
+| `❌` | any P1, or the gate is red |
+| `✅` | no P1 and the gate is green |
+
+Use P2/P3-only findings with `✅` and say in the second line that they are non-blocking.
+Never use `⚠️` or any third state — two outcomes are what makes the marker scannable.
+
+If the gate is green and you found nothing, say exactly that in two lines, still behind `✅`.
+A short, honest review is worth more than a long one padded with nits.

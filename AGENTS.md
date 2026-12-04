@@ -110,7 +110,9 @@ change.
 
 [.github/workflows/ai-review.yml](.github/workflows/ai-review.yml) runs the
 [Reviewer agent](.github/agents/reviewer.agent.md) on a pull request and posts its findings as a
-comment. It is **advisory and must never become a required check**: a model that posts a wrong
+comment whose **first line is `## AI review` followed by `❌` or `✅`** — two outcomes only, so the
+verdict is scannable from the PR list. `❌` means a P1 or a red gate; `✅` means neither. It is
+**advisory and must never become a required check**: a model that posts a wrong
 finding cannot be allowed to block a merge, and a model that fails to run cannot be allowed to
 leave a required check pending. The deterministic gate above is what protects `main`.
 
