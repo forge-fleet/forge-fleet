@@ -5,7 +5,7 @@
 | **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **Date**         | 2026-12-04                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19 Reliability, data, and operations](../../SPEC.md#19-reliability-data-and-operations) · [§27 Contract status](../../SPEC.md#27-contract-status)                                                      |
-| **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage and outbox · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0022](0022-command-delivery-pull.md) command delivery pull · [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog)                                                                                                                   |
+| **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage and outbox · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0022](0022-command-delivery-pull.md) command delivery pull · [ADR-0025](0025-worker-registration-and-readiness.md) worker registration · [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog)                                                                                                                   |
 | **Verification** | [AgentEventTests](../../tests/unit/ForgeFleet.Contracts.Tests/AgentEventTests.cs) · [AgentEventEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentEventEndpointTests.cs) · [PostgresAgentEventStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresAgentEventStoreTests.cs) · [PostgresAgentRunStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresAgentRunStoreTests.cs) |
 
 ## Context
@@ -106,6 +106,15 @@ because the vocabulary has no name for it.** That narrowing is what [§27](../..
 and the AGENTS.md rule now say, so the promise matches the code rather than contradicting it. It is the
 one event an operator reading a stalled run's history would most want, so it is the leading candidate
 for the next vocabulary addition.
+
+Worker registration ([ADR-0025](0025-worker-registration-and-readiness.md)) is a **second** recorded
+gap of the same kind. `control_plane.workers` is written by its own transaction and appends nothing
+here, because this log is a per-run ordered stream and a worker belongs to no run; a synthetic run id or
+an invented name would be the silent substitution [§16.3](../../SPEC.md#163-steering-modes) forbids.
+`AgentEventNames` has no registration name, so none is emitted. That is stated in
+[§27](../../SPEC.md#27-contract-status) too, so the invariant is now: **every writer appends in its
+change's transaction except the `Starting → Pending` requeue and worker registration, neither of which
+has a vocabulary name in a stream it belongs to.**
 
 ### The event is written in the same transaction as the change it describes
 

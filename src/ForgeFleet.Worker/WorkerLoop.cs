@@ -1,3 +1,5 @@
+using ForgeFleet.Contracts.Lifecycle;
+
 namespace ForgeFleet.Worker;
 
 /// <summary>
@@ -13,6 +15,12 @@ namespace ForgeFleet.Worker;
 /// driven by the Control Plane's answers — it never infers that it still holds a run from a local
 /// timer.
 /// <para>
+/// The Worker registers before its first claim, because the Control Plane refuses a lease to a worker
+/// it cannot vouch for (ADR-0025). A registration that cannot be confirmed stops the Worker instead of
+/// letting it idle as if healthy. On shutdown it marks itself <c>Draining</c>, releases any lease, and
+/// deregisters, in that order. SPEC §19, ADR-0025.
+/// </para>
+/// <para>
 /// The cursor is the highest sequence this worker has acknowledged for the run. It is advanced only after
 /// the acknowledgement succeeds, so a crash between receiving and acknowledging re-offers the command
 /// rather than skipping it — at-least-once, as SPEC §16.4 asks and never exactly-once.
@@ -21,6 +29,7 @@ namespace ForgeFleet.Worker;
 public sealed class WorkerLoop(
     ILeaseClient leases,
     ICommandClient commands,
+    IWorkerClient workers,
     WorkerControlPlaneOptions options,
     TimeProvider timeProvider,
     ILogger<WorkerLoop> logger) : BackgroundService
@@ -32,6 +41,11 @@ public sealed class WorkerLoop(
             logger.LogInformation("Worker Controller started as {WorkerId}.", options.WorkerId);
         }
 
+        await RegisterAtStartupAsync(stoppingToken);
+
+        // Due at once, so the loop checks the registration before its first claim rather than trusting
+        // the startup answer for a whole interval. ADR-0025.
+        var nextRegistrationBeat = timeProvider.GetUtcNow();
         WorkerLease? held = null;
         var cursor = 0L;
 
@@ -39,6 +53,26 @@ public sealed class WorkerLoop(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                // Liveness of the registration is independent of holding a lease: an idle worker must
+                // stay ready to be offered one. A lost or unconfirmed registration is re-registered
+                // rather than assumed, and a Control Plane that says Draining ends the loop.
+                if (timeProvider.GetUtcNow() >= nextRegistrationBeat)
+                {
+                    var beat = await BeatRegistrationAsync(stoppingToken);
+                    if (beat is RegistrationBeatOutcome.Draining)
+                    {
+                        break;
+                    }
+
+                    if (beat is RegistrationBeatOutcome.Unavailable)
+                    {
+                        await DelayAsync(options.PollInterval, stoppingToken);
+                        continue;
+                    }
+
+                    nextRegistrationBeat = timeProvider.GetUtcNow() + options.HeartbeatInterval;
+                }
+
                 if (held is null)
                 {
                     held = await TryClaimAsync(stoppingToken);
@@ -67,17 +101,90 @@ public sealed class WorkerLoop(
         }
         finally
         {
-            // The release runs after cancellation, with a token that cannot cancel, so a stopping
-            // Worker does not leave a live lease that keeps the run from being claimed. SPEC §11.3.
-            if (held is not null)
+            await ShutdownAsync(held);
+        }
+    }
+
+    /// <summary>
+    /// Registers before the first claim and stops the Worker when the Control Plane will not confirm
+    /// it. Idling as healthy without a registration is the silent failure SPEC §19 LC-09 forbids: the
+    /// worker would look alive while being refused every claim. ADR-0025.
+    /// </summary>
+    private async Task RegisterAtStartupAsync(CancellationToken stoppingToken)
+    {
+        if (await workers.RegisterAsync(WorkerState.Ready, stoppingToken) is WorkerRegistrationOutcome.Registered)
+        {
+            if (logger.IsEnabled(LogLevel.Information))
             {
-                await leases.ReleaseAsync(held, CancellationToken.None);
-                if (logger.IsEnabled(LogLevel.Information))
-                {
-                    logger.LogInformation("Released lease {LeaseId} on shutdown.", held.LeaseId);
-                }
+                logger.LogInformation("Registered as {WorkerId}.", options.WorkerId);
+            }
+
+            return;
+        }
+
+        logger.LogError("Could not register with the Control Plane; refusing to start. SPEC §19 LC-09.");
+        throw new InvalidOperationException(
+            $"Worker '{options.WorkerId}' could not register with the Control Plane, so it must not start and pretend to take work (SPEC §19 LC-09).");
+    }
+
+    /// <summary>
+    /// Sends one registration heartbeat and reports whether the Worker should keep running. A heartbeat
+    /// the platform does not confirm is re-registered once; if that also fails, the caller waits and
+    /// asks again rather than taking work on an unconfirmed identity. A <c>Draining</c> answer ends the
+    /// loop, because a draining worker takes no new work (ADR-0025).
+    /// </summary>
+    private async Task<RegistrationBeatOutcome> BeatRegistrationAsync(CancellationToken stoppingToken)
+    {
+        var state = await workers.HeartbeatAsync(stoppingToken);
+
+        if (state is null)
+        {
+            var reRegistered = await workers.RegisterAsync(WorkerState.Ready, stoppingToken);
+            if (reRegistered is WorkerRegistrationOutcome.Refused)
+            {
+                logger.LogWarning("Registration heartbeat and re-registration both failed; taking no new work.");
+                return RegistrationBeatOutcome.Unavailable;
+            }
+
+            state = WorkerState.Ready;
+        }
+
+        if (state is WorkerState.Draining)
+        {
+            logger.LogInformation("Control Plane assigned Draining; stopping after releasing any lease.");
+            return RegistrationBeatOutcome.Draining;
+        }
+
+        if (state is WorkerState.Unready)
+        {
+            // Unready is the platform's verdict, not something this Worker can clear by asking again:
+            // it stops claiming and waits rather than re-registering itself Ready. SPEC §16.3, ADR-0025.
+            logger.LogWarning("Control Plane marked this worker Unready; taking no new work.");
+            return RegistrationBeatOutcome.Unavailable;
+        }
+
+        return RegistrationBeatOutcome.Ready;
+    }
+
+    /// <summary>
+    /// Marks the Worker draining, gives up any lease, then deregisters — with a token that cannot
+    /// cancel, so a stopping Worker does not leave a live lease or a ready registration behind.
+    /// SPEC §11.3, §19, ADR-0025.
+    /// </summary>
+    private async Task ShutdownAsync(WorkerLease? held)
+    {
+        await workers.RegisterAsync(WorkerState.Draining, CancellationToken.None);
+
+        if (held is not null)
+        {
+            await leases.ReleaseAsync(held, CancellationToken.None);
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation("Released lease {LeaseId} on shutdown.", held.LeaseId);
             }
         }
+
+        await workers.DeregisterAsync(CancellationToken.None);
     }
 
     /// <summary>

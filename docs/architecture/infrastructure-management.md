@@ -477,13 +477,15 @@ It is out of scope for this chart and is not simulated.
 
 Implement initially as `BackgroundService`s in the modular Worker process, and split out a separate
 privileged component wherever a trust boundary requires it — especially credential issuance and
-namespace provisioning. The Worker is currently a lease-only stub — it claims, renews, and releases a
-lease and creates nothing ([ADR-0021](../adr/0021-lease-lifecycle-and-expiry.md),
-[AGENTS.md](../../AGENTS.md)).
+namespace provisioning. The Worker registers, claims, renews, and releases a lease and creates nothing
+([ADR-0021](../adr/0021-lease-lifecycle-and-expiry.md),
+[ADR-0025](../adr/0025-worker-registration-and-readiness.md), [AGENTS.md](../../AGENTS.md)). The
+registration contract `WorkerRegistration` will write into exists ([§12.3](../../SPEC.md#123-control-plane-api--agent-runs));
+the reconciler that *drives* activation from observed state does not.
 
 | Reconciler             | Responsibilities                              |
 | ---------------------- | --------------------------------------------- |
-| WorkerRegistration     | Identity, heartbeat, capabilities, activation |
+| WorkerRegistration     | Identity, heartbeat, capabilities, activation — the **contract** exists (`/v1/workers/{id}`), the reconciler does not ([ADR-0025](../adr/0025-worker-registration-and-readiness.md)) |
 | WorkspaceReconciler    | Namespace/PVC/quota lifecycle                 |
 | AgentRunReconciler     | Jobs, supervision, finalization, cancellation |
 | EgressPolicyReconciler | Desired vs applied ACL and probes             |

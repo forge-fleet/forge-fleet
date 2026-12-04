@@ -1,3 +1,4 @@
+using ForgeFleet.Contracts.Lifecycle;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeFleet.Worker.Tests;
@@ -11,27 +12,29 @@ public sealed class WorkerLoopTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
 
-    private static WorkerControlPlaneOptions Options() => new()
+    private static WorkerControlPlaneOptions Options(TimeSpan? heartbeatInterval = null) => new()
     {
         BaseUrl = "http://control-plane.test",
         WorkerId = "worker-a",
         Token = "token",
         PollInterval = TimeSpan.FromSeconds(10),
-        HeartbeatInterval = TimeSpan.FromSeconds(15),
+        HeartbeatInterval = heartbeatInterval ?? TimeSpan.FromSeconds(15),
     };
 
     private static WorkerLease Lease() => new("lease-1", "run-1", 3, Now.AddSeconds(60));
 
     private static WorkerLoop CreateLoop(ILeaseClient client, out AutoAdvancingTimeProvider clock) =>
-        CreateLoop(client, new FakeCommandClient(), out clock);
+        CreateLoop(client, new FakeCommandClient(), new FakeWorkerClient(), out clock);
 
     private static WorkerLoop CreateLoop(
         ILeaseClient client,
         ICommandClient commands,
-        out AutoAdvancingTimeProvider clock)
+        IWorkerClient workers,
+        out AutoAdvancingTimeProvider clock,
+        TimeSpan? heartbeatInterval = null)
     {
         clock = new AutoAdvancingTimeProvider(Now);
-        return new WorkerLoop(client, commands, Options(), clock, NullLogger<WorkerLoop>.Instance);
+        return new WorkerLoop(client, commands, workers, Options(heartbeatInterval), clock, NullLogger<WorkerLoop>.Instance);
     }
 
     private static WorkerCommand Command(string id, long sequence) =>
@@ -130,7 +133,7 @@ public sealed class WorkerLoopTests
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Pulled(
             new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
-        var loop = CreateLoop(leases, commands, out _);
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
 
         await RunUntilAsync(loop, () => commands.Acknowledgements.Count >= 1);
 
@@ -151,7 +154,7 @@ public sealed class WorkerLoopTests
             new CommandPullOutcome.Pulled(
                 new CommandBatch([Command("cmd-1", 1), Command("cmd-2", 2)], NextSequence: 2, HasMore: false)));
 
-        var loop = CreateLoop(leases, commands, out _);
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
         await RunUntilAsync(loop, () => commands.PullCount >= 2);
 
         // The first pull starts at zero; the next carries the last acknowledged sequence, so a command
@@ -169,7 +172,7 @@ public sealed class WorkerLoopTests
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Fenced());
 
-        var loop = CreateLoop(leases, commands, out _);
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
         await RunUntilAsync(loop, () => leases.ClaimCount >= 2);
 
         // A fenced pull is the Control Plane saying this worker no longer holds the run; shutdown must
@@ -187,7 +190,7 @@ public sealed class WorkerLoopTests
         commands.Enqueue(new CommandPullOutcome.Pulled(
             new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
 
-        var loop = CreateLoop(leases, commands, out _);
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
         await RunUntilAsync(loop, () => commands.PullCount >= 2);
 
         // The acknowledgement did not record, so the cursor must stay behind the command: at-least-once
@@ -200,7 +203,7 @@ public sealed class WorkerLoopTests
     {
         var leases = new FakeLeaseClient();
         var commands = new FakeCommandClient();
-        var loop = CreateLoop(leases, commands, out _);
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
 
         await RunUntilAsync(loop, () => leases.ClaimCount >= 2);
 
@@ -230,5 +233,103 @@ public sealed class WorkerLoopTests
         // Three empty polls must have waited between them; a busy loop would leave this at zero and
         // burn a core while appearing healthy.
         Assert.True(clock.Waits >= 2, $"Expected at least two waits, saw {clock.Waits}.");
+    }
+
+    [Fact]
+    public async Task TheLoopRegistersBeforeItsFirstClaim()
+    {
+        var leases = new FakeLeaseClient();
+        var workers = new FakeWorkerClient();
+        leases.OnCall = workers.Sequence.Add;
+
+        var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _);
+
+        await RunUntilAsync(loop, () => leases.ClaimCount >= 1);
+
+        // A claim the platform would refuse is not a claim at all, so registration must come first, and
+        // the first registration is Ready. SPEC §19, ADR-0025.
+        var claim = workers.Sequence.IndexOf("claim");
+        var register = workers.Sequence.IndexOf("register:Ready");
+        Assert.True(register >= 0 && claim > register,
+            $"Expected register:Ready before the first claim, saw: {string.Join(", ", workers.Sequence)}");
+        Assert.Equal(WorkerState.Ready, workers.Registered[0]);
+    }
+
+    [Fact]
+    public async Task ARegistrationThatCannotBeConfirmed_StopsTheWorkerInsteadOfIdling()
+    {
+        var leases = new FakeLeaseClient();
+        var workers = new FakeWorkerClient { RegistrationOutcome = WorkerRegistrationOutcome.Refused };
+        var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _);
+
+        // Starting must fail rather than leave a process that looks healthy and claims nothing.
+        // The exception surfaces on the loop's own task because a BackgroundService's ExecuteAsync is
+        // what the host watches. SPEC §19 LC-09, ADR-0025.
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await loop.StartAsync(CancellationToken.None);
+            await (loop.ExecuteTask ?? Task.CompletedTask);
+        });
+
+        Assert.Equal(0, leases.ClaimCount);
+    }
+
+    [Fact]
+    public async Task OnShutdown_TheLoopDrainsReleasesItsLease_ThenDeregisters()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var workers = new FakeWorkerClient();
+        leases.OnCall = workers.Sequence.Add;
+
+        var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _);
+        await RunUntilAsync(loop, () => leases.Calls.Contains("heartbeat"));
+
+        // Drain first so the platform stops offering work, then give the lease back, then leave the
+        // registry. Any other order either keeps the run blocked or offers work to a departing worker.
+        // SPEC §11.3, §19, ADR-0025.
+        var drain = workers.Sequence.LastIndexOf("register:Draining");
+        var release = workers.Sequence.LastIndexOf("release");
+        var deregister = workers.Sequence.LastIndexOf("deregister");
+
+        Assert.True(drain >= 0 && release > drain && deregister > release,
+            $"Expected register:Draining then release then deregister, saw: {string.Join(", ", workers.Sequence)}");
+        Assert.Equal(1, workers.DeregisterCount);
+    }
+
+    [Fact]
+    public async Task WhenThePlatformMarksTheWorkerUnready_TheLoopTakesNoWork()
+    {
+        var leases = new FakeLeaseClient();
+        var workers = new FakeWorkerClient();
+        // The platform keeps answering Unready, as a real one would until an operator intervenes.
+        workers.HeartbeatDefault = WorkerState.Unready;
+        var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _, heartbeatInterval: TimeSpan.FromSeconds(1));
+
+        await RunUntilAsync(loop, () => workers.Sequence.Count(s => s == "heartbeat") >= 2);
+
+        // Unready is the platform's verdict and must not be cleared by re-registering; the loop simply
+        // stops claiming. SPEC §16.3, ADR-0025.
+        Assert.Equal(0, leases.ClaimCount);
+        Assert.DoesNotContain("register:Ready", workers.Sequence.Skip(1));
+    }
+
+    [Fact]
+    public async Task WhenThePlatformAssignsDraining_TheLoopStopsClaiming()
+    {
+        var leases = new FakeLeaseClient();
+        var workers = new FakeWorkerClient();
+        workers.Heartbeats.Enqueue(WorkerState.Draining);
+
+        // A short registration interval so the drain is observed before the first claim; otherwise the
+        // test would spend two poll cycles claiming before the platform had a chance to say no.
+        var loop = CreateLoop(leases, new FakeCommandClient(), workers, out _, heartbeatInterval: TimeSpan.FromSeconds(1));
+
+        await RunUntilAsync(loop, () => workers.Sequence.Contains("deregister"));
+
+        // A draining worker must not be given work, and must not keep asking for it once the platform
+        // has said so. SPEC §19, ADR-0025.
+        Assert.Equal(0, leases.ClaimCount);
+        Assert.Equal(1, workers.DeregisterCount);
     }
 }

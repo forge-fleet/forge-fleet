@@ -25,6 +25,7 @@ if (options.HeartbeatInterval <= TimeSpan.Zero || options.PollInterval <= TimeSp
 
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHttpClient<IWorkerClient, ControlPlaneWorkerClient>();
 builder.Services.AddHttpClient<ILeaseClient, ControlPlaneLeaseClient>();
 builder.Services.AddHttpClient<ICommandClient, ControlPlaneCommandClient>();
 builder.Services.AddHostedService<WorkerLoop>();

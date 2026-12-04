@@ -19,6 +19,12 @@ public sealed class FakeLeaseClient : ILeaseClient
 
     public int ClaimCount { get; private set; }
 
+    /// <summary>
+    /// An optional observer, so a test can record lease calls into the same ordered log as the
+    /// registration calls and prove their relative order.
+    /// </summary>
+    public Action<string>? OnCall { get; set; }
+
     public void Enqueue(params LeaseAcquisition[] claims)
     {
         foreach (var claim in claims)
@@ -30,6 +36,7 @@ public sealed class FakeLeaseClient : ILeaseClient
     public Task<LeaseAcquisition> ClaimAsync(CancellationToken cancellationToken)
     {
         Calls.Add("claim");
+        OnCall?.Invoke("claim");
         ClaimCount++;
 
         var answer = _claims.Count > 0 ? _claims.Dequeue() : new LeaseAcquisition.NothingAvailable();
@@ -44,6 +51,7 @@ public sealed class FakeLeaseClient : ILeaseClient
         CancellationToken cancellationToken)
     {
         Calls.Add("heartbeat");
+        OnCall?.Invoke("lease-heartbeat");
         return Task.FromResult<(LeaseCallOutcome, DateTimeOffset?)>(
             (HeartbeatOutcome, lease.ExpiresAt.AddSeconds(15)));
     }
@@ -51,6 +59,7 @@ public sealed class FakeLeaseClient : ILeaseClient
     public Task<bool> ReleaseAsync(WorkerLease lease, CancellationToken cancellationToken)
     {
         Calls.Add("release");
+        OnCall?.Invoke("release");
         Released.Add(lease);
         return Task.FromResult(ReleaseResult);
     }

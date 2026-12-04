@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261204154319_AgentEventLog";
+    public override string LastMigrationId => "20261204202329_WorkerRegistration";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -296,6 +296,35 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RunId", "EndedAt");
 
                 b.ToTable("leases", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.WorkerRecord", b =>
+            {
+                b.Property<string>("WorkerId")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string[]>("Capabilities")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.Property<long?>("EgressPolicyRevision")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset>("LastHeartbeatAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("RegisteredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("State")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.HasKey("WorkerId");
+
+                b.ToTable("workers", "control_plane");
             });
 #pragma warning restore 612, 618
     }
