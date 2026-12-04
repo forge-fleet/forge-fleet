@@ -109,5 +109,5 @@ public sealed class FakeProviderClient : IProviderClient
     public static int MaxOutputTokensOf(ProviderRequest request) =>
         request.Body.GetProperty("max_completion_tokens").GetInt32();
 
-    public static JsonElement CloneBody(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    public static JsonElement CloneBody(string json) => JsonElement.Parse(json);
 }

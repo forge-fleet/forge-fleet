@@ -25,7 +25,7 @@ public sealed class CommandSaveRaceBarrier(int participants) : SaveChangesInterc
         {
             // Both callers reach this line only after their own read, so neither can have seen the
             // other's write. Then they may proceed, and the database decides which one lost.
-            _barrier.SignalAndWait(ReleaseTimeout);
+            _barrier.SignalAndWait(ReleaseTimeout, cancellationToken);
         }
 
         return ValueTask.FromResult(result);

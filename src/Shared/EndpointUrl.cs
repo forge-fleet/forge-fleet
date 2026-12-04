@@ -29,9 +29,10 @@ public static class EndpointUrl
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
 
-        // A trailing slash turns the base into a directory so the relative path is appended.
+        // A trailing separator turns the base into a directory so the relative path is appended.
         // Without it, RFC 3986 resolution would drop the base's final segment.
-        var container = new Uri(baseUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var separator = Path.AltDirectorySeparatorChar;
+        var container = new Uri($"{baseUrl.TrimEnd(separator)}{separator}", UriKind.Absolute);
         return new Uri(container, relativePath);
     }
 }
