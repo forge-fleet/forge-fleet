@@ -8,32 +8,41 @@ metadata:
 # Project manager
 
 The job is to turn [SPEC.md](../../../SPEC.md) and the current code into a small, ordered set of
-issues whose first line of defense is evidence. A plan that says "build the Worker" without naming
-the file that does not exist is not a plan, it is a wish.
+issues. Each issue is a **user story with acceptance criteria**, and every field GitHub can carry —
+type, milestone, label, project, priority — and every blocking edge is set on the issue itself. An
+issue is a ticket, not an essay: it says who wants what and how we will know it arrived.
 
 This skill covers three things and refuses a fourth:
 
 1. **Decide** what is next, from the spec and the code.
-2. **Write** each issue so an implementer can start without re-deriving the design.
-3. **Order** the issues with GitHub's native dependencies, so a blocked ticket is visibly blocked.
+2. **Write** each issue as a user story whose acceptance criteria an implementer can work against.
+3. **Order** the issues with milestones and GitHub's native dependencies, so the graph shows what is
+   blocked and where it sits.
 4. It does not decide *what* to build — that is the SPEC's job. If the spec does not say it, the skill
    proposes a SPEC edit rather than inventing a requirement inside an issue.
 
 ## Hard rules
 
-1. **Cite the code, not the noun.** Every claim that something is missing carries the command or the
-   file that proves it. "`grep -rn \": IAgentRuntime\" src` returns nothing" is evidence; "the adapter
-   is not done" is not.
-2. **Do not over-claim status.** [§27](../../../SPEC.md#27-contract-status) is the single place that
+1. **A user story, not a rationale.** The body opens with
+   `As a <role>, I want <capability>, so that <value>` and continues with acceptance criteria. There is
+   no "Why this is next" section and no argument for priority. If the work is next, the milestone and
+   the dependency edge already say so; a paragraph restating them is stale the moment one of them
+   changes.
+2. **Evidence lives in the acceptance criterion, not in an argument.** A claim that something is
+   missing is still worth proving — name the endpoint, state transition, or file the criterion
+   exercises. "`IAgentRuntime` returns an explicit capability refusal" is a criterion; "the adapter
+   layer is a declaration with no implementation" is a preamble nobody needs.
+3. **Do not over-claim status.** [§27](../../../SPEC.md#27-contract-status) is the single place that
    says what exists. An issue may make a `PoC` row true; it does not get to call a row `Implemented`
    because the issue was filed.
-3. **Never fabricate a link.** Every relative link resolves from the file's own directory, every
+4. **Never fabricate a link.** Every relative link resolves from the file's own directory, every
    `SPEC.md#anchor` matches the generated heading anchor, and every `#N` issue reference points to an
    issue that exists.
-4. **No dependency that is only a preference.** See [Blocking vs ordering](#blocking-vs-ordering). A
-   wrong block serializes work that could have run in parallel and hides the real critical path.
-5. **Re-verify a dependency after you add it.** The API returning `201` is not proof the graph is
-   what you meant; list it back and read it.
+5. **No dependency that is only a preference.** See [Blocking](#blocking). A wrong block serializes
+   work that could have run in parallel and hides the real critical path.
+6. **Set every field the issue view shows.** A story with an empty type, milestone, or relationship is
+   an unfinished ticket. See [Fields](#fields-the-issue-view-is-the-ticket).
+7. **Re-verify what you set.** The command exiting `0` is not proof; read the issue back and compare.
 
 ## Reading the repository before writing anything
 
@@ -51,73 +60,94 @@ Reading is the expensive phase, so read in this order and stop when the design i
 
 Then answer, in one sentence each, before writing a ticket:
 
-- **What is impossible today because this is missing?** Name the component that cannot reach a state,
-  or the transition that is unreachable.
-- **What would prove it afterwards?** A test, a gate, a request that now returns a different answer.
-  If nothing would prove it, the issue is too vague to file.
+- **Who is the user, and what do they want?** Pick one role from [SPEC §9](../../../SPEC.md#9-roles-and-authorization)
+  (`Owner`, `PM`, `Developer`, `QA`, `Worker`) or [§2](../../../SPEC.md#2-users) (the
+  solopreneur, the platform engineer, the small team). "The platform" is not a role.
+- **What would prove the story arrived?** A test, a gate, a request that now returns a different
+  answer. If nothing would prove it, the acceptance criteria are too vague to file.
 - **What is the smallest version that is still honest?** Cut the parts that need a cluster, a
-  provider, or an adapter that does not exist, and say they are cut.
+  provider, or an adapter that does not exist, and list them in *Out of scope*.
 
 ## Issue anatomy
 
-The repository already has a shape that works; match it rather than inventing a template. Recent
-examples: [#20](https://github.com/forge-fleet/forge-fleet/issues/20),
-[#23](https://github.com/forge-fleet/forge-fleet/issues/23),
-[#31](https://github.com/forge-fleet/forge-fleet/issues/31).
+Every issue body has three parts: the story, the criteria, then what is excluded. Nothing else goes
+in the body — ordering belongs in the dependency graph, and status belongs in
+[§27](../../../SPEC.md#27-contract-status).
 
 ````markdown
-## Why this is next
+## User story
 
-The gap, with evidence. Quote the state that is unreachable, the grep that returns nothing, the
-§27 row that admits it. Link every file, ADR, and SPEC section the claim depends on.
+As a **<role>**, I want **<capability>**, so that **<value the role gets>**.
 
-## Scope
+## Acceptance criteria
 
-What the issue builds. Name the types, endpoints, and files, because "implement the Worker" is not
-a scope. Put shared invariants in Contracts, I/O in the host project
-([AGENTS.md](../../../AGENTS.md) "When adding a feature").
+- [ ] <an observable outcome — a status code, a state transition, an event, a negative control>
+- [ ] <the second one; each must fail before the change and pass after it>
+- [ ] <name the test file or class where the check will live, when it is not obvious>
 
-## Acceptance
+## Out of scope
 
-Checks that would fail without the change and pass with it. Prefer the observable — an HTTP status,
-a state transition, an event, a negative-control assertion — over "code exists".
-
-## Out of scope — say so in the PR
-
-The parts a reader will assume are included. Stating them keeps §27 honest and stops the PR
-description from claiming more than the diff.
+- <what a reader will assume is included, and is not — stated so the PR cannot claim it>
 ````
+
+That is the whole body. A short paragraph above the story is acceptable only when the capability is
+unfamiliar enough that the role and value are not self-explanatory — one or two sentences, not a
+justification.
+
+**Write criteria an implementer can turn into tests without asking a question.** "Supports steering"
+is not a criterion. "A steer whose mode the adapter lacks returns `DeliveryStatus.Rejected` with a
+capability error, and the adapter's queue log stays empty" is.
+
+**Prefer the observable over "code exists".** The repository's own gate is the model: a build, a
+status code, an event readable from `GET …/events`, an assertion that a negative control stays empty.
 
 Write the body to a file and pass `--body-file`; a heredoc containing backticks and `$` is a shell
 injection waiting to happen.
 
-```bash
-gh issue create --title "<area>: <observable outcome>" --body-file /tmp/issue.md --label enhancement
-```
+## Fields the issue view is the ticket
 
-The title names the outcome, not the activity: "Worker: create the per-attempt namespace …" beats
-"Workspace work". The prefix is the owning project (`Control Plane`, `Gateway`, `Worker`,
-`Supervisor`, `Egress`), which is what makes `gh issue list` readable.
+The issue view carries more than a title and a body. Every field below is visible on the ticket, so a
+blank one is an unfinished job — set it at creation, not "later" ([GitHub issue fields](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work)).
+
+| Field | How | Rule |
+| --- | --- | --- |
+| **Title** | `--title` | `<Area>: <observable outcome>`. The area is the owning project (`Control Plane`, `Gateway`, `Worker`, `Supervisor`, `Egress`, `Docs`) so `gh issue list` is readable. Outcome, not activity: "Worker: create the per-attempt namespace …" beats "Workspace work". |
+| **Type** | `--type` | One of the repository's issue types (`Task`, `Bug`, `Feature` — [the repository's issue types](https://docs.github.com/en/issues/tracking-your-work-with-issues/configuring-issues/managing-issue-types-in-an-organization)). Use `Feature` for new capability, `Bug` for a defect with a reproduction, `Task` for a chore. Never leave it empty. |
+| **Milestone** | `--milestone` | The roadmap milestone from [§21](../../../SPEC.md#21-roadmap) that this story completes ([milestones docs](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work)). A story that belongs to no milestone is not planned; either find its milestone or say why it is untracked in the report back. |
+| **Labels** | `--label` | At least one label (`enhancement`, `bug`, `documentation`). `enhancement` is the default for a `Feature`. |
+| **Project** | `--project` | Add to the board the team tracks ([Projects](https://docs.github.com/en/issues/planning-and-tracking-with-projects)). Requires the `project` scope — if `gh` refuses, say so rather than silently skipping the field. |
+| **Priority** | `gh project item-edit --field Priority --value P1` | Set on the project item, because GitHub stores priority as a project field, not an issue field. If the board has no `Priority` field, say so and leave it for the board owner rather than inventing a label. Read the option names with `gh project field-list` before writing one — a value the field does not offer is rejected, and a field that does not exist is a silent no-op. |
+| **Parent / sub-issue** | `--parent`, `--add-sub-issue` | Use when the work is a slice of a larger epic. Omit when it stands alone. |
+| **Relationships** | `--blocked-by`, `--blocking` | See [Blocking](#blocking). This replaces any prose "Blocked by" section. |
+
+`gh issue create` and `gh issue edit` set type, milestone, label, and project directly
+(`gh issue create --help`); priority and single-select project fields need
+`gh project item-edit --url <issue> --field Priority --value P1`. Read the board's actual field names
+with `gh project field-list <number> --owner <org>` before writing one — a wrong field name is a
+silent no-op.
 
 Delete the `/tmp/issue-*.md` files afterwards; the issue body is the artefact, not the file.
 
-## Dependencies
+## Blocking
 
-### Blocking vs ordering
+A blocking edge is the only ordering mechanism. There is no "Order" paragraph and no prose list of
+what must come first — they duplicate the graph and go stale.
 
-Only two relationships exist, and confusing them is the most common planning error.
+There is one edge to get right and one way to get it wrong, and confusing them is the most common
+planning error.
 
 | Relationship | Meaning | Use it when |
 | --- | --- | --- |
 | **Blocked by** (native dependency) | The blocked issue cannot be *finished* until the blocker is closed: the result would be wrong, or it cannot be tested | A genuine prerequisite — a type it consumes does not exist, an endpoint it calls is absent, a state it observes is unreachable |
-| **Ordering / related** (prose in the body) | Read this first; shares context; would conflict in the same files | A preference, a hint, or a shared refactor |
+| **Nothing** | The two issues can be written, reviewed, and merged in either order | A preference, a hint, or a shared refactor. Say it in the session report, not on the ticket |
 
 A block is a claim about the *implementation*, not about attention. Ask: **if I finished the blocked
 issue today, with the blocker still open, would the result be correct and testable?**
 
-- If yes → it is not blocked. Write an "Order" note in prose and move on. The two tickets can be
-  written, reviewed, and even merged in either order.
-- If no → it is blocked, and the reason belongs in the issue body, not only in GitHub's sidebar.
+- If yes → it is not blocked. File it with no edge. The two tickets can be written, reviewed, and even
+  merged in either order.
+- If no → it is blocked, and the acceptance criterion that depends on the blocker says so. The sidebar
+  shows the edge; the criterion shows why, because that is where an implementer will read it.
 
 Signs you are over-blocking:
 
@@ -130,12 +160,15 @@ will accept the second edge and leave both stuck.
 
 ### The API
 
-GitHub exposes issue dependencies as REST resources under the issue
+`gh issue create` and `gh issue edit` take the relationship directly — `--blocked-by` / `--blocking`,
+which accept a number or a URL. Use those first; they are the whole job.
+
+Behind them GitHub exposes issue dependencies as REST resources under the issue
 ([docs](https://docs.github.com/en/rest/issues/issue-dependencies)). The relationship is one
 directional edge: **"issue X is blocked by issue Y"** is a row on X, and it reads as "Y blocks X" on
 Y. There is no second edge to create — you only ever add `blocked_by` to the blocked issue.
 
-Three endpoints are all this skill needs:
+Use the REST form for a batch or a script (`gh` 2.106 has no `gh issue dependency` subcommand):
 
 | Operation | Request |
 | --- | --- |
@@ -143,8 +176,6 @@ Three endpoints are all this skill needs:
 | List what X blocks | `GET /repos/{owner}/{repo}/issues/{X}/dependencies/blocking` |
 | Add "X is blocked by Y" | `POST /repos/{owner}/{repo}/issues/{X}/dependencies/blocked_by` with `{"issue_id": <Y's database id>}` |
 | Remove that edge | `DELETE /repos/{owner}/{repo}/issues/{X}/dependencies/blocked_by/{Y's database id}` |
-
-> `gh` 2.106 has no `gh issue dependency` subcommand. Use `gh api`.
 
 **The body takes the issue's database `id`, not its number, and not its `node_id`.** Three identifiers
 exist and only one is accepted. `gh issue view 34 --json id` returns the GraphQL **node id**
@@ -222,28 +253,45 @@ Compare it against the graph you intended, edge by edge. A block you meant to ad
 invisible in every later view; a block you added by accident serializes work silently.
 
 GitHub renders these as "Blocked by" in the issue sidebar and on the Projects board, so the plan is
-legible without a prose dependency list that goes stale. Prose is still required for **why** — put the
-reason in the issue body, because the sidebar shows only the link.
+legible without a prose dependency list that goes stale. A criterion that depends on the blocker says
+why, in the acceptance list; the sidebar shows only the link.
 
 ## Worked example
 
-The five issues filed after M1's lease and delivery work, and the reasoning behind each edge:
+Issue [#34](https://github.com/forge-fleet/forge-fleet/issues/34) — the Supervisor and its fake
+runtime adapter — shows the shape. Its body is the story, then the criteria:
 
-| Issue | Relationship | Why the edge is real |
-| --- | --- | --- |
-| [#30](https://github.com/forge-fleet/forge-fleet/issues/30) Worker registration | blocked by nothing; blocks #33 | First: a worker must exist as a row before work can be attributed to it |
-| [#31](https://github.com/forge-fleet/forge-fleet/issues/31) attempt credential | blocks #32 | The run cannot be terminated correctly until terminating also revokes the credential |
-| [#32](https://github.com/forge-fleet/forge-fleet/issues/32) deadline reconciler | blocked by #31; blocks #33, #34 | Terminal states must be reachable before cleanup or the Supervisor can observe them |
-| [#33](https://github.com/forge-fleet/forge-fleet/issues/33) workspace reconciler | blocked by #30, #32 | Acts only for a leased run under its own identity, and deletes on a terminal state |
-| [#34](https://github.com/forge-fleet/forge-fleet/issues/34) fake runtime adapter | blocked by #32 | The `Starting → Running` report and the terminal path it lands on |
+> **As a** platform engineer, **I want** a supervisor process whose runtime adapter contract is proven
+> with a deterministic fake, **so that** capability refusal, command application, and
+> `Starting → Running` are verified before a real engine can hide a bug in them.
+>
+> ```markdown
+> ## Acceptance criteria
+>
+> - [ ] Claim → start the fake adapter → report running → `GET /v1/agent-runs/{id}` shows `Running`.
+> - [ ] A steer in a mode the fake lacks returns `DeliveryStatus.Rejected` with a capability error,
+>       the delivery ends `Failed`, and the adapter's queue log is empty (no `Enqueue` fallback).
+> - [ ] `CommandApplied` is emitted only after a real `Applied` report, with `Source = Observed`.
+> - [ ] `WorkerLoop` no longer reports a constant `applied: false`; its tests assert the hand-over.
+> - [ ] A Supervisor that cannot reach the Control Plane fails closed at startup (LC-09).
+>
+> ## Out of scope
+>
+> - The Copilot SDK adapter and a real model call.
+> - Job/Pod creation and checkpointing.
+> - Mutual TLS on the Controller ↔ Supervisor channel.
+> ```
 
-Note what is **not** blocked: #34 is not blocked by #31 or #33. The first version proves the adapter
-contract with a fake and neither calls the Gateway nor runs in a Pod, so neither is a prerequisite to
-finishing it. Blocking it on them would have described the *eventual* path rather than this issue's,
-and would have hidden that #32 is the real critical path.
+The milestone and the `blocked by` edge carry the ordering; the body does not argue for it. #34 is
+blocked by [#32](https://github.com/forge-fleet/forge-fleet/issues/32) because `Starting → Running` is
+only worth reaching if the run can then leave `Running` — that fact appears as the *second* sentence of
+the first criterion, where an implementer cannot miss it. It is **not** blocked by #31 or #33, because
+the first version neither calls the Gateway nor runs in a Pod; a block on either would describe the
+eventual path, not this story.
 
 ## Reporting back
 
-Give the ordered set, one line each, with the evidence that made it next and its blockers. Keep the
-detail in the issues. Say explicitly which candidates were rejected and why — a plan that lists five
-items without saying what it left out cannot be reviewed.
+Give the ordered set, one line each: the story's role and outcome, its milestone, and its blockers.
+Keep the detail in the issues. Say explicitly which candidates were rejected and why — a plan that
+lists five items without saying what it left out cannot be reviewed — and confirm that each filed
+issue has its type, milestone, labels, and at least one edge or a stated "none".
