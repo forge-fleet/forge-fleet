@@ -65,7 +65,7 @@ public sealed class AgentCommand
         AgentCommandType.Steer or AgentCommandType.Pause or AgentCommandType.Resume
             or AgentCommandType.Checkpoint or AgentCommandType.RequestStatus => state.AcceptsOrdinarySteering(),
         // A budget change is validated against consumed budget and outstanding
-        // reservations by the server, not by this predicate. SPEC §16.9.
+        // reservations by the server, not by this predicate. SPEC §16.2, §16.5.
         AgentCommandType.ExtendBudget => state.AcceptsOrdinarySteering(),
         _ => false,
     };

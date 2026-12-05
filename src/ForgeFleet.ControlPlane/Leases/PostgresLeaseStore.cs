@@ -62,11 +62,11 @@ public sealed class PostgresLeaseStore : ILeaseStore
         }
         catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
         {
-            // The run row lock does not exclude every event writer. A rejected command submission
-            // never updates agent_runs, so it takes neither the row lock nor the version token and
-            // can insert the per-run sequence this claim already read. Losing that race is an
-            // ordinary retry (ADR-0023): roll back and claim again, which re-reads the run and takes
-            // a fresh sequence. A second collision is surfaced rather than looped on.
+            // The run row lock is taken by every command submission now, so a submission cannot race
+            // this claim for the run's sequence. A collision can still come from another lease
+            // operation that appends to the run's stream in its own transaction. Losing that race is an
+            // ordinary retry (ADR-0023): roll back and claim again, which re-reads the run and takes a
+            // fresh sequence. A second collision is surfaced rather than looped on.
             db.ChangeTracker.Clear();
             LogSequenceCollision(ex, workerId);
 

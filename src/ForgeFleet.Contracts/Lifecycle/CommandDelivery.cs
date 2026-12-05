@@ -43,7 +43,7 @@ public sealed class CommandDelivery
 
     private static readonly Dictionary<CommandDeliveryStatus, CommandDeliveryStatus[]> Allowed = new()
     {
-        [CommandDeliveryStatus.Accepted] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed],
+        [CommandDeliveryStatus.Accepted] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed, CommandDeliveryStatus.Superseded],
         // Delivered -> Delivered is a redelivery: a worker that lost the response asks again and the
         // same row is handed over as a retry, which is what at-least-once means. SPEC §16.4.
         [CommandDeliveryStatus.Delivered] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Acknowledged, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed],
@@ -52,6 +52,9 @@ public sealed class CommandDelivery
         [CommandDeliveryStatus.Applied] = [],
         [CommandDeliveryStatus.Expired] = [],
         [CommandDeliveryStatus.Failed] = [CommandDeliveryStatus.Delivered],
+        // A superseded command is terminal in both directions: it was never handed over, and the
+        // higher-precedence command that overtook it has already ordered the run not to continue.
+        [CommandDeliveryStatus.Superseded] = [],
     };
 
     public static bool CanAdvance(CommandDeliveryStatus from, CommandDeliveryStatus to) =>

@@ -73,6 +73,13 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             command.Property(c => c.RejectionReason).HasConversion<string>().HasMaxLength(48);
             command.Property(c => c.ResultingState).HasConversion<string>().HasMaxLength(32);
 
+            // The budget extension is part of the instruction: a reused idempotency key with different
+            // limits must not replay the original decision. SPEC §16.4.
+            command.Property(c => c.ExtensionInputTokenLimit);
+            command.Property(c => c.ExtensionOutputTokenLimit);
+            command.Property(c => c.ExtensionRequestLimit);
+            command.Property(c => c.ExtensionMaxConcurrentRequests);
+
             // The sequence is a per-run stream, so it is unique within a run, not globally.
             command.HasIndex(c => new { c.RunId, c.Sequence }).IsUnique();
 

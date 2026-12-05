@@ -14,4 +14,12 @@ public enum CommandDeliveryStatus
     Rejected,
     Expired,
     Failed,
+
+    /// <summary>
+    /// A command that was accepted but can never be handed over because a higher-precedence command
+    /// ended the run first — a <c>Finalize</c> queued while <c>Running</c> that a <c>Kill</c> overtook
+    /// before it was delivered (SPEC §9.1, §16.2). Terminal: unlike <see cref="Failed"/> it is never
+    /// retried, because the worker must not perform finalization work on a run that was killed.
+    /// </summary>
+    Superseded,
 }

@@ -102,6 +102,62 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
             type => type == ForgeFleet.Contracts.Events.AgentEventNames.CommandDelivered);
     }
 
+    [Fact]
+    public async Task FinalizeSupersededByKill_IsNotDelivered_AndMintsNoCredential()
+    {
+        // Finalize is accepted while Running (run -> Finalizing). Before the worker polls, Kill is
+        // accepted (run -> Terminating) and revokes the credentials that exist. The queued Finalize
+        // must not then be handed over, because it would mint a finalization credential on a killed
+        // run — the exact hole SPEC §16.2 "Kill = immediate access revocation" forbids. SPEC §9.1.
+        await using var db = await CreateDbContextAsync();
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-stale-finalize", Now);
+        var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
+        commandRecord.Type = AgentCommandType.Finalize;
+        var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
+        run.State = AgentRunState.Terminating;
+        await db.SaveChangesAsync();
+
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = new PostgresCommandDeliveryStore(db, NullLogger<PostgresCommandDeliveryStore>.Instance, gateway);
+
+        var pull = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(PullRequest(lease), Now, CancellationToken.None));
+
+        Assert.Empty(pull.Batch.Commands);
+        Assert.Empty(gateway.Calls);
+
+        var delivery = await db.CommandDeliveries.AsNoTracking().SingleAsync(d => d.CommandId == command.CommandId);
+        Assert.Equal(CommandDeliveryStatus.Superseded, delivery.Status);
+        Assert.Equal("StaleAfterTermination", delivery.Result);
+
+        // The superseded command is terminal in the pull too: it is never re-offered.
+        var second = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(PullRequest(lease), Now.AddSeconds(1), CancellationToken.None));
+        Assert.Empty(second.Batch.Commands);
+        Assert.Empty(gateway.Calls);
+    }
+
+    [Fact]
+    public async Task FinalizeInFinalizing_StillDeliversCredential()
+    {
+        await using var db = await CreateDbContextAsync();
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-still-finalizing", Now);
+        var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
+        commandRecord.Type = AgentCommandType.Finalize;
+        var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
+        run.State = AgentRunState.Finalizing;
+        await db.SaveChangesAsync();
+
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = new PostgresCommandDeliveryStore(db, NullLogger<PostgresCommandDeliveryStore>.Instance, gateway);
+
+        var pull = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(PullRequest(lease), Now, CancellationToken.None));
+
+        Assert.Equal("test-finalization-token", Assert.Single(pull.Batch.Commands).FinalizationCredential!.Token);
+        Assert.Single(gateway.Calls);
+    }
+
     /// <summary>
     /// Creates a run, claims it, moves it to <c>Running</c>, and submits one steer — all through the
     /// stores the endpoints call, so the epoch under test is the one the claim minted.

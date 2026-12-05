@@ -28,6 +28,16 @@ public sealed class CommandRecord
     /// <summary>Stored as a JSON array: the closed enum set is stable and never queried by element.</summary>
     public List<FinalizationAction> FinalizationActions { get; set; } = [];
 
+    /// <summary>
+    /// The requested budget increase, when this is an <c>ExtendBudget</c> command. Persisted so a
+    /// reused idempotency key with different limits is recognized as a different instruction rather
+    /// than replayed as if it were the original (SPEC §16.4). Null for every other command type.
+    /// </summary>
+    public long? ExtensionInputTokenLimit { get; set; }
+    public long? ExtensionOutputTokenLimit { get; set; }
+    public int? ExtensionRequestLimit { get; set; }
+    public int? ExtensionMaxConcurrentRequests { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
 
@@ -62,6 +72,10 @@ public sealed class CommandRecord
         Message = command.Message,
         GracePeriodTicks = command.GracePeriod?.Ticks,
         FinalizationActions = [.. command.FinalizationActions],
+        ExtensionInputTokenLimit = command.BudgetExtension?.InputTokenLimit,
+        ExtensionOutputTokenLimit = command.BudgetExtension?.OutputTokenLimit,
+        ExtensionRequestLimit = command.BudgetExtension?.RequestLimit,
+        ExtensionMaxConcurrentRequests = command.BudgetExtension?.MaxConcurrentRequests,
         CreatedAt = command.CreatedAt,
         ExpiresAt = command.ExpiresAt,
         Status = result switch
@@ -89,6 +103,13 @@ public sealed class CommandRecord
         Message = Message,
         GracePeriod = GracePeriodTicks is { } ticks ? TimeSpan.FromTicks(ticks) : null,
         FinalizationActions = [.. FinalizationActions],
+        BudgetExtension = ExtensionInputTokenLimit is { } input
+            ? new BudgetExtension(
+                input,
+                ExtensionOutputTokenLimit!.Value,
+                ExtensionRequestLimit!.Value,
+                ExtensionMaxConcurrentRequests!.Value)
+            : null,
         CreatedAt = CreatedAt,
         ExpiresAt = ExpiresAt,
     };

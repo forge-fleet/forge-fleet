@@ -43,9 +43,10 @@ public sealed class PostgresCommandDeliveryStore(
         }
         catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
         {
-            // A command submission for the same run can read the same next event sequence between
-            // this pull's read and its write, because submission does not hold the run row. Nothing
-            // committed, so the pull is retried once against the winner's history. ADR-0023.
+            // A command submission holds the same run row lock this pull takes, so the two serialize
+            // rather than race the sequence. A collision can still arise from a writer that appends
+            // to the run's stream without that lock (a lease expiry ending in another transaction);
+            // the retry re-reads the winner's history. ADR-0023.
             db.ChangeTracker.Clear();
             LogSequenceCollision(ex, request.RunId);
 
@@ -96,10 +97,10 @@ public sealed class PostgresCommandDeliveryStore(
         var delivered = new List<PulledCommand>(Math.Min(candidates.Count, request.Max));
         var nextSequence = request.AfterSequence;
 
-        // One sequence read per transaction. The run row is locked above, which excludes the other
-        // *run* writers but not a command submission — that one may take the same number and, because
-        // its batch inserts the event before updating agent_runs, can even deadlock against this pull.
-        // Both shapes are retried by the caller of PullOnceAsync. SPEC §16.11, ADR-0023.
+        // One sequence read per transaction. The run row is locked above, and a command submission
+        // takes the same lock, so the two serialize instead of competing for the sequence. A writer
+        // that does not take the lock (another lease operation ending a different run's lease) can
+        // still collide; that is retried by the caller of PullOnceAsync. SPEC §16.11, ADR-0023.
         var eventSequence = candidates.Count == 0
             ? 0
             : await AgentEventLog.NextSequenceAsync(db, request.RunId, cancellationToken);
@@ -310,7 +311,8 @@ public sealed class PostgresCommandDeliveryStore(
                 && !db.CommandDeliveries.Any(d => d.CommandId == c.CommandId
                     && (d.Status == CommandDeliveryStatus.Applied
                         || d.Status == CommandDeliveryStatus.Rejected
-                        || d.Status == CommandDeliveryStatus.Expired)))
+                        || d.Status == CommandDeliveryStatus.Expired
+                        || d.Status == CommandDeliveryStatus.Superseded)))
             // One extra row distinguishes "the batch was full" from "that was everything".
             .OrderBy(c => c.Sequence)
             .Take(request.Max + 1)
@@ -363,12 +365,14 @@ public sealed class PostgresCommandDeliveryStore(
 
         var delivery = record.ToDomain();
 
-        // The submitter's window is enforced on every hand-over, not only the first. A command past
-        // its ExpiresAt is reported Expired and never delivered again, so a window cannot be outlived
-        // by a redelivery loop. SPEC §16.4.
-        if (command.IsExpired(context.Now))
+        // Expired and stale-Finalize are terminal decisions that never hand the command over. A Finalize
+        // queued while Running is stale once the run has moved past Finalizing — a Kill in particular,
+        // which is "immediate access revocation" (SPEC §16.2, §9.1). Handing it over would mint a
+        // finalization credential on a run the operator ended. The run row is locked for this pull, so
+        // this state is current.
+        if (TerminalOutcome(context, command) is { } terminal)
         {
-            if (delivery.TryAdvance(CommandDeliveryStatus.Expired, context.Now))
+            if (delivery.TryAdvance(terminal.Status, context.Now, terminal.Result, terminal.ErrorCode))
             {
                 record.Apply(delivery);
                 WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, context.Request.LeaseId, delivery, context.Now, ref eventSequence);
@@ -386,38 +390,7 @@ public sealed class PostgresCommandDeliveryStore(
             return eventSequence;
         }
 
-        MintedCredential? finalizationCredential = null;
-        if (command.Type == AgentCommandType.Finalize && delivery.Attempt == 1)
-        {
-            try
-            {
-                finalizationCredential = await gateway.MintAsync(
-                    context.Run.AttemptId,
-                    GrantScope.Finalization,
-                    context.CancellationToken);
-            }
-            catch (Exception ex) when (ex is HttpRequestException
-                || ex is TaskCanceledException && !context.CancellationToken.IsCancellationRequested)
-            {
-                throw new LifecycleGatewayUnavailableException(
-                    "The LLM Gateway could not mint the finalization credential for Worker delivery.",
-                    ex);
-            }
-
-            if (finalizationCredential is null)
-            {
-                throw new LifecycleGatewayUnavailableException(
-                    "The LLM Gateway refused to mint the finalization credential for Worker delivery.");
-            }
-
-            // Metadata is safe to persist; the opaque token is carried only by this response and
-            // never copied to a run, command, or event row.
-            context.Run.CredentialExpiresAt = finalizationCredential.ExpiresAt;
-            context.Run.CredentialRequestLimit = finalizationCredential.RequestLimit;
-            context.Run.CredentialMaxConcurrentRequests = finalizationCredential.MaxConcurrentRequests;
-            context.Run.CredentialInputTokenLimit = finalizationCredential.InputTokenLimit;
-            context.Run.CredentialOutputTokenLimit = finalizationCredential.OutputTokenLimit;
-        }
+        var finalizationCredential = await MintFinalizationCredentialAsync(context, command, delivery);
 
         record.Apply(delivery);
         WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, context.Request.LeaseId, delivery, context.Now, ref eventSequence);
@@ -432,6 +405,80 @@ public sealed class PostgresCommandDeliveryStore(
         AgentRunRecord Run,
         DateTimeOffset Now,
         CancellationToken CancellationToken);
+
+    private readonly record struct TerminalDelivery(
+        CommandDeliveryStatus Status,
+        string? Result,
+        string? ErrorCode);
+
+    /// <summary>
+    /// A terminal outcome that must not hand the command over, or <see langword="null"/> when it should
+    /// proceed. An expired command is <c>Expired</c>; a <c>Finalize</c> whose run has left
+    /// <c>Finalizing</c> (a queued finalize overtaken by <c>Kill</c>) is <c>Superseded</c>, so it can never
+    /// mint a credential or run on a killed run. SPEC §16.2, §16.4, §9.1.
+    /// </summary>
+    private static TerminalDelivery? TerminalOutcome(HandOverContext context, AgentCommand command)
+    {
+        if (command.IsExpired(context.Now))
+        {
+            return new TerminalDelivery(CommandDeliveryStatus.Expired, null, null);
+        }
+
+        if (command.Type == AgentCommandType.Finalize && context.Run.State != AgentRunState.Finalizing)
+        {
+            return new TerminalDelivery(
+                CommandDeliveryStatus.Superseded,
+                "StaleAfterTermination",
+                nameof(CommandRejectionReason.NotAcceptableInCurrentState));
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Mints the finalization credential for the first delivery of a <c>Finalize</c> on a run that is
+    /// still <c>Finalizing</c>, and records the safe metadata on the run row. The raw token is returned
+    /// only in this batch; it is never persisted. SPEC §15.2, ADR-0018.
+    /// </summary>
+    private async Task<MintedCredential?> MintFinalizationCredentialAsync(
+        HandOverContext context,
+        AgentCommand command,
+        CommandDelivery delivery)
+    {
+        if (command.Type != AgentCommandType.Finalize || delivery.Attempt != 1)
+        {
+            return null;
+        }
+
+        MintedCredential? credential;
+        try
+        {
+            credential = await gateway.MintAsync(
+                context.Run.AttemptId,
+                GrantScope.Finalization,
+                context.CancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException
+            || ex is TaskCanceledException && !context.CancellationToken.IsCancellationRequested)
+        {
+            throw new LifecycleGatewayUnavailableException(
+                "The LLM Gateway could not mint the finalization credential for Worker delivery.",
+                ex);
+        }
+
+        if (credential is null)
+        {
+            throw new LifecycleGatewayUnavailableException(
+                "The LLM Gateway refused to mint the finalization credential for Worker delivery.");
+        }
+
+        context.Run.CredentialExpiresAt = credential.ExpiresAt;
+        context.Run.CredentialRequestLimit = credential.RequestLimit;
+        context.Run.CredentialMaxConcurrentRequests = credential.MaxConcurrentRequests;
+        context.Run.CredentialInputTokenLimit = credential.InputTokenLimit;
+        context.Run.CredentialOutputTokenLimit = credential.OutputTokenLimit;
+        return credential;
+    }
 
     /// <summary>
     /// Writes the event for one delivery transition in the same transaction as the row. The caller
@@ -456,6 +503,8 @@ public sealed class PostgresCommandDeliveryStore(
             CommandDeliveryStatus.Applied => (AgentEventNames.CommandApplied, "Applied"),
             CommandDeliveryStatus.Failed => (AgentEventNames.CommandFailed, "Failed"),
             CommandDeliveryStatus.Expired => (AgentEventNames.CommandFailed, "Expired"),
+            // Superseded is reported as a failure: the command was accepted but will never run.
+            CommandDeliveryStatus.Superseded => (AgentEventNames.CommandFailed, "Superseded"),
             _ => (null, string.Empty),
         };
 
