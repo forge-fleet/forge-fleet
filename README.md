@@ -1,0 +1,291 @@
+# Forge Fleet
+
+**Self-hosted, Kubernetes-native execution platform for autonomous software engineering teams.**
+
+Forge Fleet is not another coding agent. It is the control plane that *runs* existing agents —
+Copilot CLI and friends — inside bounded, disposable environments, and governs what they may
+spend, reach, and change. Bring your own agent, your own model, your own Kubernetes.
+
+|                   |                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| **Status**        | Early. Skeleton plus the M0 proof of concept — see [what actually runs](#what-runs-today).  |
+| **Specification** | [SPEC.md](SPEC.md) — the source of truth for every requirement, invariant, and contract.    |
+| **Decisions**     | [docs/adr](docs/adr/README.md) — architecture decision records, superseded never rewritten. |
+| **License**       | [Apache-2.0](LICENSE).                                                                      |
+
+---
+
+## Why it exists
+
+An autonomous agent running with the same credentials, network access, and lifetime as a human
+developer is an unbounded risk: it can spend an unknown amount on a model, reach any host it likes,
+and never stop. Forge Fleet makes every work attempt a **bounded unit**:
+
+- **Bounded authority** — an attempt gets short-lived, scope-limited credentials, never a provider
+  key and never a cluster admin.
+- **Bounded spend** — the [§15](SPEC.md#15-llm-gateway-and-budget-accounting) gateway reserves budget
+  *before* forwarding, reconciles actual usage after, and treats unknown usage as spend rather than
+  as free.
+- **Bounded egress** — every packet out of the cluster passes a deny-by-default proxy with a compiled
+  allowlist per [egress profile](docs/egress-profiles.md).
+- **Bounded lifetime** — a lease, a deadline, and a hard-kill path that does not depend on the model
+  cooperating.
+- **Human ownership** — the owner merges. The platform prepares and verifies; it never ships to
+  production and cannot widen its own trust boundaries.
+
+## How a task flows
+
+Each step names its actor and whether a human gate applies
+([SPEC §5](SPEC.md#5-core-value-scenario)).
+
+```mermaid
+flowchart TB
+    A["Intake — issue or Telegram"] --> B["Plan — PM agent"]
+    B --> C{"Plan changes<br/>acceptance criteria?"}
+    C -- "yes — human gate" --> D["Owner approves revision"]
+    C -- "no" --> E
+    D --> E["Schedule — worker takes a lease"]
+
+    subgraph DEV["Dev attempt — fresh namespace, own credentials"]
+        direction LR
+        F["Agent works<br/>build · test · logs"] --> G["Push branch<br/>open PR"]
+    end
+
+    E --> F
+    G --> H["QA attempt — separate creds, exact SHA"]
+    H --> I["Report — observed evidence, not claims"]
+    I --> J{"Owner decision"}
+    J -- merge --> K["Done"]
+    J -- rework --> L["New task revision"]
+    L --> E
+```
+
+Everything the report shows is **observed by the platform** — build and test results, the QA verdict
+bound to a commit SHA, denied egress attempts, token usage — because an agent's own status message is
+never proof that anything happened ([§8](SPEC.md#8-trust-boundaries)).
+
+Underneath, a run moves through a closed state machine. Anything not in this table is rejected, and a
+lease that expires before any work began requeues the *same* run at a higher fencing epoch rather than
+burning the attempt ([§11.2](SPEC.md#112-agentrun), [§11.3](SPEC.md#113-leases-and-fencing)).
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    [*] --> Pending
+    Pending --> Starting: lease claimed
+    Starting --> Pending: lease lapsed, no work done
+    Starting --> Running
+    Running --> Pausing: Pause
+    Pausing --> Paused: safe point confirmed
+    Paused --> Running: Resume
+    Running --> Finalizing: complete / soft limit / cancel
+    Paused --> Finalizing: Finalize / cancel
+    Finalizing --> Terminating: grace expired
+    Running --> Terminating: hard limit / Kill
+    Paused --> Terminating: hard limit / Kill
+    Terminating --> Checkpointing: workspace available
+    Terminating --> Finished: no checkpoint possible
+    Checkpointing --> Finished: saved / failed / timeout
+    Finished --> [*]
+```
+
+Outcome (`Completed`, `BudgetExceeded`, `Cancelled`, `Killed`, `Failed`, `Lost`) and cleanup status are
+stored separately from the state, so a run can be `Finished` while its namespace deletion is still
+retrying.
+
+## Architecture
+
+Two hosts and one cluster. The cloud host is plain .NET processes plus PostgreSQL; everything
+Kubernetes lives in a single K3s cluster. The only path between them is a connection the worker opens
+**outbound** — the cloud never dials into the cluster ([§6](SPEC.md#6-system-context)).
+
+```mermaid
+flowchart TB
+    subgraph CLOUD["Cloud host — trusted"]
+        CP["Control API + scheduler<br/>ASP.NET Core"]
+        PG[("PostgreSQL<br/>state · event log")]
+        LLMG["LLM Gateway<br/>budgets · reservations"]
+        BRK["Credential broker<br/>GitHub App tokens"]
+        CP --- PG
+        CP --- LLMG
+        CP --- BRK
+    end
+
+    subgraph K3S["K3s cluster — Linux VM"]
+        subgraph PLAT["platform — trusted"]
+            WC["Worker controller"]
+            WAPI["Workspace API"]
+            PXY["Egress proxy"]
+            REG[("Registry")]
+        end
+        subgraph WS["ws-per-attempt — untrusted"]
+            AGT["Agent pod<br/>Copilot CLI · gh · git"]
+            BLD["Builder job<br/>rootless BuildKit"]
+        end
+        WC --> AGT
+        WC --> BLD
+        AGT --> WAPI
+        AGT --> PXY
+    end
+
+    WC -. "mTLS · outbound only" .-> CP
+    AGT -. "attempt token" .-> LLMG
+    PXY -. "allowlisted domains" .-> INTERNET(["Internet"])
+```
+
+Outside its own namespace an agent's pod may reach **only** the LLM Gateway, the Workspace API, the
+egress proxy, and its own test services. It has no route to the Control API, no route to PostgreSQL,
+no kubeconfig, and no provider key — and every external request it makes is filtered by the proxy.
+
+## Core components
+
+| Component                  | Where          | Responsibility                                                                                    |
+| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                               |
+| `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.      |
+| `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, pulls and acknowledges commands, drains and deregisters on shutdown.   |
+| `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                              |
+| `ForgeFleet.Workspace.Cli` | Cluster        | Agent-facing CLI. *(stub)*                                                                        |
+| `ForgeFleet.Integrations`  | Cloud          | GitHub App JWT → short-lived, allowlisted installation tokens.                                    |
+| `ForgeFleet.Contracts`     | Shared library | Domain model, state machine, budget arithmetic, adapter interface. No I/O, no package references. |
+
+## What runs today
+
+This repository is a **skeleton plus the M0 proof of concept**. The specification describes the whole
+platform; the table below is the honest snapshot, kept in sync with
+[SPEC §27](SPEC.md#27-contract-status) and [M0 evidence](docs/m0-poc.md).
+
+| Area                | State                                                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                            |
+| Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed. |
+| LLM Gateway         | **PoC** — non-streaming `POST /v1/chat/completions` proxy, reservations, finalization credential, usage records. No streaming.                                      |
+| Worker              | **PoC** — register → claim → heartbeat → pull → drain → release → deregister. Creates no Job and applies no command.                                                |
+| GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                    |
+| Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                              |
+| Deployment          | **P1 foundation only** — Helm namespaces, Pod Security, quotas, default-deny networking, and an asserted egress chart. Nothing is deployed or verified.             |
+| Workspace API / CLI | Stub.                                                                                                                                                               |
+
+What the M0 gates did and did not demonstrate is recorded in [docs/m0-poc.md](docs/m0-poc.md) — read it
+before assuming a real provider or a real GitHub installation was exercised.
+
+## Getting started
+
+### Prerequisites
+
+- .NET SDK **11.0.100** or later (pinned in [global.json](global.json)).
+- Docker — for the local PostgreSQL and the Testcontainers-backed integration tests.
+
+K3s is **not** needed for the current skeleton or the M0 checks.
+
+### Build, test, format
+
+```bash
+dotnet build ForgeFleet.sln -warnaserror
+dotnet test  ForgeFleet.sln
+dotnet format ForgeFleet.sln --verify-no-changes
+```
+
+All three must be clean; CI runs exactly these, plus a changed-files analyzer gate. Build output goes
+to `artifacts/`.
+
+### Run it locally
+
+```bash
+docker compose up -d                      # PostgreSQL 18 on port 54318
+cd src/ForgeFleet.ControlPlane && dotnet run
+```
+
+Development uses locally issued JWTs; create one from the project directory and pass it as a bearer
+token:
+
+```bash
+cd src/ForgeFleet.ControlPlane
+dotnet user-jwts create --name local-operator \
+  --audience forgefleet-control-plane --valid-for 1h
+```
+
+Then create a run against `http://localhost:5031`, start the Worker with a token whose subject is its
+own worker id, and watch a lease get claimed at epoch 1. The full walkthrough — worker token, gateway
+grants, and GitHub App configuration — is in [docs/dev-setup.md](docs/dev-setup.md).
+
+To see only the analyzer findings your change introduced, the way your IDE shows them:
+
+```bash
+./scripts/ci/check-analyzers.sh            # diffs against origin/main
+```
+
+### M0 proof-of-concept checks
+
+Docker only; no cluster and no credentials:
+
+```bash
+./scripts/m0/verify-multiarch.sh          # gateway image for amd64 + arm64
+./scripts/m0/verify-buildkit-sandbox.sh   # rootless builder + isolation assertions
+./scripts/m0/check-base-images.sh         # have the digest pins drifted?
+```
+
+### Local cluster
+
+```bash
+make vm-create     # Lima VM with Ubuntu + K3s on Apple Silicon
+make kubeconfig    # install the forgefleet kubectl context
+make doctor        # verify VM, arch, disk, memory, K3s
+```
+
+See [docs/guides/local-macos-k3s.md](docs/guides/local-macos-k3s.md).
+
+## Repository layout
+
+```
+src/ForgeFleet.Contracts       domain model and invariants (no I/O)
+src/ForgeFleet.ControlPlane    run API, leases, commands, events
+src/ForgeFleet.LlmGateway      budget enforcement and metering
+src/ForgeFleet.Worker          lease holder inside the cluster
+src/ForgeFleet.Workspace.Api   fixed-template workspace operations (stub)
+src/ForgeFleet.Workspace.Cli   agent-facing CLI (stub)
+src/ForgeFleet.Integrations    GitHub App token minting
+images/                        gateway and BuildKit sandbox PoC images
+charts/                        Helm charts: platform foundation, egress proxy
+deploy/                        EgressProfile CRD and profile catalogue
+infrastructure/local/          Lima VM config and nftables egress
+docs/                          ADRs, architecture, guides, threat model
+tests/unit/                    xUnit suites, one per host project
+```
+
+## Documentation map
+
+| Start here                                                                                       | For                                                                         |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| [SPEC.md](SPEC.md)                                                                               | Every requirement, invariant, and contract. **Authoritative.**              |
+| [docs/adr](docs/adr/README.md)                                                                   | Why the code is shaped this way, decision by decision.                      |
+| [docs/dev-setup.md](docs/dev-setup.md)                                                           | Building, running, and configuring each host locally.                       |
+| [docs/m0-poc.md](docs/m0-poc.md)                                                                 | What the PoC actually proved, and what it did not.                          |
+| [docs/security/threat-model.md](docs/security/threat-model.md)                                   | Threat model, trust boundaries, and which controls are still design only.   |
+| [docs/egress-profiles.md](docs/egress-profiles.md)                                               | How outbound access is catalogued and enforced.                             |
+| [docs/architecture/infrastructure-management.md](docs/architecture/infrastructure-management.md) | Cluster installation, GitOps, and ownership.                                |
+| [AGENTS.md](AGENTS.md)                                                                           | How work is done here: build gate, non-negotiable rules, design principles. |
+
+## Roadmap
+
+| Stage  | Gate                                                                                                 |
+| ------ | ---------------------------------------------------------------------------------------------------- |
+| **M0** | PoC: Copilot BYOK through the gateway, `gh` App token, cross-architecture images, BuildKit sandbox.  |
+| **M1** | Worker, namespace lifecycle, first agent image, lease/cancel, logs — one Job completes reproducibly. |
+| **M2** | Workspace CLI, context store, BuildKit, registry, services, deployment.                              |
+| **M3** | Egress profiles, LLM reservations, hard limits, security regressions, browser.                       |
+| **M4** | PM/Dev/QA roles, GitHub issues and PRs, Telegram, durable workflow and recovery.                     |
+| **M5** | Helm quickstart, examples, AMD64/ARM64 CI, docs, threat model, v0.1 release.                         |
+
+Estimates and acceptance criteria are in [SPEC §21](SPEC.md#21-roadmap) and
+[§20](SPEC.md#20-acceptance-criteria). They are a planning hypothesis, not a promise.
+
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) first — it is the working agreement for humans and agents alike. In short:
+find the requirement ID in the spec, put shared vocabulary in `ForgeFleet.Contracts` with tests, keep
+I/O in the host project, and do not claim a capability works unless something tests it.
+
+## License
+
+[Apache-2.0](LICENSE). "Forge Fleet" is a working title and has not been trademark-checked.
