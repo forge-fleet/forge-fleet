@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The command operations the Worker performs on the run it leases. An interface so the loop's cursor,
@@ -11,12 +11,13 @@ public interface ICommandClient
     Task<CommandPullOutcome> PullAsync(WorkerLease lease, long afterSequence, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Reports that a command was received (<c>Acknowledged</c>) or that the adapter applied it
-    /// (<c>Applied</c>), under the lease and epoch the command was delivered on. SPEC §16.4.
+    /// Reports what happened to a delivered command under the lease and epoch it was handed over on: received
+    /// (<c>Acknowledged</c>), applied by the adapter (<c>Applied</c>), or failed with the adapter's error code.
+    /// The caller decides from the adapter's answer, never from a constant. SPEC §12.3, §16.4.
     /// </summary>
     Task<CommandAcknowledgementOutcome> AcknowledgeAsync(
         WorkerLease lease,
         string commandId,
-        bool applied,
+        CommandReport report,
         CancellationToken cancellationToken);
 }

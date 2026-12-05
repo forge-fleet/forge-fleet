@@ -341,6 +341,55 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task ACommandAppliedReport_WritesCommandApplied_Observed_AndARefusalWritesCommandFailed()
+    {
+        var (runId, leaseId, epoch, commandId, _) = await SetupAsync();
+        await PullAsync(runId, leaseId, epoch, afterSequence: 0);
+
+        // The adapter's confirmation, reported straight after the hand-over; only an Applied report may produce
+        // CommandApplied; a refusal is CommandFailed with its code. SPEC §16.3, §16.4.
+        var applied = await AcknowledgeAsync(runId, commandId, new { leaseId, leaseEpoch = epoch, status = "Applied" });
+        Assert.Equal(HttpStatusCode.OK, applied.StatusCode);
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var appliedEvent = await db.AgentEvents.SingleAsync(e => e.Type == Contracts.Events.AgentEventNames.CommandApplied);
+
+        // The Supervisor's report is the platform's observation, never an agent's claim promoted to state.
+        Assert.Equal(Contracts.Events.AgentEventSource.Observed, appliedEvent.Source);
+        Assert.True(appliedEvent.ToDomain().IsAuthoritative);
+    }
+
+    [Fact]
+    public async Task ARuntimeRefusal_WritesCommandFailed_WithTheAdaptersCode()
+    {
+        var (runId, leaseId, epoch, commandId, _) = await SetupAsync();
+        await PullAsync(runId, leaseId, epoch, afterSequence: 0);
+
+        var failed = await AcknowledgeAsync(runId, commandId, new
+        {
+            leaseId,
+            leaseEpoch = epoch,
+            status = "Failed",
+            errorCode = "UnsupportedDeliveryMode",
+            result = "This runtime does not support steering mode 'Immediate'.",
+        });
+        Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var failureEvent = await db.AgentEvents.SingleAsync(e => e.Type == Contracts.Events.AgentEventNames.CommandFailed);
+        Assert.Equal(Contracts.Events.AgentEventSource.Observed, failureEvent.Source);
+        Assert.Contains("\"status\":\"Failed\"", failureEvent.PayloadJson);
+        Assert.Contains("UnsupportedDeliveryMode", failureEvent.PayloadJson);
+
+        // No CommandApplied was written for a refused command.
+        Assert.DoesNotContain(
+            await db.AgentEvents.Select(e => e.Type).ToListAsync(),
+            type => type == Contracts.Events.AgentEventNames.CommandApplied);
+    }
+
+    [Fact]
     public async Task AnAcknowledgementFromAStaleEpoch_Is409_AndDoesNotAdvanceTheDelivery()
     {
         var (runId, leaseId, epoch, commandId, _) = await SetupAsync();

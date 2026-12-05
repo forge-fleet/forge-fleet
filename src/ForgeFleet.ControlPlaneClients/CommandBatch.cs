@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// One pull's answer, as the Worker holds it. An empty <see cref="Commands"/> is the ordinary "nothing

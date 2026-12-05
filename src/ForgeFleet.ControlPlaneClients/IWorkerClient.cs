@@ -1,6 +1,6 @@
 using ForgeFleet.Contracts.Lifecycle;
 
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The registration operations the Worker performs. An interface so the loop's register-before-claim

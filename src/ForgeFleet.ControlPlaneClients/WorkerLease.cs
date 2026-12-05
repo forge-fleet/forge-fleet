@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// A granted lease, as the Worker needs it. Deliberately not <c>Contracts.Lease</c>: the Worker only
@@ -11,4 +11,5 @@ public sealed record WorkerLease(
     long LeaseEpoch,
     DateTimeOffset ExpiresAt,
     string? AttemptToken = null,
-    string AttemptId = "");
+    string AttemptId = "",
+    string TaskId = "");

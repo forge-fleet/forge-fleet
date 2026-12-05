@@ -1,0 +1,133 @@
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
+using ForgeFleet.Supervisor;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace ForgeFleet.Supervisor.Tests;
+
+/// <summary>
+/// The Supervisor's command handling: a mode the adapter does not advertise is refused with an explicit capability
+/// error, an applied instruction is reported <c>Applied</c>, and a refusal is reported <c>Failed</c> with a code. The
+/// distinction is what keeps the reported status honest rather than a constant. SPEC §12.3, §16.3, LC-02.
+/// </summary>
+public sealed class AgentSupervisorTests
+{
+    private static (AgentSupervisor Supervisor, FakeAgentRuntime Runtime) Create()
+    {
+        var runtime = new FakeAgentRuntime();
+        return (new AgentSupervisor(runtime, NullLogger<AgentSupervisor>.Instance), runtime);
+    }
+
+    private static RuntimeCommand Steer(DeliveryMode mode) => new()
+    {
+        CommandId = "cmd-1",
+        RunId = "run-1",
+        Type = AgentCommandType.Steer,
+        Mode = mode,
+        Message = "Use PostgreSQL.",
+    };
+
+    private static AgentRunAssignment Assignment() => new()
+    {
+        RunId = "run-1",
+        TaskId = "task-1",
+        AttemptId = "attempt-1",
+        LeaseEpoch = 1,
+    };
+
+    [Fact]
+    public async Task Start_ConfirmsTheRunStarted_AndReportsAccepted()
+    {
+        var (supervisor, _) = Create();
+
+        var report = await supervisor.StartAsync(Assignment(), CancellationToken.None);
+
+        Assert.True(report.Started);
+        Assert.Null(report.ErrorCode);
+    }
+
+    [Fact]
+    public async Task AnUnsupportedDeliveryMode_IsRefused_WithTheCapabilityError_AndNothingIsQueued()
+    {
+        var (supervisor, runtime) = Create();
+        await supervisor.StartAsync(Assignment(), CancellationToken.None);
+
+        var application = await supervisor.DispatchAsync("run-1", Steer(DeliveryMode.Immediate), CancellationToken.None);
+
+        Assert.Equal(CommandApplicationOutcome.Refused, application.Outcome);
+        Assert.Equal(RuntimeErrorCodes.UnsupportedDeliveryMode, application.ErrorCode);
+        Assert.True(application.IsPermanentRefusal);
+        Assert.Empty(runtime.QueuedInstructions());
+    }
+
+    [Fact]
+    public async Task ASupportedSteer_IsApplied()
+    {
+        var (supervisor, runtime) = Create();
+        await supervisor.StartAsync(Assignment(), CancellationToken.None);
+
+        var application = await supervisor.DispatchAsync("run-1", Steer(DeliveryMode.Enqueue), CancellationToken.None);
+
+        Assert.Equal(CommandApplicationOutcome.Applied, application.Outcome);
+        Assert.Single(runtime.QueuedInstructions());
+    }
+
+    [Fact]
+    public async Task ACommandForARunWithNoSession_IsRefused_RatherThanStartingOneImplicitly()
+    {
+        var (supervisor, _) = Create();
+
+        var application = await supervisor.DispatchAsync("run-unknown", Steer(DeliveryMode.Enqueue), CancellationToken.None);
+
+        Assert.Equal(CommandApplicationOutcome.Refused, application.Outcome);
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, application.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(AgentCommandType.Pause)]
+    [InlineData(AgentCommandType.Resume)]
+    [InlineData(AgentCommandType.Checkpoint)]
+    [InlineData(AgentCommandType.Finalize)]
+    [InlineData(AgentCommandType.Cancel)]
+    public async Task ACommandTheSupervisorDoesNotApply_IsRefusedWithAnErrorCode_NotSilentlyApplied(
+        AgentCommandType type)
+    {
+        var (supervisor, _) = Create();
+        await supervisor.StartAsync(Assignment(), CancellationToken.None);
+
+        var command = new RuntimeCommand
+        {
+            CommandId = "cmd-2",
+            RunId = "run-1",
+            Type = type,
+            Mode = DeliveryMode.Enqueue,
+        };
+
+        var application = await supervisor.DispatchAsync("run-1", command, CancellationToken.None);
+
+        // Applied means the adapter confirmed applying the instruction. A command with no adapter path is Failed with
+        // a code, never reported as applied on a guess. SPEC §16.3.
+        Assert.Equal(CommandApplicationOutcome.Refused, application.Outcome);
+        Assert.Equal(RuntimeErrorCodes.UnsupportedCommand, application.ErrorCode);
+        Assert.True(application.IsPermanentRefusal);
+    }
+
+    [Fact]
+    public async Task RequestStatus_IsApplied_BecauseTheAdapterAnswered()
+    {
+        var (supervisor, _) = Create();
+        await supervisor.StartAsync(Assignment(), CancellationToken.None);
+
+        var status = new RuntimeCommand
+        {
+            CommandId = "cmd-3",
+            RunId = "run-1",
+            Type = AgentCommandType.RequestStatus,
+            Mode = DeliveryMode.Enqueue,
+        };
+
+        var application = await supervisor.DispatchAsync("run-1", status, CancellationToken.None);
+
+        Assert.Equal(CommandApplicationOutcome.Applied, application.Outcome);
+    }
+}

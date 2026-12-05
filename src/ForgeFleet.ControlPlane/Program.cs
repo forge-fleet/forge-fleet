@@ -98,6 +98,10 @@ builder.Services
         "ControlPlane:Lease:LeaseDuration must be positive, or every granted lease would be born lapsed.");
 builder.Services.AddScoped<ILeaseStore, PostgresLeaseStore>();
 
+// The Supervisor reports that the runtime is up, which is the only caller of Starting -> Running. It writes no
+// event: the per-run vocabulary has no name for "the runtime started" (ADR-0029). SPEC §11.2, §11.3.
+builder.Services.AddScoped<IRunStartStore, PostgresRunStartStore>();
+
 // A worker is a row, not just a token subject: it registers, heartbeats, and can be refused work.
 // A lease claim is gated on that readiness, so the platform never offers a run to a worker it cannot
 // vouch for. SPEC §10, §19, ADR-0025.
@@ -149,6 +153,7 @@ app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
 app.MapWorkerEndpoints();
 app.MapLeaseEndpoints();
+app.MapRunStartEndpoints();
 app.MapCommandDeliveryEndpoints();
 app.MapAgentRunEventEndpoints();
 app.MapWorkspaceEndpoints();

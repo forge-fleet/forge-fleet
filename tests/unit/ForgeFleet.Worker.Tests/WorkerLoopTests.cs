@@ -37,8 +37,28 @@ public sealed class WorkerLoopTests
         return new WorkerLoop(client, commands, workers, Options(heartbeatInterval), clock, NullLogger<WorkerLoop>.Instance);
     }
 
+    private static WorkerLoop CreateLoop(
+        ILeaseClient client,
+        ICommandClient commands,
+        IWorkerClient workers,
+        Contracts.Runtime.IAgentCommandDispatcher dispatcher,
+        out AutoAdvancingTimeProvider clock)
+    {
+        clock = new AutoAdvancingTimeProvider(Now);
+        return new WorkerLoop(
+            client,
+            commands,
+            workers,
+            Options(),
+            clock,
+            NullLogger<WorkerLoop>.Instance,
+            workspaces: null,
+            dispatcher);
+    }
+
     private static WorkerCommand Command(string id, long sequence) =>
         new(id, "run-1", sequence, Contracts.Lifecycle.AgentCommandType.Steer, Attempt: 1);
+
 
     /// <summary>
     /// Runs the loop until <paramref name="until"/> holds, then stops it the way the host would.
@@ -137,11 +157,53 @@ public sealed class WorkerLoopTests
 
         await RunUntilAsync(loop, () => commands.Acknowledgements.Count >= 1);
 
-        // Nothing applies a command yet, so the honest status is Acknowledged. Reporting Applied would
-        // claim an adapter confirmation that does not exist. SPEC §12.3, §16.4.
+        // With no dispatcher configured nothing can apply a command, so the honest status is Acknowledged.
+        // Reporting Applied would claim an adapter confirmation that does not exist. SPEC §12.3, §16.4.
         var acknowledged = Assert.Single(commands.Acknowledgements);
         Assert.Equal("cmd-1", acknowledged.CommandId);
-        Assert.False(acknowledged.Applied);
+        Assert.Equal(CommandDeliveryStatus.Acknowledged, acknowledged.Report.Status);
+    }
+
+    [Fact]
+    public async Task APulledCommand_IsHandedToTheAdapter_AndReportedApplied_WhenItConfirms()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var commands = new FakeCommandClient();
+        commands.Enqueue(new CommandPullOutcome.Pulled(
+            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+        var dispatcher = new FakeDispatcher();
+        dispatcher.Enqueue(Contracts.Runtime.CommandApplication.Applied());
+
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), dispatcher, out _);
+        await RunUntilAsync(loop, () => commands.Acknowledgements.Count >= 1);
+
+        // The hand-over happened, and the report is the adapter's confirmation rather than a constant. SPEC §12.3.
+        var offered = Assert.Single(dispatcher.Dispatched);
+        Assert.Equal("cmd-1", offered.CommandId);
+        var report = Assert.Single(commands.Acknowledgements);
+        Assert.Equal(Contracts.Lifecycle.CommandDeliveryStatus.Applied, report.Report.Status);
+    }
+
+    [Fact]
+    public async Task ARefusedCommand_IsReportedFailed_WithTheAdaptersErrorCode()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var commands = new FakeCommandClient();
+        commands.Enqueue(new CommandPullOutcome.Pulled(
+            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+        var dispatcher = new FakeDispatcher();
+        dispatcher.Enqueue(Contracts.Runtime.CommandApplication.Refused("UnsupportedDeliveryMode", "no immediate"));
+
+        var loop = CreateLoop(leases, commands, new FakeWorkerClient(), dispatcher, out _);
+        await RunUntilAsync(loop, () => commands.Acknowledgements.Count >= 1);
+
+        // A refusal is Failed with the adapter's code, never Applied and never silently Acknowledged. The Control
+        // Plane then stops re-offering a permanent refusal. SPEC §16.3, §16.4.
+        var report = Assert.Single(commands.Acknowledgements);
+        Assert.Equal(Contracts.Lifecycle.CommandDeliveryStatus.Failed, report.Report.Status);
+        Assert.Equal("UnsupportedDeliveryMode", report.Report.ErrorCode);
     }
 
     [Fact]

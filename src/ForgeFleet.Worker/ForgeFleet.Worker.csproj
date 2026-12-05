@@ -4,13 +4,12 @@
     <UserSecretsId>dotnet-ForgeFleet.Worker-c8120469-10b7-457d-bc0e-7dc4756c095b</UserSecretsId>
   </PropertyGroup>
 
-    <ItemGroup>
-    <Compile Include="$(RepositoryRoot)src/Shared/LocalSettingsFileExtensions.cs" Link="Shared/LocalSettingsFileExtensions.cs" />
-    <Compile Include="$(RepositoryRoot)src/Shared/EndpointUrl.cs" Link="Shared/EndpointUrl.cs" />
-  </ItemGroup>
+  <!-- The shared source files are compiled once, into ForgeFleet.ControlPlaneClients, which this host references;
+       compiling them here as well would declare each helper twice. -->
 
-<ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../ForgeFleet.Contracts/ForgeFleet.Contracts.csproj" />
+    <ProjectReference Include="../ForgeFleet.ControlPlaneClients/ForgeFleet.ControlPlaneClients.csproj" />
   </ItemGroup>
 
   <ItemGroup>

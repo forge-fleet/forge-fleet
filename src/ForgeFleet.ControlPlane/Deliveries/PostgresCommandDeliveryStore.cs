@@ -1,6 +1,7 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
+using ForgeFleet.Contracts.Runtime;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -29,6 +30,13 @@ public sealed class PostgresCommandDeliveryStore(
     ILogger<PostgresCommandDeliveryStore> logger,
     ILifecycleGatewayClient gateway) : ICommandDeliveryStore
 {
+    /// <summary>
+    /// The adapter error codes that make a <c>Failed</c> delivery permanent, so the pull stops offering it. It is
+    /// <see cref="RuntimeErrorCodes.PermanentCodes"/> held as a list the query can translate; sharing the value
+    /// rather than repeating the rule is what keeps the two from disagreeing. SPEC §16.3, §16.4.
+    /// </summary>
+    private static readonly List<string> PermanentErrorCodes = [.. RuntimeErrorCodes.PermanentCodes];
+
     public async Task<CommandPullResult> PullAsync(
         CommandPullRequest request,
         DateTimeOffset now,
@@ -308,11 +316,18 @@ public sealed class PostgresCommandDeliveryStore(
                 && c.Status == CommandDeliveryStatus.Accepted
                 // A command whose delivery already reached a terminal state needs no further
                 // hand-over, in this epoch or any earlier one, so a new holder never repeats it.
+                // `Failed` is retried — a transient transport failure may succeed next time — unless its
+                // error code is one the adapter reported as permanent (an unsupported mode or command),
+                // in which case re-delivering cannot change the answer and the delivery is done.
+                // SPEC §16.3, §16.4.
                 && !db.CommandDeliveries.Any(d => d.CommandId == c.CommandId
                     && (d.Status == CommandDeliveryStatus.Applied
                         || d.Status == CommandDeliveryStatus.Rejected
                         || d.Status == CommandDeliveryStatus.Expired
-                        || d.Status == CommandDeliveryStatus.Superseded)))
+                        || d.Status == CommandDeliveryStatus.Superseded
+                        || (d.Status == CommandDeliveryStatus.Failed
+                            && d.ErrorCode != null
+                            && PermanentErrorCodes.Contains(d.ErrorCode)))))
             // One extra row distinguishes "the batch was full" from "that was everything".
             .OrderBy(c => c.Sequence)
             .Take(request.Max + 1)
