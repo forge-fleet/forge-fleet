@@ -254,15 +254,31 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
             : $"StorageClass '{storageClass}' reclaims with '{actual}', not the configured '{configuredReclaimPolicy}' (SPEC §16.8).";
     }
 
+    // Every verb the apply and the delete actually call: the apply reads each object (`get`), creates it when
+    // missing (`create`), and replaces it when present (`update`); the delete removes the namespace (`delete`).
+    // Leaving out `get` or `update` would pass the startup probe and then refuse the first claim with a 403 that
+    // looks like missing authority, which is exactly the operator surprise this probe exists to prevent.
     private static readonly RequiredPermission[] RequiredPermissions =
     [
+        new("", "get", "namespaces", null),
         new("", "create", "namespaces", null),
+        new("", "update", "namespaces", null),
         new("", "delete", "namespaces", null),
+        new("", "get", "serviceaccounts", ""),
         new("", "create", "serviceaccounts", ""),
+        new("", "update", "serviceaccounts", ""),
+        new("", "get", "persistentvolumeclaims", ""),
         new("", "create", "persistentvolumeclaims", ""),
+        new("", "update", "persistentvolumeclaims", ""),
+        new("", "get", "resourcequotas", ""),
         new("", "create", "resourcequotas", ""),
+        new("", "update", "resourcequotas", ""),
+        new("", "get", "limitranges", ""),
         new("", "create", "limitranges", ""),
+        new("", "update", "limitranges", ""),
+        new("networking.k8s.io", "get", "networkpolicies", ""),
         new("networking.k8s.io", "create", "networkpolicies", ""),
+        new("networking.k8s.io", "update", "networkpolicies", ""),
     ];
 
     /// <summary>One permission the reconcile path needs, as a SelfSubjectAccessReview asks for it.</summary>
@@ -325,6 +341,20 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
             }
 
             return;
+        }
+
+        // An existing namespace is adopted only if it is this attempt's. With the digest in the name a
+        // collision should be impossible, but the check is the second line of defence: rewriting the labels of
+        // a namespace that belongs to another attempt would take it over and, once a Job exists in it, mix two
+        // attempts' data. Refusing is the fail-closed answer — the run stops rather than sharing (SPEC §17,
+        // ADR-0028).
+        var labels = existing.Metadata?.Labels;
+        var adoption = WorkspaceAdoption.Decide(desired, labels);
+        if (adoption.Decision is AdoptionDecision.Refuse)
+        {
+            throw new WorkspaceAuthorityDeniedException(
+                $"Namespace '{desired.Namespace}' already belongs to attempt '{adoption.ExistingAttemptId}', not '{desired.Labels[WorkspaceAdoption.AttemptIdLabel]}'. " +
+                "The Worker must not adopt another attempt's namespace (SPEC §17, ADR-0028).");
         }
 
         if (!WorkspaceLabelsDiffer.From(desired, existing.Metadata?.Labels).NeedsCorrection)

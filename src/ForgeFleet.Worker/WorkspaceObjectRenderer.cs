@@ -176,7 +176,7 @@ public static class WorkspaceObjectRenderer
                         },
                     },
                 ],
-                Ports = [new V1NetworkPolicyPort { Protocol = "TCP", Port = peer.Port }],
+                Ports = [.. peer.Ports.Select(port => new V1NetworkPolicyPort { Protocol = port.Protocol, Port = port.Port })],
             })
             .ToList();
 

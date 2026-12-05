@@ -145,6 +145,24 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task OnlyTheSucceededStep_EmitsCleanupCompleted()
+    {
+        // A consumer filtering CleanupCompleted must not see it for InProgress (a reclaim that started) or Failed
+        // (one still retrying). The status changes either way; only a completed reclaim emits the event.
+        // SPEC §11.2, §16.11, LC-13.
+        var (runId, epoch) = await CreateFinishedProvisionedRunAsync("attempt-1");
+        await FinishAsync(runId);
+
+        await CleanupAsync(runId, new { leaseEpoch = epoch, status = "InProgress" });
+        await CleanupAsync(runId, new { leaseEpoch = epoch, status = "Failed", detail = "forbidden" });
+        Assert.Empty(await CleanupCompletedAsync(runId));
+
+        await CleanupAsync(runId, new { leaseEpoch = epoch, status = "InProgress" });
+        await CleanupAsync(runId, new { leaseEpoch = epoch, status = "Succeeded" });
+        Assert.Single(await CleanupCompletedAsync(runId));
+    }
+
+    [Fact]
     public async Task ASucceededRun_IsNoLongerCleanupWork()
     {
         var (runId, epoch) = await CreateFinishedProvisionedRunAsync("attempt-1");
@@ -175,6 +193,15 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
         record.State = run.State;
         record.Outcome = run.Outcome;
         await db.SaveChangesAsync();
+    }
+
+    private async Task<IReadOnlyList<AgentEventRecord>> CleanupCompletedAsync(string runId)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        return await db.AgentEvents
+            .AsNoTracking()
+            .Where(e => e.RunId == runId && e.Type == ForgeFleet.Contracts.Events.AgentEventNames.CleanupCompleted)
+            .ToListAsync();
     }
 
     private async Task<AgentRunOutcome?> ReadOutcomeAsync(string runId)

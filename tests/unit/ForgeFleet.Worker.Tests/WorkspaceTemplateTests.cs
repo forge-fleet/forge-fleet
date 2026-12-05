@@ -29,7 +29,8 @@ public sealed class WorkspaceTemplateTests
         var second = Template().Render("run-1", "attempt-abc-123");
 
         Assert.Equal(first.Namespace, second.Namespace);
-        Assert.Equal("ws-attempt-abc-123", first.Namespace);
+        Assert.StartsWith("ws-attempt-abc-123-", first.Namespace, StringComparison.Ordinal);
+        Assert.True(first.Namespace.Length <= AttemptWorkspaceNames.MaxNameLength);
     }
 
     [Fact]
@@ -68,13 +69,43 @@ public sealed class WorkspaceTemplateTests
     }
 
     [Fact]
-    public void OnlyTheProxyAndDns_AreAllowedEgress()
+    public void OnlyTheProxyAndDns_AreAllowedEgress_OnTheirRealProtocols()
     {
         var network = Template().Render("run-1", "attempt-1").Network;
 
-        Assert.Equal(
-            ["platform:3128", "kube-system:53"],
-            network.AllowedPeers.Select(p => $"{p.Namespace}:{p.Port}"));
+        // DNS answers UDP 53 and, for truncated responses, TCP 53. A peer that named only TCP would drop name
+        // resolution inside the default-deny namespace. SPEC §17 SEC-03.
+        var peers = network.AllowedPeers
+            .SelectMany(peer => peer.Ports.Select(port => $"{peer.Namespace}:{port.Protocol}/{port.Port}"))
+            .ToList();
+
+        Assert.Equal(["platform:TCP/3128", "kube-system:UDP/53", "kube-system:TCP/53"], peers);
+    }
+
+    [Fact]
+    public void TwoAttemptIdsThatSanitizeAlike_GetDifferentNamespaces()
+    {
+        // Sanitizing is lossy — `attempt_1`, `attempt-1`, and `attempt 1` all collapse — so the name must carry a
+        // digest of the full id or two runs would share one namespace and the second would take it over.
+        // SPEC §17, ADR-0028.
+        var ids = new[] { "attempt_1", "attempt-1", "attempt 1", "attempt/1" };
+        var namespaces = ids.Select(AttemptWorkspaceNames.Namespace).ToList();
+
+        Assert.Equal(ids.Length, namespaces.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public void TwoLongAttemptIdsSharingAPrefix_GetDifferentNamespaces()
+    {
+        // Truncation is the other lossy axis: a 200-character id is cut to fit, so two ids sharing that prefix
+        // would collide without a digest. SPEC §17, ADR-0028.
+        var prefix = new string('a', 60);
+        var first = AttemptWorkspaceNames.Namespace(prefix + "first");
+        var second = AttemptWorkspaceNames.Namespace(prefix + "second");
+
+        Assert.NotEqual(first, second);
+        Assert.True(first.Length <= AttemptWorkspaceNames.MaxNameLength);
+        Assert.True(second.Length <= AttemptWorkspaceNames.MaxNameLength);
     }
 
     [Fact]

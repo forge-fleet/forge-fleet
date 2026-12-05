@@ -112,8 +112,9 @@ mutual-TLS outbound channel [SPEC §6.1](../SPEC.md#61-what-runs-where) wants
 ### Running the Worker
 
 The Worker claims a lease for a pending run, pulls that run's commands and acknowledges them as
-received, and gives the lease up on shutdown. It creates no Job and applies no command to a runtime.
-Give it the Control Plane's URL and a Development token whose subject is the worker id:
+received, and gives the lease up on shutdown. By default it creates no Job, no namespace, and applies no
+command to a runtime; enabling `Worker:Workspace` (below) adds per-attempt namespace provisioning, and still
+no Job. Give it the Control Plane's URL and a Development token whose subject is the worker id:
 
 ```bash
 cd src/ForgeFleet.ControlPlane
@@ -159,10 +160,10 @@ so a Worker pointed only at a Control Plane does not need a cluster. To enable i
 ```
 
 The Worker reads the in-cluster configuration when it runs in a Pod and the kubeconfig otherwise, and
-proves its authority with a `SelfSubjectAccessReview` before registering: it needs cluster-scoped
-`create`/`delete` on `namespaces`, `create` on `serviceaccounts`, `persistentvolumeclaims`,
-`resourcequotas`, `limitranges`, and `networkpolicies` in the namespaces it creates, and `get` on the
-configured StorageClass so the Worker can confirm its reclaim policy. A denial stops the
+proves its authority with a `SelfSubjectAccessReview` before registering: it needs `get`, `create`, `update`,
+and `delete` on `namespaces`, `get`, `create`, and `update` on `serviceaccounts`, `persistentvolumeclaims`,
+`resourcequotas`, `limitranges`, and `networkpolicies` in the namespaces it creates, and `get` on the configured
+StorageClass so the Worker can confirm its reclaim policy. A denial stops the
 Worker — it never falls back to another namespace or `default`
 ([SPEC §19](../SPEC.md#19-reliability-data-and-operations)). The Worker ServiceAccount and its
 Role/ClusterRole are not charted yet; state the permissions in the PR rather than installing
@@ -284,86 +285,7 @@ Testcontainers for the same reason — see
 One PostgreSQL server holds **one database with one schema per service** (`control_plane`,
 `llm_gateway`). Each schema has its own `__EFMigrationsHistory`, so a migration or rollback in one
 service never reasons about another's history. This keeps a single container for local development
-without letting two contexts contend for the same table names. ### Running the Worker
-
-The Worker claims, renews, and releases a lease for a pending run, and does nothing else with it:
-it creates no Job and no namespace. Give it the Control Plane's URL and a Development token whose
-subject is the worker id:
-
-```bash
-cd src/ForgeFleet.ControlPlane
-dotnet user-jwts create --name worker-local --audience forgefleet-control-plane --valid-for 8h -o token
-```
-
-Copy that token into `src/ForgeFleet.Worker/appsettings.local.json` (gitignored; see
-[the example](../src/ForgeFleet.Worker/appsettings.local.json.example)), set
-`Worker:ControlPlane:BaseUrl` to the Control Plane's URL, and run from the Worker's directory:
-
-```bash
-cd src/ForgeFleet.Worker
-dotnet run
-```
-
-On start the Worker registers with the Control Plane, then claims. Create a run with the Control
-Plane running and the Worker logs the claim at lease epoch `1`; a second claim for the same run
-returns `204` until the lease lapses or is released. The Worker marks itself `Draining` on `Ctrl+C`,
-releases its lease, then deregisters. It refuses to start without a URL and a token, and also when it
-cannot register, rather than idling as if healthy
-([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
-
-#### Provisioning the attempt namespace
-
-The Worker can also create the per-attempt namespace, workspace PVC, quota, `LimitRange`,
-token-less ServiceAccount, and default-deny network policies from a fixed template, and delete them
-once the run finishes ([ADR-0028](adr/0028-worker-workspace-reconciler.md)). It is **off by default**,
-so a Worker pointed only at a Control Plane does not need a cluster. To enable it, set in
-`src/ForgeFleet.Worker/appsettings.local.json`:
-
-```json
-{
-  "Worker": {
-    "Workspace": {
-      "Enabled": true,
-      "StorageClass": "local-path",
-      "PvcSize": "10Gi",
-      "ReconcileInterval": "00:00:30",
-      "MaxCleanupPerPass": 10
-    }
-  }
-}
-```
-
-The Worker reads the in-cluster configuration when it runs in a Pod and the kubeconfig otherwise, and
-proves its authority with a `SelfSubjectAccessReview` before registering: it needs cluster-scoped
-`create`/`delete` on `namespaces`, `create` on `serviceaccounts`, `persistentvolumeclaims`,
-`resourcequotas`, `limitranges`, and `networkpolicies` in the namespaces it creates, and `get` on the
-configured StorageClass so the Worker can confirm its reclaim policy. A denial stops the
-Worker — it never falls back to another namespace or `default`
-([SPEC §19](../SPEC.md#19-reliability-data-and-operations)). The Worker ServiceAccount and its
-Role/ClusterRole are not charted yet; state the permissions in the PR rather than installing
-`cluster-admin`.
-
-A claim is refused `409` to a worker the platform cannot vouch for: register first, and keep the
-registration heartbeat inside `ControlPlane:Worker:HeartbeatTimeout` (default 45 s). Drive the
-registration by hand with the worker token (`$WORKER_TOKEN`):
-
-```bash
-# Register or refresh; a restart returns the same worker with 200, not a second one.
-curl -s -X PUT http://localhost:5031/v1/workers/worker-local \
-  -H "Authorization: Bearer $WORKER_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"capabilities":["kubernetes"]}'
-# Liveness; returns the state the Control Plane assigns.
-curl -s -X POST http://localhost:5031/v1/workers/worker-local/heartbeat -H "Authorization: Bearer $WORKER_TOKEN"
-# Deregister; idempotent.
-curl -s -X DELETE http://localhost:5031/v1/workers/worker-local -H "Authorization: Bearer $WORKER_TOKEN"
-```
-
-`state` in the body may be `Ready` or `Draining`; `Unready` is refused because it is the platform's
-verdict, not the worker's ([ADR-0025](adr/0025-worker-registration-and-readiness.md)).
-
-The worker id must equal the token's subject, because the Control Plane refuses a worker acting under
-another identity; this is Development authentication, not a production worker identity
-([ADR-0003](adr/0003-development-jwt-authentication.md), [ADR-0021](adr/0021-lease-lifecycle-and-expiry.md)).
+without letting two contexts contend for the same table names.
 
 Migrations live in
 [src/ForgeFleet.LlmGateway/Persistence/Migrations](../src/ForgeFleet.LlmGateway/Persistence/Migrations):

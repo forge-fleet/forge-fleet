@@ -115,24 +115,30 @@ public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspac
 
         record.CleanupStatus = run.CleanupStatus;
 
-        // A provisioned run's cleanup step is recorded with the change it describes, under the name
-        // SPEC §16.11 already defines. A `Pending` report never reaches here: the endpoint refuses it.
-        var sequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
-        AgentEventLog.Append(
-            db,
-            runId,
-            sequence,
-            AgentEventNames.CleanupCompleted,
-            AgentEventSource.Observed,
-            now,
-            new
-            {
+        // `CleanupCompleted` is emitted only for the step that actually completed the reclaim. `InProgress`
+        // starts the reclaim and `Failed` records a retry; both are real state changes but neither is a
+        // completion, and emitting `CleanupCompleted` for them would tell a consumer filtering that name that
+        // a namespace was deleted when it was not. The status change is committed either way; only the event is
+        // conditional. SPEC §11.2, §16.11, LC-13.
+        if (run.CleanupStatus is CleanupStatus.Succeeded)
+        {
+            var sequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
+            AgentEventLog.Append(
+                db,
                 runId,
-                attemptId = record.AttemptId,
-                workspaceId = record.WorkspaceId,
-                cleanupStatus = run.CleanupStatus.ToString(),
-                detail,
-            });
+                sequence,
+                AgentEventNames.CleanupCompleted,
+                AgentEventSource.Observed,
+                now,
+                new
+                {
+                    runId,
+                    attemptId = record.AttemptId,
+                    workspaceId = record.WorkspaceId,
+                    cleanupStatus = run.CleanupStatus.ToString(),
+                    detail,
+                });
+        }
 
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

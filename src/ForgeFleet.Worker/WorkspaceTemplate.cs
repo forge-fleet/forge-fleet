@@ -61,8 +61,19 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options)
                 AllowPolicyName = AttemptWorkspaceNames.AllowPolicy(attemptId),
                 AllowedPeers =
                 [
-                    new WorkspacePeerSpec { Namespace = options.EgressProxy.Namespace, Port = options.EgressProxy.Port },
-                    new WorkspacePeerSpec { Namespace = options.Dns.Namespace, Port = options.Dns.Port },
+                    // The proxy is reached over TCP only: it is an HTTP CONNECT proxy, not a DNS server.
+                    new WorkspacePeerSpec
+                    {
+                        Namespace = options.EgressProxy.Namespace,
+                        Ports = [new WorkspacePeerPort("TCP", options.EgressProxy.Port)],
+                    },
+                    // DNS answers on UDP 53 and, for truncated responses, TCP 53. Resolvers query UDP first, so
+                    // a policy that allowed only TCP would drop name resolution inside the workspace.
+                    new WorkspacePeerSpec
+                    {
+                        Namespace = options.Dns.Namespace,
+                        Ports = [new WorkspacePeerPort("UDP", options.Dns.Port), new WorkspacePeerPort("TCP", options.Dns.Port)],
+                    },
                 ],
             },
         };
