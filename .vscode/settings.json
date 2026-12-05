@@ -79,6 +79,7 @@
     "overlayfs",
     "pastebin",
     "pentest",
+    "persistentvolumeclaims",
     "pgdata",
     "pipefail",
     "plpgsql",
