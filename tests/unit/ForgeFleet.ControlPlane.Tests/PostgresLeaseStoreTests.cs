@@ -224,6 +224,29 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Claim_ReclaimRevokeThrowingUnavailableIsA503AndRequeuesRatherThanA500()
+    {
+        // A Gateway answering 5xx makes the client throw LifecycleGatewayUnavailableException. That must
+        // be caught as "unavailable" and requeue the run, not escape as a 500 that strands the committed
+        // lease. ADR-0026.
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-throwing-revoke", Now);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway);
+        Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default));
+        gateway.RevokeThrows = new LifecycleGatewayUnavailableException("gateway 503");
+
+        var failedClaim = await store.ClaimAsync("worker-b", Now.AddSeconds(61), default);
+
+        Assert.IsType<LeaseClaim.GatewayFailure>(failedClaim);
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(
+            AgentRunState.Pending,
+            (await verify.AgentRuns.SingleAsync(r => r.RunId == "run-throwing-revoke")).State);
+        Assert.NotNull((await verify.Leases.OrderByDescending(l => l.ExpiresAt).FirstAsync()).EndedAt);
+    }
+
+    [Fact]
     public async Task Claim_WithNothingPending_IsNoContentRatherThanAnError()
     {
         var store = await CreateStoreAsync();

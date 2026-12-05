@@ -115,19 +115,36 @@ public sealed class PostgresGrantStore(
             """,
             cancellationToken).ConfigureAwait(false);
 
-        // The grant row's RequestLimit is the attempt-wide ceiling on requests: the sum of the
+        // A fresh finalization mint supersedes the attempt's earlier finalization credential: a pull that
+        // retries after its delivery commit collided mints again, and two live finalization credentials
+        // would each carry an allowance and, summed below, widen the request ceiling. Withdrawing the
+        // earlier one first keeps "one live finalization credential per attempt" true, so the pull can
+        // re-mint on a retry without compounding the ceiling. SPEC §15.2, §16.4, ADR-0019, ADR-0026.
+        if (grant.Scope == GrantScope.Finalization)
+        {
+            await db.Database.ExecuteSqlAsync(
+                $"""
+                UPDATE llm_gateway.llm_grant_credentials
+                SET "RevokedAt" = {grant.ExpiresAt}
+                WHERE "TokenHashOfGrant" = {ledgerKey}
+                  AND "Scope" = {GrantScope.Finalization.ToString()}
+                  AND "TokenHash" <> {grant.TokenHash}
+                  AND "RevokedAt" IS NULL
+                """,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // The grant row's RequestLimit is the attempt-wide ceiling on requests: the sum of the live
         // credentials' own allowances, so ordinary plus finalization is still the attempt's limit and
-        // neither can exceed it. It is recomputed here rather than left to the grant upsert above,
-        // because that path is skipped when a finalization credential attaches to an existing ledger.
-        // Recomputing also makes a retried mint idempotent, where adding would compound the ceiling.
-        // SPEC §15.2, ADR-0019.
+        // neither can exceed it. Summing only live credentials makes a superseded finalization allowance
+        // stop counting and a retried mint idempotent. SPEC §15.2, ADR-0019.
         await db.Database.ExecuteSqlAsync(
             $"""
             UPDATE llm_gateway.llm_grants AS g
             SET "RequestLimit" = COALESCE((
                 SELECT SUM(c."RequestLimit")
                 FROM llm_gateway.llm_grant_credentials c
-                WHERE c."TokenHashOfGrant" = g."TokenHash"), g."RequestLimit")
+                WHERE c."TokenHashOfGrant" = g."TokenHash" AND c."RevokedAt" IS NULL), g."RequestLimit")
             WHERE g."TokenHash" = {ledgerKey}
             """,
             cancellationToken).ConfigureAwait(false);

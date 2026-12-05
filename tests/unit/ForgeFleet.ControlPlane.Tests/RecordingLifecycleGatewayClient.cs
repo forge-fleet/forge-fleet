@@ -1,3 +1,4 @@
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
 
 namespace ForgeFleet.ControlPlane.Tests;
@@ -7,6 +8,8 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
     public List<string> Calls { get; } = [];
     public bool RevokeResult { get; set; } = true;
     public RevocationOutcome? RevokeOutcome { get; set; }
+    public Exception? RevokeThrows { get; set; }
+    public Exception? MintThrows { get; set; }
     public MintedCredential? MintResult { get; set; } = new(
         "test-finalization-token",
         DateTimeOffset.UtcNow.AddMinutes(30),
@@ -14,7 +17,8 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
         2,
         1_000,
         500);
-    public GatewayBudgetExtensionOutcome BudgetOutcome { get; set; } = GatewayBudgetExtensionOutcome.Applied;
+    public GatewayBudgetExtensionOutcome BudgetOutcome { get; set; } =
+        GatewayBudgetExtensionOutcome.Applied(new BudgetExtension(5_000, 3_000, 20, 3));
     public (long Input, long Output, int Requests, int Concurrent)? LastBudgetExtension { get; private set; }
     public TaskCompletionSource<bool>? BudgetExtensionEntered { get; set; }
     public TaskCompletionSource<bool>? ContinueBudgetExtension { get; set; }
@@ -25,7 +29,9 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
         CancellationToken cancellationToken)
     {
         Calls.Add($"mint:{attemptId}:{scope}");
-        return Task.FromResult(MintResult);
+        return MintThrows is not null
+            ? Task.FromException<MintedCredential?>(MintThrows)
+            : Task.FromResult(MintResult);
     }
 
     public Task<bool> RevokeAsync(
@@ -43,6 +49,11 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
         CancellationToken cancellationToken)
     {
         Calls.Add($"revoke:{attemptId}:{scope?.ToString() ?? "all"}");
+        if (RevokeThrows is not null)
+        {
+            return Task.FromException<RevocationOutcome>(RevokeThrows);
+        }
+
         return Task.FromResult(RevokeOutcome
             ?? (RevokeResult ? RevocationOutcome.Withdrawn(1) : RevocationOutcome.Unknown));
     }
