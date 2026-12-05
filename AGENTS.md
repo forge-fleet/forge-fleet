@@ -470,17 +470,25 @@ Two rules keep delegation from costing more than it saves:
 ## Planning the next work
 
 [.github/skills/project-manager](.github/skills/project-manager/SKILL.md) is the planning procedure:
-read [§21](SPEC.md#21-roadmap) and [§27](SPEC.md#27-contract-status) against the code, write each issue
-with the evidence that it is next, and record ordering with GitHub's native issue dependencies
-(`POST /issues/{n}/dependencies/blocked_by`, which takes the blocker's database `id` and a typed
-`-F`). A dependency means the blocked issue cannot be *finished* without the blocker — not that two
-issues touch the same files. Record the reason in the issue body; the sidebar shows only the link.
+read [§21](SPEC.md#21-roadmap) and [§27](SPEC.md#27-contract-status) against the code, then write each
+issue as a **user story** (`As a <role>, I want …, so that …`) with observable acceptance criteria.
+Ordering lives only in the issue view: the milestone and GitHub's native issue dependencies
+(`--blocked-by`, or `POST /issues/{n}/dependencies/blocked_by` for a batch, which takes the blocker's
+database `id` and a typed `-F`). A dependency means the blocked issue cannot be *finished* without
+the blocker — not that two issues touch the same files. There is no "why this is next" section and no
+prose "Blocked by" list: both duplicate a field and go stale.
+
+Every issue carries the fields its view shows — type, milestone, labels, project, and priority where
+the board has one — set at creation with `gh issue create` (and `gh project item-edit` for project
+fields). A blank field is an unfinished ticket.
 
 ## Reviewing a pull request
 
 [.github/skills/pr-review](.github/skills/pr-review/SKILL.md) is the review procedure: run the same
 gate as CI, trace every claim in the PR body to a test that would fail without the change, probe the
-paths the tests do not cover, and post the findings as one review plus inline threads.
+paths the tests do not cover, and post the findings as one review plus inline threads. The body it
+reviews is [the pull request template](.github/pull_request_template.md): a PR whose acceptance
+criteria are not mapped to tests is incomplete, not merely terse.
 
 A reviewer is **read-only**. It does not edit, fix, commit, stage, or push anything — not the defect
 it found, not its test, not a typo in the doc under review. The branch is left exactly at the PR head,

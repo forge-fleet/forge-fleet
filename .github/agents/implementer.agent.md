@@ -23,7 +23,9 @@ spends 5–10× the output tokens for the same result.
 4. Run `dotnet build ForgeFleet.sln -warnaserror` and the narrowest `dotnet test` filter that
    covers your change. Fix what you broke; leave unrelated failures alone.
 5. Report: files changed, the SPEC requirement each change serves, and the exact commands you
-   ran with their result. Say plainly if something is unverified.
+   ran with their result. Say plainly if something is unverified. When you open the pull request,
+   write its body from [the template](../pull_request_template.md): every criterion mapped to the
+   test that proves it, the gate output pasted, and the excluded parts stated.
 
 ## Hard limits
 

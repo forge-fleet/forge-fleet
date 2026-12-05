@@ -68,7 +68,10 @@ Follow the order. Each step exists because skipping it produced a wrong review s
 
 1. **Read the change, not the description.** `gh pr view` and `gh pr diff` give the author's claims and
    the diff. Treat the PR body as a set of assertions to verify, not as context to trust. A body that says
-   "347 passed" is a claim like any other.
+   "347 passed" is a claim like any other. The body should follow
+   [the pull request template](../../pull_request_template.md); a missing acceptance-criteria mapping or a
+   missing gate result is itself a finding — the template asks for both, so an absent section is not a
+   stylistic gap.
 2. **Check the branch out and build it.** The review runs the same gate CI does:
    ```bash
    dotnet build ForgeFleet.sln -warnaserror
