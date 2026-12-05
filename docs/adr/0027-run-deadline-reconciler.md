@@ -1,12 +1,12 @@
 # ADR-0027: A deadline reconciler that terminates a run, and the grace bound on finalization
 
-|                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| **Date**         | 2026-12-05                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| **Spec**         | [§3 Required properties](../../SPEC.md#3-required-properties) · [§11.2 AgentRun](../../SPEC.md#112-agentrun) · [§11.3 Leases and fencing](../../SPEC.md#113-leases-and-fencing) · [§16.5 Budgets and soft termination](../../SPEC.md#165-budgets-and-soft-termination) · [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [LC-13](../../SPEC.md#202-lifecycle-lc) · [§27 Contract status](../../SPEC.md#27-contract-status)                                |
-| **Related**      | [ADR index](README.md) · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) leases and expiry · [ADR-0023](0023-durable-agent-event-log.md) durable event log · [ADR-0026](0026-control-plane-attempt-credential-lifecycle.md) credential lifecycle |
-| **Verification** | [RunReconcilerTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunReconcilerTests.cs) · [PostgresRunReconcilerStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresRunReconcilerStoreTests.cs) · [RunReconcilerServiceTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/RunReconcilerServiceTests.cs) · [RunReconcilerAcceptanceTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/RunReconcilerAcceptanceTests.cs) |
+|                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Date**         | 2026-12-05                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| **Spec**         | [§3 Required properties](../../SPEC.md#3-required-properties) · [§11.2 AgentRun](../../SPEC.md#112-agentrun) · [§11.3 Leases and fencing](../../SPEC.md#113-leases-and-fencing) · [§16.5 Budgets and soft termination](../../SPEC.md#165-budgets-and-soft-termination) · [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [LC-13](../../SPEC.md#202-lifecycle-lc) · [§27 Contract status](../../SPEC.md#27-contract-status) |
+| **Related**      | [ADR index](README.md) · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) leases and expiry · [ADR-0023](0023-durable-agent-event-log.md) durable event log · [ADR-0026](0026-control-plane-attempt-credential-lifecycle.md) credential lifecycle                                                                                                                           |
+| **Verification** | [RunReconcilerTests](../../tests/unit/ForgeFleet.Contracts.Tests/RunReconcilerTests.cs) · [PostgresRunReconcilerStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresRunReconcilerStoreTests.cs) · [RunReconcilerServiceTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/RunReconcilerServiceTests.cs) · [RunReconcilerAcceptanceTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/RunReconcilerAcceptanceTests.cs)                  |
 
 ## Context
 
@@ -45,8 +45,9 @@ longer use one is committed first and performed after the lock is released.
 Two instances sweeping one run is safe by construction: the second blocks on the row lock, re-reads the moved
 run, and its `TryTransition` returns `false` — the same "returns `false` rather than throwing, so a duplicate
 is a no-op" rule `AgentRun` already uses. A per-run sequence collision is retried once, as every other writer
-does. The store's candidate query always finds the same earliest work, so a bounded pass drains a backlog over
-several passes instead of starving a run.
+does. The store's candidate query returns the same due work every pass, so a bounded pass drains a backlog
+over several passes instead of starving a run — see "orders by what is due" below for why that is true even
+when a Gateway outage keeps older rows eligible.
 
 **Expiry is the trigger, but time alone cannot be a trigger without a reader.** The lease path can rely on
 the next claim to notice an expiry; a deadline has no next request that must happen, so a periodic pass is the
@@ -80,6 +81,28 @@ once and adopted thereafter, so an agent that never reports back cannot postpone
 that finds `Finalizing` past the bound moves it to `Terminating` with
 `RunTerminationReason.FinalizationGraceExpired`, and the next step finishes it as `Failed`. The applier takes
 the default as a parameter rather than reading configuration, keeping `Contracts` free of I/O (ADR-0001).
+
+### Only the platform settles the outcome
+
+`Kill` and `Cancel` stop a run outright, so their outcome is final the moment the command applies. `Finalize`
+does not: it *asks* the agent to finish, and only the platform observes whether it did. So the applier stamps
+no outcome for a `Finalize`, and the terminal step decides between `Completed`, `Failed` (the grace expired)
+and `Lost` (the deadline arrived first) from what actually happened. `Killed` and `Cancelled` are the only
+outcomes the terminal step refuses to overwrite. Stamping `Completed` at `Finalizing` would make a
+finalization the platform had to force read as a success, which is the opposite of what the reconciler exists
+to report.
+
+A `gracePeriodSeconds` that is zero or negative is refused as a `400` at the endpoint rather than surfacing as
+an unhandled fault from the pure contract, so the bound is always one the server can apply.
+
+### The bounded pass orders by what is due, not by age
+
+A credential still recorded after a run may no longer use one is how an unreachable Gateway's revoke is
+retried, and those rows are candidates in every pass until the Gateway answers. Ordering every candidate by
+`CreatedAt` would let an older backlog of such rows fill the batch and postpone a run whose deadline has just
+passed by however long their credentials live. The candidate query sorts due work — a passed deadline, an
+expired finalization grace, a `Terminating` run — ahead of the revoke retry, and only the oldest first within
+each class.
 
 ### `Terminating → Finished`, and the checkpoint branch is left dead on purpose
 

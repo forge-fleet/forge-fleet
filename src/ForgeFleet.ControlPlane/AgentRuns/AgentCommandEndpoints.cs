@@ -61,6 +61,15 @@ public static class AgentCommandEndpoints
             return keyRefusal;
         }
 
+        // A grace period is a duration the server must be able to apply; a zero or negative one would make
+        // the bounded finalization unbounded (or negative), and the pure contract rejects it deep inside the
+        // store as an unhandled fault. Reject it here as the 400 it is, before anything is persisted.
+        // SPEC §12.3, §16.3, §16.5.
+        if (request.GracePeriodSeconds is <= 0)
+        {
+            return Invalid("'gracePeriodSeconds' must be positive; omit it to use the server's default.");
+        }
+
         var now = timeProvider.GetUtcNow();
         BudgetExtension? budgetExtension = null;
         if (type == AgentCommandType.ExtendBudget)

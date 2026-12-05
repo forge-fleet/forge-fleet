@@ -162,7 +162,6 @@ public sealed class AgentCommandApplierTests
     [Theory]
     [InlineData(AgentCommandType.Kill, AgentRunOutcome.Killed)]
     [InlineData(AgentCommandType.Cancel, AgentRunOutcome.Cancelled)]
-    [InlineData(AgentCommandType.Finalize, AgentRunOutcome.Completed)]
     public void TerminalCommand_SetsTheImpliedOutcome(AgentCommandType type, AgentRunOutcome expected)
     {
         var run = CreateRun();
@@ -171,6 +170,20 @@ public sealed class AgentCommandApplierTests
         decisions.Apply(run, CreateCommand(type, versionBefore), Now);
 
         Assert.Equal(expected, run.Outcome);
+    }
+
+    [Fact]
+    public void Finalize_LeavesTheOutcomeToTheTerminalStep()
+    {
+        // Finalize only asks the agent to finish; whether it did is the platform's observation. Stamping
+        // Completed here would make a finalization whose grace expired read as a success. SPEC §11.2.
+        var run = CreateRun();
+        var versionBefore = run.Version;
+
+        var result = decisions.Apply(run, CreateCommand(AgentCommandType.Finalize, versionBefore), Now);
+
+        Assert.Equal(new CommandApplyResult.Applied(AgentRunState.Finalizing), result);
+        Assert.Null(run.Outcome);
     }
 
     [Theory]

@@ -50,10 +50,15 @@ public sealed class PostgresRunReconcilerStore(
     /// The runs a pass must consider: anything live past its deadline, a <c>Finalizing</c> run past its
     /// grace, anything <c>Terminating</c>, a finished run whose cleanup is unfinished, and a run that still
     /// records a credential after it may no longer use one — the last is how an unreachable Gateway's revoke
-    /// is retried. Chosen without a lock so the read is cheap; each is re-read under its own lock. Ordered
-    /// oldest first so a backlog drains in a stable order and the bounded batch never starves one run.
-    /// SPEC §11.2, §16.5, ADR-0026.
+    /// is retried. Chosen without a lock so the read is cheap; each is re-read under its own lock.
     /// </summary>
+    /// <remarks>
+    /// Ordered by what is due, with the oldest first inside a class, rather than by age alone. A run whose
+    /// deadline passed is the most urgent work the platform has; ordering by <c>CreatedAt</c> would let a
+    /// backlog of older <c>Finished</c> rows waiting on an unreachable Gateway consume the whole bounded batch
+    /// and postpone the deadline guarantee by however long their credentials live (ADR-0027). The credential
+    /// retry sorts last for the same reason, so it drains only in the passes the live work leaves room in.
+    /// </remarks>
     private async Task<List<string>> CandidateIdsAsync(
         DateTimeOffset now,
         int maxRuns,
@@ -62,7 +67,10 @@ public sealed class PostgresRunReconcilerStore(
             .AsNoTracking()
             .Where(r =>
                 (r.State != AgentRunState.Finished && r.Deadline <= now)
-                || (r.State == AgentRunState.Finalizing && r.GraceExpiresAt != null && r.GraceExpiresAt <= now)
+                // A Finalizing row with no bound predates the column (a migration does not backfill an
+                // in-flight run). The decision treats null as already expired, and the query must hand that
+                // row over or it would be the stranding this reconciler exists to end.
+                || (r.State == AgentRunState.Finalizing && (r.GraceExpiresAt == null || r.GraceExpiresAt <= now))
                 || r.State == AgentRunState.Terminating
                 || (r.State == AgentRunState.Finished
                     && (r.CleanupStatus == CleanupStatus.Pending
@@ -72,7 +80,15 @@ public sealed class PostgresRunReconcilerStore(
                     && (r.State == AgentRunState.Terminating
                         || r.State == AgentRunState.Checkpointing
                         || r.State == AgentRunState.Finished)))
-            .OrderBy(r => r.CreatedAt)
+            // 0 = its deadline or finalization grace is due; 1 = it only needs a revoke retried. Within a
+            // class the oldest goes first so a long backlog still drains in a stable order.
+            .OrderBy(r => r.State == AgentRunState.Terminating
+                || (r.State != AgentRunState.Finished && r.Deadline <= now)
+                || (r.State == AgentRunState.Finalizing
+                    && (r.GraceExpiresAt == null || r.GraceExpiresAt <= now))
+                ? 0
+                : 1)
+            .ThenBy(r => r.CreatedAt)
             .ThenBy(r => r.RunId)
             .Take(maxRuns)
             .Select(r => r.RunId)

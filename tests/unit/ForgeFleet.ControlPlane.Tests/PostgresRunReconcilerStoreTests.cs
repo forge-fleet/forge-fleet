@@ -94,6 +94,106 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
             .ToListAsync();
 
     [Fact]
+    public async Task ARealFinalizeWhoseGraceExpires_FinishesFailed_NotCompleted()
+    {
+        // The production path into Finalizing is a Finalize command, and the applier must not pre-stamp an
+        // outcome: only the platform knows whether finalization completed. This drives that path rather
+        // than seeding Finalizing directly, so the outcome is the one a client would actually read.
+        await using var db = await CreateDbContextAsync();
+        await SeedAsync(db, LiveRun("run-1", AgentRunState.Running));
+
+        var commands = new PostgresAgentRunStore(
+            db,
+            NullLogger<PostgresAgentRunStore>.Instance,
+            new DisabledLifecycleGatewayClient(),
+            new LifecycleOptions { DefaultGracePeriod = TimeSpan.FromMinutes(1) });
+
+        var finalize = new AgentCommand
+        {
+            CommandId = "cmd-finalize",
+            RunId = "run-1",
+            Sequence = 0,
+            Type = AgentCommandType.Finalize,
+            ActorId = "owner-1",
+            IdempotencyKey = "finalize-1",
+            ExpectedRunVersion = 2,
+            CreatedAt = Now,
+            ExpiresAt = Now.AddMinutes(5),
+        };
+
+        var submitted = await commands.SubmitAsync(finalize, Now, default);
+        Assert.IsType<CommandApplyResult.Applied>(submitted.Acceptance!.Result);
+        db.ChangeTracker.Clear();
+
+        // The grace is one minute; before it, nothing happens.
+        Assert.Equal(0, await CreateStore(db).ReconcileAsync(Now.AddSeconds(30), 100, default));
+
+        Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now.AddMinutes(1), 100, default));
+        db.ChangeTracker.Clear();
+
+        var run = await ReadAsync(db, "run-1");
+        Assert.Equal(AgentRunState.Finished, run.State);
+        Assert.Equal(AgentRunOutcome.Failed, run.Outcome);
+    }
+
+    [Fact]
+    public async Task ADefaultDeadlineThatHitsWhileFinalizing_FinishesLost_NotCompleted()
+    {
+        await using var db = await CreateDbContextAsync();
+        var run = LiveRun("run-1", AgentRunState.Finalizing, deadline: Now.AddMinutes(10));
+        run.BoundFinalizationGrace(Now, TimeSpan.FromMinutes(30));
+        await SeedAsync(db, run);
+
+        // The absolute deadline outranks the grace: the run finishes as Lost at the deadline, not 30 minutes on.
+        Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now.AddMinutes(10), 100, default));
+        db.ChangeTracker.Clear();
+
+        var stored = await ReadAsync(db, "run-1");
+        Assert.Equal(AgentRunState.Finished, stored.State);
+        Assert.Equal(AgentRunOutcome.Lost, stored.Outcome);
+    }
+
+    [Fact]
+    public async Task AFinalizingRowWithNoGraceBound_IsSwept_NotStranded()
+    {
+        // A run mid-finalization when the GraceExpiresAt column arrived keeps null. The decision treats that as
+        // expired, and the query must hand the row over — otherwise it is the stranding this PR removes.
+        await using var db = await CreateDbContextAsync();
+        await SeedAsync(db, LiveRun("run-1", AgentRunState.Finalizing));
+        Assert.Null((await ReadAsync(db, "run-1")).GraceExpiresAt);
+
+        Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 100, default));
+        db.ChangeTracker.Clear();
+
+        var stored = await ReadAsync(db, "run-1");
+        Assert.Equal(AgentRunState.Finished, stored.State);
+        Assert.Equal(AgentRunOutcome.Failed, stored.Outcome);
+    }
+
+    [Fact]
+    public async Task ARevokeBacklog_DoesNotStarveANewlyExpiredRun()
+    {
+        // Older finished rows awaiting a revoke outnumber the batch. The deadline work must still be selected,
+        // or a Gateway outage postpones the deadline guarantee by the credential lifetime.
+        await using var db = await CreateDbContextAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            var finished = LiveRun($"old-{i}", now: Now.AddDays(-1));
+            finished.TryTransition(AgentRunState.Terminating, Now.AddDays(-1));
+            finished.TryTerminate(RunTerminationReason.Deadline, Now.AddDays(-1), TimeSpan.Zero);
+            finished.TryCompleteTermination(Now.AddDays(-1));
+            await SeedAsync(db, finished, credentialExpiresAt: Now.AddHours(3));
+        }
+
+        await SeedAsync(db, LiveRun("due", deadline: Now.AddSeconds(-1)));
+
+        Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 1, default));
+        db.ChangeTracker.Clear();
+
+        Assert.Equal(AgentRunState.Finished, (await ReadAsync(db, "due")).State);
+    }
+
+    [Fact]
     public async Task RunPastItsDeadline_ReachesFinishedAsLost_AndEmitsTheTerminalEventsInOrder()
     {
         await using var db = await CreateDbContextAsync();
