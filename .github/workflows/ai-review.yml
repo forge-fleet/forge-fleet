@@ -53,9 +53,10 @@ jobs:
     # "failed to run git: fatal: not a git repository" and every field comes back empty.
     env:
       GH_REPO: ${{ github.repository }}
-      # The run this review belongs to. It is in the acknowledgement so a reader arriving
-      # from the pull request can open the logs and come back, and it is handed to the
-      # reviewer so the review body can carry the same link after it replaces the comment.
+      # The run this review belongs to. It is the base address only: every place that emits a
+      # link appends `?pr=<number>`, which is what makes GitHub render the "back to pull
+      # request" banner on the run page. The reviewer gets the finished link in `RUN_LINK`
+      # below, because a step cannot read another step's expression in job-level env.
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     # A single expression covering all three triggers, because each event carries the PR
     # number in a different field and only some carry a base ref:
@@ -191,6 +192,8 @@ jobs:
           HEAD: ${{ steps.pr.outputs.head }}
         run: |
           set -euo pipefail
+          # `?pr=` is what makes the run page show the banner that leads back to the pull request.
+          run_link="${RUN_URL}?pr=${PR}"
           marker='<!-- ai-review:status -->'
           body=$(cat <<EOF
           ${marker}
@@ -202,7 +205,7 @@ jobs:
           | Model | \`deepseek-v4.1-flash\` on Ollama |
           | Base | \`${BASE}\` |
           | Head | \`${HEAD:0:7}\` |
-          | Run | [view logs](${RUN_URL}) |
+          | Run | [view logs](${run_link}) |
 
           <sub>Advisory only — not a required check. This comment is updated in place.</sub>
           EOF
@@ -258,7 +261,7 @@ jobs:
             if [ -n "${HEAD_SHA:-}" ]; then
               echo "| Head | \`${HEAD_SHA:0:7}\` |"
             fi
-            echo "| Run | [logs](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |"
+            echo "| Run | [logs](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}?pr=${PR_NUMBER}) |"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -363,6 +366,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pr }}
           BASE_REF: ${{ steps.pr.outputs.base }}
+          # The run's address with `?pr=`, so the link the reviewer writes back carries the
+          # banner that leads to the pull request even after it replaces the comment.
+          RUN_LINK: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}?pr=${{ steps.pr.outputs.pr }}
           # The status comment this run created or reused. The reviewer edits this comment
           # instead of posting a new one, so a pull request keeps one review thread.
           COMMENT_ID: ${{ steps.ack.outputs.id }}
@@ -412,6 +418,7 @@ jobs:
           REVIEW_ERR: ${{ runner.temp }}/ai-review/review.err
         run: |
           set -euo pipefail
+          run_link="${RUN_URL}?pr=${PR_NUMBER}"
           if [ -s "$REVIEW_ERR" ]; then
             echo '::group::review stderr'
             cat "$REVIEW_ERR"
@@ -433,7 +440,7 @@ jobs:
             cat "$REVIEW_MD"
             echo
             echo "---"
-            echo "Run: [logs](${RUN_URL})"
+            echo "Run: [logs](${run_link})"
           } > "$RUNNER_TEMP/comment.md"
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
             --method PATCH -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
@@ -467,6 +474,7 @@ jobs:
             exit 0
           fi
 
+          run_link="${RUN_URL}?pr=${PR}"
           case "${REVIEW_OUTCOME:-}" in
             failure) state="failed" ;;
             *)       state="skipped" ;;
@@ -483,7 +491,7 @@ jobs:
           | Model | \`deepseek-v4.1-flash\` on Ollama |
           | Base | \`${BASE}\` |
           | Head | \`${HEAD:0:7}\` |
-          | Run | [logs](${RUN_URL}) |
+          | Run | [logs](${run_link}) |
 
           <sub>Advisory only — not a required check. Re-trigger with \`/ai-review\`.</sub>
           EOF
@@ -554,7 +562,7 @@ jobs:
             echo "| Review time | ${REVIEW_SECONDS:-?} s |"
             echo "| Base | \`${BASE_REF}\` |"
             echo "| Head | \`${HEAD_SHA:0:7}\` |"
-            echo "| Run | [logs](${RUN_URL}) |"
+            echo "| Run | [logs](${RUN_URL}?pr=${PR_NUMBER}) |"
             echo
             echo "Advisory only — not a required check. The deterministic gate in"
             echo "[ci.yml](https://github.com/${GITHUB_REPOSITORY}/blob/main/.github/workflows/ci.yml) protects \`main\`."

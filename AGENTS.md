@@ -136,7 +136,8 @@ a link to the logs, and the reviewer replaces the body with its findings, whose 
 line is `## AI review` followed by `❌` or `✅`** — two outcomes only, so the verdict is scannable
 from the PR list. The finding body **ends with a `Run: [logs](…)` line** pointing back at the
 Actions run that produced it, so the acknowledgement's link survives the body being replaced and
-a reader can open the run and return to the PR. The **run's own summary page** carries the mirror
+a reader can open the run and return to the PR. Every run link carries `?pr=<number>`, the query
+that makes the run page show GitHub's "back to pull request" banner. The **run's own summary page** carries the mirror
 of that link — a `Link this run back to the pull request` step writes the PR number, its URL, and
 the head SHA to `$GITHUB_STEP_SUMMARY` immediately after the review is posted, so a reader who
 arrived from the Actions list has a way back to the pull request. `❌` means a P1 or a red gate;

@@ -8,7 +8,8 @@ non-interactively in CI.
 - The working tree is the pull request's head commit.
 - `origin/<base>` is fetched; the base branch name is in the `BASE_REF` environment variable.
 - `PR_NUMBER` holds the pull request number.
-- `RUN_URL` is the address of the Actions run performing this review.
+- `RUN_LINK` is the address of the Actions run performing this review, with `?pr=$PR_NUMBER`
+  appended so the run page shows the banner back to the pull request.
 - `gh` is authenticated as the workflow token.
 
 ## What to do
@@ -69,7 +70,7 @@ non-interactively in CI.
 
    ```
    ---
-   Run: [logs](<the value of $RUN_URL>)
+   Run: [logs](<the value of $RUN_LINK>)
    ```
 
    Three details make it work:
@@ -81,7 +82,7 @@ non-interactively in CI.
    - **Write it as plain Markdown**, not wrapped in a code fence — the link is part of the
      body; only the shape above is illustrative.
    - **Always write it.** The comment outlives the run and every later run replaces its whole
-     body, so each review must carry its own `$RUN_URL`; dropping it strands a reader who
+     body, so each review must carry its own `$RUN_LINK`; dropping it strands a reader who
      arrived from the pull request with no way back to the logs.
 
 ## Hard rules
