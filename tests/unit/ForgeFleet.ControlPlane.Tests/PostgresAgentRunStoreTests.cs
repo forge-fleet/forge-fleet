@@ -2,6 +2,7 @@ using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeFleet.ControlPlane.Tests;
@@ -20,12 +21,17 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
     public Task DisposeAsync() => Task.CompletedTask;
 
-    private async Task<PostgresAgentRunStore> CreateStoreAsync(DbContextOptions<ControlPlaneDbContext>? options = null)
+    private async Task<PostgresAgentRunStore> CreateStoreAsync(
+        DbContextOptions<ControlPlaneDbContext>? options = null,
+        ILifecycleGatewayClient? gateway = null)
     {
         var db = options is null
             ? await fixture.CreateDbContextAsync()
             : new ControlPlaneDbContext(options);
-        return new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
+        return new PostgresAgentRunStore(
+            db,
+            NullLogger<PostgresAgentRunStore>.Instance,
+            gateway ?? new DisabledLifecycleGatewayClient());
     }
 
     /// <summary>
@@ -81,6 +87,23 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             Message = type == AgentCommandType.Steer ? "Use PostgreSQL" : null,
         };
 
+    private static AgentCommand BudgetCommand(
+        long expectedVersion = 2,
+        DateTimeOffset? expiresAt = null,
+        string runId = "run-1") => new()
+        {
+            CommandId = $"budget-{Guid.NewGuid():n}",
+            RunId = runId,
+            Sequence = 0,
+            Type = AgentCommandType.ExtendBudget,
+            ActorId = "owner-1",
+            IdempotencyKey = $"budget-key-{Guid.NewGuid():n}",
+            ExpectedRunVersion = expectedVersion,
+            CreatedAt = Now,
+            ExpiresAt = expiresAt ?? Now.AddMinutes(5),
+            BudgetExtension = new BudgetExtension(5_000, 3_000, 20, 3),
+        };
+
     [Fact]
     public async Task NewCommand_IsPersisted_WithOneEvent()
     {
@@ -133,6 +156,251 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
             submission.Acceptance!.Result);
 
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Empty(await verify.Commands.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
+        Assert.Equal(2, (await verify.AgentRuns.SingleAsync()).Version);
+    }
+
+    [Fact]
+    public async Task BudgetExtension_StaleVersionDoesNotCallGatewayOrMutateLedger()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var submission = await store.SubmitAsync(BudgetCommand(expectedVersion: 99), Now, default);
+
+        Assert.Equal(
+            new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
+            submission.Acceptance!.Result);
+        Assert.Empty(gateway.Calls);
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Empty(await verify.Commands.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(2, run.Version);
+        Assert.Null(run.CredentialRequestLimit);
+    }
+
+    [Fact]
+    public async Task BudgetExtension_ExpiredAndWrongStateDoNotCallGateway()
+    {
+        await using (var expiredDb = await fixture.CreateDbContextAsync())
+        {
+            await SeedRunningRunAsync(expiredDb);
+            var gateway = new RecordingLifecycleGatewayClient();
+            var store = await CreateStoreAsync(gateway: gateway);
+
+            var expired = await store.SubmitAsync(BudgetCommand(expiresAt: Now), Now, default);
+
+            Assert.Equal(
+                new CommandApplyResult.Rejected(CommandRejectionReason.Expired),
+                expired.Acceptance!.Result);
+            Assert.Empty(gateway.Calls);
+            await using var verify = await fixture.CreateDbContextAsync();
+            Assert.Null((await verify.AgentRuns.SingleAsync()).CredentialRequestLimit);
+        }
+
+        await fixture.ResetAsync();
+        await using (var wrongStateDb = await fixture.CreateDbContextAsync())
+        {
+            var run = new AgentRun
+            {
+                RunId = "run-1",
+                TaskId = "task-1",
+                AgentId = "developer",
+                AttemptId = "attempt-run-1",
+                Deadline = Now.AddHours(1),
+                CreatedAt = Now,
+            };
+            run.AdvanceLeaseEpoch();
+            run.TryTransition(AgentRunState.Starting, Now);
+            run.TryTransition(AgentRunState.Running, Now);
+            run.TryTransition(AgentRunState.Finalizing, Now);
+            wrongStateDb.AgentRuns.Add(AgentRunRecord.FromDomain(run));
+            await wrongStateDb.SaveChangesAsync();
+
+            var gateway = new RecordingLifecycleGatewayClient();
+            var store = await CreateStoreAsync(gateway: gateway);
+            var wrongState = await store.SubmitAsync(BudgetCommand(expectedVersion: 3), Now, default);
+
+            Assert.Equal(
+                new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState),
+                wrongState.Acceptance!.Result);
+            Assert.Empty(gateway.Calls);
+            await using var verify = await fixture.CreateDbContextAsync();
+            Assert.Equal(3, (await verify.AgentRuns.SingleAsync()).Version);
+            Assert.Null((await verify.AgentRuns.SingleAsync()).CredentialRequestLimit);
+        }
+    }
+
+    [Fact]
+    public async Task BudgetExtension_AcceptedPathAppliesAllLimitsAfterGatewayValidation()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
+
+        Assert.IsType<CommandApplyResult.Applied>(submission.Acceptance!.Result);
+        Assert.Equal(["extend:attempt-run-1"], gateway.Calls);
+        Assert.Equal((5_000L, 3_000L, 20, 3), gateway.LastBudgetExtension);
+        await using var verify = await fixture.CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(3, run.Version);
+        Assert.Equal(20, run.CredentialRequestLimit);
+        Assert.Equal(3, run.CredentialMaxConcurrentRequests);
+        Assert.Equal(5_000, run.CredentialInputTokenLimit);
+        Assert.Equal(3_000, run.CredentialOutputTokenLimit);
+    }
+
+    [Fact]
+    public async Task BudgetExtension_BelowConsumedUsageIs422DecisionWithoutRunMetadataMutation()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient
+        {
+            BudgetOutcome = GatewayBudgetExtensionOutcome.BelowConsumedUsage,
+        };
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
+
+        Assert.Equal(
+            new CommandApplyResult.Rejected(CommandRejectionReason.BelowConsumedUsage),
+            submission.Acceptance!.Result);
+        Assert.Single(gateway.Calls);
+        await using var verify = await fixture.CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(2, run.Version);
+        Assert.Null(run.CredentialRequestLimit);
+        Assert.Equal(CommandRejectionReason.BelowConsumedUsage, (await verify.Commands.SingleAsync()).RejectionReason);
+    }
+
+    [Fact]
+    public async Task BudgetExtension_GatewayUnavailableReturnsFailureWithoutPersistingRunChanges()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient
+        {
+            BudgetOutcome = GatewayBudgetExtensionOutcome.Unavailable,
+        };
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
+
+        Assert.Equal(CommandSubmissionStatus.GatewayFailure, submission.Status);
+        Assert.Single(gateway.Calls);
+        await using var verify = await fixture.CreateDbContextAsync();
+        Assert.Empty(await verify.Commands.ToListAsync());
+        Assert.Empty(await verify.AgentEvents.ToListAsync());
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(2, run.Version);
+        Assert.Null(run.CredentialRequestLimit);
+    }
+
+    [Fact]
+    public async Task BudgetExtension_SerializesCompetingCommandBeforeGatewayMutation()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+
+        var gatewayEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueGateway = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new RecordingLifecycleGatewayClient
+        {
+            BudgetExtensionEntered = gatewayEntered,
+            ContinueBudgetExtension = continueGateway,
+        };
+        var budgetStore = await CreateStoreAsync(gateway: gateway);
+        var budgetTask = budgetStore.SubmitAsync(BudgetCommand(), Now, default);
+        Task<CommandSubmission>? competingTask = null;
+
+        try
+        {
+            await gatewayEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            var competingLockStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var competingStore = await CreateStoreAsync(
+                fixture.BuildOptions(new RunLockStartedInterceptor(competingLockStarted)));
+            competingTask = competingStore.SubmitAsync(
+                Command(AgentCommandType.Kill, 2, "kill-after-budget", "cmd-kill"),
+                Now,
+                default);
+
+            // The interceptor fires as the competing FOR UPDATE query is issued. It is now
+            // contending with the budget transaction, which is deliberately held in the Gateway.
+            await competingLockStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            continueGateway.TrySetResult(true);
+        }
+
+        var budgetSubmission = await budgetTask;
+        var competingSubmission = await competingTask;
+
+        Assert.IsType<CommandApplyResult.Applied>(budgetSubmission.Acceptance!.Result);
+        Assert.Equal(
+            new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
+            competingSubmission.Acceptance!.Result);
+        Assert.Equal(["extend:attempt-run-1"], gateway.Calls);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync();
+        Assert.Equal(3, run.Version);
+        Assert.Equal(20, run.CredentialRequestLimit);
+        Assert.Single(await verify.Commands.ToListAsync());
+        Assert.Single(await verify.AgentEvents.ToListAsync());
+    }
+
+    [Fact]
+    public async Task FinalizeRevokesOrdinaryCredentialAndKillRevokesAll()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
+        Assert.IsType<CommandApplyResult.Applied>(finalize.Acceptance!.Result);
+        Assert.Equal(["revoke:attempt-run-1:Ordinary"], gateway.Calls);
+
+        await using (var verify = await fixture.CreateDbContextAsync())
+        {
+            Assert.Contains(
+                await verify.AgentEvents.Select(e => e.Type).ToListAsync(),
+                type => type == ForgeFleet.Contracts.Events.AgentEventNames.CredentialRevoked);
+        }
+
+        await fixture.ResetAsync();
+        await using var killDb = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(killDb);
+        var killGateway = new RecordingLifecycleGatewayClient();
+        var killStore = await CreateStoreAsync(gateway: killGateway);
+        var killed = await killStore.SubmitAsync(Command(AgentCommandType.Kill, 2), Now, default);
+        Assert.IsType<CommandApplyResult.Applied>(killed.Acceptance!.Result);
+        Assert.Equal(["revoke:attempt-run-1:all"], killGateway.Calls);
+    }
+
+    [Fact]
+    public async Task FailedCredentialRevokeDoesNotPersistCommandOrSuccessfulRevocationEvent()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient { RevokeResult = false };
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var submission = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
+
+        Assert.Equal(CommandSubmissionStatus.GatewayFailure, submission.Status);
+        Assert.Equal(["revoke:attempt-run-1:Ordinary"], gateway.Calls);
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Empty(await verify.Commands.ToListAsync());
         Assert.Empty(await verify.AgentEvents.ToListAsync());
@@ -236,14 +504,10 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await using var db = await fixture.CreateDbContextAsync();
         await SeedRunningRunAsync(db);
 
-        // Both writes are held until each has read version 2, so neither can win by reading the
-        // other's commit. The loser must answer a version conflict, not throw. This fails if the
-        // concurrency exception is rethrown, which is the bug the test exists to catch.
-        var barrier = new CommandSaveRaceBarrier(participants: 2);
-        var options = fixture.BuildOptions(barrier);
-
-        var first = await CreateStoreAsync(options);
-        var second = await CreateStoreAsync(options);
+        // The per-run lock lets one command commit first; the other reads that committed version
+        // and returns the same conflict as the optimistic-concurrency path.
+        var first = await CreateStoreAsync();
+        var second = await CreateStoreAsync();
 
         var results = await Task.WhenAll(
             first.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-a", "cmd-a"), Now, default),

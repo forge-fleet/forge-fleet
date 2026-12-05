@@ -61,7 +61,14 @@ public sealed class ControlPlaneCommandClient(
             return body is null
                 ? new CommandPullOutcome.Unavailable()
                 : new CommandPullOutcome.Pulled(new CommandBatch(
-                    [.. body.Commands.Select(c => new WorkerCommand(c.CommandId, c.RunId, c.Sequence, c.Type, c.Attempt))],
+                    [.. body.Commands.Select(c => new WorkerCommand(
+                        c.CommandId,
+                        c.RunId,
+                        c.Sequence,
+                        c.Type,
+                        c.Attempt,
+                        c.FinalizationToken,
+                        c.CredentialExpiresAt))],
                     body.NextSequence,
                     body.HasMore));
         }
@@ -133,5 +140,12 @@ public sealed class ControlPlaneCommandClient(
 
     private sealed record BatchBody(long NextSequence, bool HasMore, IReadOnlyList<CommandBody> Commands);
 
-    private sealed record CommandBody(string CommandId, string RunId, long Sequence, AgentCommandType Type, int Attempt);
+    private sealed record CommandBody(
+        string CommandId,
+        string RunId,
+        long Sequence,
+        AgentCommandType Type,
+        int Attempt,
+        string? FinalizationToken,
+        DateTimeOffset? CredentialExpiresAt);
 }

@@ -12,4 +12,6 @@ public sealed record WorkerCommand(
     string RunId,
     long Sequence,
     AgentCommandType Type,
-    int Attempt);
+    int Attempt,
+    string? FinalizationToken = null,
+    DateTimeOffset? CredentialExpiresAt = null);

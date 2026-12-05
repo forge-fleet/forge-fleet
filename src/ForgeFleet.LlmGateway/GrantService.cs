@@ -116,8 +116,24 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         long inputTokenLimit,
         long outputTokenLimit,
         int requestLimit,
-        CancellationToken cancellationToken) =>
-        grants.ExtendBudgetAsync(attemptId, inputTokenLimit, outputTokenLimit, requestLimit, cancellationToken);
+        int maxConcurrentRequests,
+        CancellationToken cancellationToken)
+    {
+        if (maxConcurrentRequests < 1 || maxConcurrentRequests > Policy.MaxConcurrentRequestsPerAttempt)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxConcurrentRequests),
+                $"maxConcurrentRequests must be between 1 and {Policy.MaxConcurrentRequestsPerAttempt}.");
+        }
+
+        return grants.ExtendBudgetAsync(
+            attemptId,
+            inputTokenLimit,
+            outputTokenLimit,
+            requestLimit,
+            maxConcurrentRequests,
+            cancellationToken);
+    }
 
     private static int Clamp(int? requested, int minimum, int maximum) =>
         Math.Clamp(requested ?? maximum, minimum, maximum);

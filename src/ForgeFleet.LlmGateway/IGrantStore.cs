@@ -102,5 +102,6 @@ public interface IGrantStore
         long inputTokenLimit,
         long outputTokenLimit,
         int requestLimit,
+        int maxConcurrentRequests,
         CancellationToken cancellationToken);
 }

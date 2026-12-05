@@ -17,7 +17,7 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// <item>Idempotency: an equivalent prior delivery replays its recorded decision. SPEC §16.4.</item>
 /// <item>Optimistic concurrency: a stale <see cref="AgentCommand.ExpectedRunVersion"/> conflicts before any change. SPEC §12.3.</item>
 /// <item>Expiry: a command past its deadline is rejected, never applied. SPEC §16.4.</item>
-/// <item>Unsupported: <see cref="AgentCommandType.ExtendBudget"/> is refused until budget validation exists. SPEC §16.9, §16.3.</item>
+/// <item>Budget extension: its pure eligibility decision is made before the Gateway is called. SPEC §16.9.</item>
 /// <item>Acceptance: delegated to <see cref="AgentCommand.IsAcceptableIn"/>. SPEC §9.1.</item>
 /// <item>Transition: delegated to <see cref="AgentRun.TryTransition"/>. SPEC §11.2.</item>
 /// </list>
@@ -92,14 +92,44 @@ public static class AgentCommandApplier
             return Decide(run, command, now);
         }
 
-        if (extension.InputTokenLimit < 1
-            || extension.OutputTokenLimit < 1
-            || extension.RequestLimit < 1
-            || extension.MaxConcurrentRequests < 1)
+        var eligibility = ValidateBudgetExtension(run, command, now, extension);
+        if (eligibility is not CommandApplyResult.Applied)
         {
-            return new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented);
+            return eligibility;
         }
 
+        run.AdvanceVersion();
+        return new CommandApplyResult.Applied(run.State);
+    }
+
+    /// <summary>
+    /// Makes the pure Control Plane decision for a budget extension before any Gateway side effect.
+    /// Does not mutate <paramref name="run"/>. SPEC §12.3, §16.2, §16.9.
+    /// </summary>
+    public static CommandApplyResult ValidateBudgetExtension(
+        AgentRun run,
+        AgentCommand command,
+        DateTimeOffset now,
+        BudgetExtension extension)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(extension);
+
+        if (!string.Equals(run.RunId, command.RunId, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Command '{command.CommandId}' targets run '{command.RunId}', not '{run.RunId}'.",
+                nameof(command));
+        }
+
+        if (command.Type != AgentCommandType.ExtendBudget)
+        {
+            throw new ArgumentException("Only ExtendBudget commands can be validated here.", nameof(command));
+        }
+
+        // Check the optimistic token before expiry or budget shape, just as the ordinary command
+        // decision does, so a stale client always gets the same conflict.
         if (command.ExpectedRunVersion != run.Version)
         {
             return new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch);
@@ -115,7 +145,14 @@ public static class AgentCommandApplier
             return new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState);
         }
 
-        run.AdvanceVersion();
+        if (extension.InputTokenLimit < 1
+            || extension.OutputTokenLimit < 1
+            || extension.RequestLimit < 1
+            || extension.MaxConcurrentRequests < 1)
+        {
+            return new CommandApplyResult.Rejected(CommandRejectionReason.InvalidBudgetExtension);
+        }
+
         return new CommandApplyResult.Applied(run.State);
     }
 
@@ -164,9 +201,8 @@ public static class AgentCommandApplier
             return new CommandApplyResult.Rejected(CommandRejectionReason.Expired);
         }
 
-        // ExtendBudget must be validated against consumed usage and outstanding reservations by
-        // the Gateway. Applying it unreconciled would raise a cap that is already spent, so it is
-        // refused until that validation exists. SPEC §16.9, §16.3.
+        // The store must call ValidateBudgetExtension before asking the Gateway to update its
+        // ledger. This plain applier has no Gateway and therefore refuses to guess. SPEC §16.9.
         if (command.Type == AgentCommandType.ExtendBudget)
         {
             return new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented);

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Deliveries;
@@ -27,7 +28,79 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
 
     private static PostgresCommandDeliveryStore CreateStore(ControlPlaneDbContext db) =>
-        new(db, NullLogger<PostgresCommandDeliveryStore>.Instance);
+        new(db, NullLogger<PostgresCommandDeliveryStore>.Instance, new DisabledLifecycleGatewayClient());
+
+    [Fact]
+    public async Task FinalizationCredentialIsDeliveredOnceAndNeverPersistedOrLogged()
+    {
+        await using var db = await CreateDbContextAsync();
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-final-delivery", Now);
+        var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
+        commandRecord.Type = AgentCommandType.Finalize;
+        var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
+        run.State = AgentRunState.Finalizing;
+        await db.SaveChangesAsync();
+
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = new PostgresCommandDeliveryStore(db, NullLogger<PostgresCommandDeliveryStore>.Instance, gateway);
+        var request = new CommandPullRequest(
+            command.RunId,
+            lease.WorkerId,
+            lease.LeaseId,
+            lease.LeaseEpoch,
+            0,
+            20);
+
+        var firstPull = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(request, Now, CancellationToken.None));
+        var firstCommand = Assert.Single(firstPull.Batch.Commands);
+        Assert.Equal("test-finalization-token", firstCommand.FinalizationCredential!.Token);
+        var response = CommandDeliveryResponse.FromPulled(firstCommand);
+        Assert.Equal("test-finalization-token", response.FinalizationToken);
+
+        var retry = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(request, Now.AddSeconds(1), CancellationToken.None));
+        Assert.Null(Assert.Single(retry.Batch.Commands).FinalizationCredential);
+        Assert.Equal(["mint:attempt-run-final-delivery:Finalization"], gateway.Calls);
+
+        var persisted = JsonSerializer.Serialize(new
+        {
+            run = await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == command.RunId),
+            command = await db.Commands.AsNoTracking().SingleAsync(c => c.CommandId == command.CommandId),
+            deliveries = await db.CommandDeliveries.AsNoTracking().ToListAsync(),
+            events = await db.AgentEvents.AsNoTracking().ToListAsync(),
+        });
+        Assert.DoesNotContain("test-finalization-token", persisted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FinalizationMintFailureRollsBackDeliveryForRetry()
+    {
+        await using var db = await CreateDbContextAsync();
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-final-mint-failure", Now);
+        var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
+        commandRecord.Type = AgentCommandType.Finalize;
+        var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
+        run.State = AgentRunState.Finalizing;
+        await db.SaveChangesAsync();
+
+        var gateway = new RecordingLifecycleGatewayClient { MintResult = null };
+        var store = new PostgresCommandDeliveryStore(db, NullLogger<PostgresCommandDeliveryStore>.Instance, gateway);
+        var request = new CommandPullRequest(
+            command.RunId,
+            lease.WorkerId,
+            lease.LeaseId,
+            lease.LeaseEpoch,
+            0,
+            20);
+
+        await Assert.ThrowsAsync<LifecycleGatewayUnavailableException>(
+            () => store.PullAsync(request, Now, CancellationToken.None));
+        Assert.Empty(await db.CommandDeliveries.ToListAsync());
+        Assert.DoesNotContain(
+            await db.AgentEvents.Select(e => e.Type).ToListAsync(),
+            type => type == ForgeFleet.Contracts.Events.AgentEventNames.CommandDelivered);
+    }
 
     /// <summary>
     /// Creates a run, claims it, moves it to <c>Running</c>, and submits one steer — all through the

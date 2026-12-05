@@ -1,4 +1,5 @@
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
@@ -24,13 +25,14 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
 
     private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
 
-    private async Task<PostgresLeaseStore> CreateStoreAsync()
+    private async Task<PostgresLeaseStore> CreateStoreAsync(ILifecycleGatewayClient? gateway = null)
     {
         var db = await CreateDbContextAsync();
         return new PostgresLeaseStore(
             db,
             Options.Create(new LeaseOptions { LeaseDuration = TimeSpan.FromSeconds(60) }),
-            NullLogger<PostgresLeaseStore>.Instance);
+            NullLogger<PostgresLeaseStore>.Instance,
+            gateway ?? new DisabledLifecycleGatewayClient());
     }
 
     /// <summary>Creates the run through the store's own create path, so no row is written by hand.</summary>
@@ -56,7 +58,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Claim_ThatLosesTheEventSequenceToARejectedCommand_RetriesInsteadOfFailing()
+    public async Task ClaimAndCommand_SerializeOnTheRunRow()
     {
         await using var seed = await CreateDbContextAsync();
         await CreatePendingRunAsync(seed, "run-1", Now);
@@ -69,18 +71,17 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
             NullLogger<PostgresLeaseStore>.Instance);
 
         var claimTask = Task.Run(() => claimStore.ClaimAsync("worker-a", Now, CancellationToken.None));
+        Task<CommandSubmission>? submissionTask = null;
 
         try
         {
             await pause.Reached.WaitAsync(TimeSpan.FromSeconds(30));
 
-            // A rejected command never updates agent_runs, so it takes no row lock and does not see
-            // the claim's uncommitted lease. It reads the same next sequence the claim did and
-            // commits first, which makes the claim's insert collide when it resumes.
+            var commandLockStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var submission = new PostgresAgentRunStore(
-                await CreateDbContextAsync(),
+                new ControlPlaneDbContext(fixture.BuildOptions(new RunLockStartedInterceptor(commandLockStarted))),
                 NullLogger<PostgresAgentRunStore>.Instance);
-            var submitted = await submission.SubmitAsync(
+            submissionTask = submission.SubmitAsync(
                 new AgentCommand
                 {
                     CommandId = "cmd-1",
@@ -95,28 +96,33 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
                 },
                 Now,
                 default);
-            Assert.IsType<CommandApplyResult.Rejected>(submitted.Acceptance!.Result);
+            await commandLockStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
         finally
         {
             pause.Resume();
         }
 
-        // The claim must recover: a grant, not a thrown DbUpdateException that the endpoint maps to 500.
+        // The claim commits its new version; the waiting command must then conflict before
+        // persisting a command or taking any other action from the stale version.
         var claim = await claimTask;
         Assert.IsType<LeaseClaim.Granted>(claim);
+        var submitted = await submissionTask;
+        Assert.Equal(
+            new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
+            submitted.Acceptance!.Result);
 
         await using var verify = await CreateDbContextAsync();
         Assert.Equal(AgentRunState.Starting, (await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1")).State);
         Assert.Single(await verify.Leases.ToListAsync());
+        Assert.Empty(await verify.Commands.ToListAsync());
 
-        // Both writers ended up in the run's stream with distinct sequences, so neither lost its event.
         var sequences = await verify.AgentEvents
             .Where(e => e.RunId == "run-1")
             .Select(e => e.Sequence)
             .OrderBy(s => s)
             .ToListAsync();
-        Assert.Equal([1L, 2L, 3L], sequences);
+        Assert.Equal([1L, 2L], sequences);
     }
 
     [Fact]
@@ -147,6 +153,74 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         var leased = await verify.AgentEvents.Where(e => e.Type == "RunLeased").ToListAsync();
         var only = Assert.Single(leased);
         Assert.Equal("run-1", only.RunId);
+    }
+
+    [Fact]
+    public async Task ClaimMintsOrdinaryCredentialAndReclaimRevokesPreviousBeforeMintingAgain()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-credential-reclaim", Now);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway);
+
+        var firstClaim = await store.ClaimAsync("worker-a", Now, CancellationToken.None);
+        Assert.IsType<LeaseClaim.Granted>(firstClaim);
+        Assert.Equal(["mint:attempt-run-credential-reclaim:Ordinary"], gateway.Calls);
+
+        var reclaimed = await store.ClaimAsync("worker-b", Now.AddSeconds(61), CancellationToken.None);
+        Assert.IsType<LeaseClaim.Granted>(reclaimed);
+        Assert.Equal(
+            [
+                "mint:attempt-run-credential-reclaim:Ordinary",
+                "revoke:attempt-run-credential-reclaim:all",
+                "mint:attempt-run-credential-reclaim:Ordinary",
+            ],
+            gateway.Calls);
+    }
+
+    [Fact]
+    public async Task ClaimCredentialFailureIsDistinctAndLeavesNoUsableLease()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-credential-failure", Now);
+        var gateway = new RecordingLifecycleGatewayClient { MintResult = null };
+        var store = await CreateStoreAsync(gateway);
+
+        var claim = await store.ClaimAsync("worker-a", Now, CancellationToken.None);
+
+        Assert.IsType<LeaseClaim.GatewayFailure>(claim);
+        Assert.Equal(["mint:attempt-run-credential-failure:Ordinary"], gateway.Calls);
+        await using var verify = await CreateDbContextAsync();
+        Assert.Equal(AgentRunState.Pending, (await verify.AgentRuns.SingleAsync()).State);
+        Assert.Empty(await verify.Leases.Where(l => l.EndedAt == null).ToListAsync());
+        Assert.DoesNotContain(
+            await verify.AgentEvents.ToListAsync(),
+            agentEvent => agentEvent.Type == ForgeFleet.Contracts.Events.AgentEventNames.CredentialRevoked);
+    }
+
+    [Fact]
+    public async Task ClaimFailedCredentialWithdrawalDoesNotAppendCredentialRevokedEvent()
+    {
+        await using var db = await CreateDbContextAsync();
+        await CreatePendingRunAsync(db, "run-failed-withdrawal", Now);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway);
+        Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default));
+        gateway.RevokeResult = false;
+
+        var failedClaim = await store.ClaimAsync("worker-b", Now.AddSeconds(61), default);
+
+        Assert.IsType<LeaseClaim.GatewayFailure>(failedClaim);
+        Assert.Equal(
+            [
+                "mint:attempt-run-failed-withdrawal:Ordinary",
+                "revoke:attempt-run-failed-withdrawal:all",
+            ],
+            gateway.Calls);
+        await using var verify = await CreateDbContextAsync();
+        Assert.DoesNotContain(
+            await verify.AgentEvents.ToListAsync(),
+            agentEvent => agentEvent.Type == ForgeFleet.Contracts.Events.AgentEventNames.CredentialRevoked);
     }
 
     [Fact]
