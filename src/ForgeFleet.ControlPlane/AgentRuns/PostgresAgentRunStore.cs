@@ -84,8 +84,10 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var runRecord = await db.AgentRuns
-            .FirstOrDefaultAsync(r => r.RunId == command.RunId, cancellationToken);
+        // Serialize every command decision on the run row. In particular, a competing command
+        // must wait for an ExtendBudget Gateway mutation to commit, then validate against the new
+        // version before it can perform its own external effect.
+        var runRecord = await RowLocks.LockRunAsync(db, command.RunId, cancellationToken);
 
         if (runRecord is null)
         {
@@ -114,43 +116,63 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         var sequencedCommand = command.WithSequence(nextSequence);
         CommandApplyResult result;
         if (sequencedCommand.Type == AgentCommandType.ExtendBudget
-            && sequencedCommand.BudgetExtension is { } extension
-            && gateway is not DisabledLifecycleGatewayClient)
+            && sequencedCommand.BudgetExtension is { } extension)
         {
-            bool extended;
-            try
+            var eligibility = AgentCommandApplier.ValidateBudgetExtension(run, sequencedCommand, now, extension);
+            if (eligibility is not CommandApplyResult.Applied)
             {
-                extended = await gateway.ExtendBudgetAsync(
-                    run.AttemptId,
-                    extension.InputTokenLimit,
-                    extension.OutputTokenLimit,
-                    extension.RequestLimit,
-                    cancellationToken);
+                result = eligibility;
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            else if (gateway is DisabledLifecycleGatewayClient)
             {
-                await transaction.RollbackAsync(cancellationToken);
-                logger.LogWarning(ex, "Gateway unreachable while extending budget for attempt {AttemptId}.", run.AttemptId);
-                return new CommandSubmission(
-                    CommandSubmissionStatus.GatewayFailure,
-                    null,
-                    "The LLM Gateway was unreachable while extending the budget.");
+                result = new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented);
             }
-            if (!extended)
+            else
             {
-                await transaction.RollbackAsync(cancellationToken);
-                return new CommandSubmission(
-                    CommandSubmissionStatus.GatewayFailure,
-                    null,
-                    "The LLM Gateway refused or failed the budget extension.");
-            }
+                GatewayBudgetExtensionOutcome gatewayOutcome;
+                try
+                {
+                    gatewayOutcome = await gateway.ExtendBudgetAsync(
+                        run.AttemptId,
+                        extension.InputTokenLimit,
+                        extension.OutputTokenLimit,
+                        extension.RequestLimit,
+                        extension.MaxConcurrentRequests,
+                        cancellationToken);
+                }
+                catch (Exception ex) when (ex is HttpRequestException
+                    || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    logger.LogWarning(ex, "Gateway unreachable while extending budget for attempt {AttemptId}.", run.AttemptId);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The LLM Gateway was unavailable while extending the budget.");
+                }
 
-            result = AgentCommandApplier.ApplyValidatedBudgetExtension(
-                run,
-                sequencedCommand,
-                null,
-                now,
-                extension);
+                if (gatewayOutcome == GatewayBudgetExtensionOutcome.BelowConsumedUsage)
+                {
+                    result = new CommandApplyResult.Rejected(CommandRejectionReason.BelowConsumedUsage);
+                }
+                else if (gatewayOutcome == GatewayBudgetExtensionOutcome.Unavailable)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return new CommandSubmission(
+                        CommandSubmissionStatus.GatewayFailure,
+                        null,
+                        "The LLM Gateway was unavailable while extending the budget.");
+                }
+                else
+                {
+                    result = AgentCommandApplier.ApplyValidatedBudgetExtension(
+                        run,
+                        sequencedCommand,
+                        null,
+                        now,
+                        extension);
+                }
+            }
         }
         else
         {
@@ -167,7 +189,6 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 new CommandAcceptance(command.CommandId, command.RunId, result, nextSequence));
         }
 
-        var finalizationCredential = (MintedCredential?)null;
         var credentialRevoked = false;
         var credentialScope = (GrantScope?)null;
         if (result is CommandApplyResult.Applied applied
@@ -176,13 +197,9 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             if (applied.NewState == AgentRunState.Finalizing)
             {
                 bool revoked;
-                MintedCredential? finalization;
                 try
                 {
                     revoked = await gateway.RevokeAsync(run.AttemptId, GrantScope.Ordinary, cancellationToken);
-                    finalization = revoked
-                        ? await gateway.MintAsync(run.AttemptId, GrantScope.Finalization, cancellationToken)
-                        : null;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
                 {
@@ -203,15 +220,6 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                         "The LLM Gateway could not revoke the ordinary credential before finalization.");
                 }
 
-                if (finalization is null)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The ordinary credential was revoked, but the LLM Gateway could not mint the finalization credential.");
-                }
-                finalizationCredential = finalization;
                 credentialRevoked = true;
                 credentialScope = GrantScope.Ordinary;
             }
@@ -251,22 +259,14 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         runRecord.Outcome = run.Outcome;
         runRecord.StartedAt = run.StartedAt;
         runRecord.FinishedAt = run.FinishedAt;
-        if (sequencedCommand.BudgetExtension is { } appliedExtension)
+        if (result is CommandApplyResult.Applied
+            && sequencedCommand.BudgetExtension is { } appliedExtension)
         {
             runRecord.CredentialRequestLimit = appliedExtension.RequestLimit;
             runRecord.CredentialMaxConcurrentRequests = appliedExtension.MaxConcurrentRequests;
             runRecord.CredentialInputTokenLimit = appliedExtension.InputTokenLimit;
             runRecord.CredentialOutputTokenLimit = appliedExtension.OutputTokenLimit;
         }
-        if (finalizationCredential is not null)
-        {
-            runRecord.CredentialExpiresAt = finalizationCredential.ExpiresAt;
-            runRecord.CredentialRequestLimit = finalizationCredential.RequestLimit;
-            runRecord.CredentialMaxConcurrentRequests = finalizationCredential.MaxConcurrentRequests;
-            runRecord.CredentialInputTokenLimit = finalizationCredential.InputTokenLimit;
-            runRecord.CredentialOutputTokenLimit = finalizationCredential.OutputTokenLimit;
-        }
-
         var record = CommandRecord.FromDomain(command.WithSequence(nextSequence), result, nextSequence);
         db.Commands.Add(record);
 

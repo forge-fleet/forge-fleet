@@ -1,6 +1,7 @@
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
-using ForgeFleet.LlmGateway.Persistence;
+using ForgeFleet.LlmGateway;
+using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.LlmGateway.Tests;
 
@@ -26,10 +27,11 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
     private static ModelAccessGrant Grant(
         string attemptId = "attempt-1",
         int requestLimit = 10,
-        int maxConcurrent = 1) => new()
+        int maxConcurrent = 1,
+        string? tokenHash = null) => new()
         {
             AttemptId = attemptId,
-            TokenHash = $"hash-{attemptId}",
+            TokenHash = tokenHash ?? $"hash-{attemptId}",
             AllowedModels = new HashSet<string>(["model-a"], StringComparer.Ordinal),
             ExpiresAt = Now.AddMinutes(30),
             RequestLimit = requestLimit,
@@ -103,6 +105,71 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         Assert.NotNull(snapshot);
         Assert.Equal(1, snapshot.RequestsUsed);
         Assert.Equal(1, snapshot.InFlight.LiveCountAt(Now));
+    }
+
+    [Fact]
+    public async Task BudgetExtensionUpdatesTheLedgerConcurrencyLimit()
+    {
+        var store = fixture.CreateStore();
+        var grant = Grant(attemptId: "attempt-budget-concurrency", maxConcurrent: 1);
+        await store.RegisterAsync(grant, Budget(), CancellationToken.None);
+
+        var extended = await store.ExtendBudgetAsync(
+            grant.AttemptId,
+            inputTokenLimit: 20_000,
+            outputTokenLimit: 20_000,
+            requestLimit: 20,
+            maxConcurrentRequests: 2,
+            CancellationToken.None);
+
+        Assert.True(extended);
+        var snapshot = await store.FindAsync(grant.TokenHash, CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(2, snapshot.Grant.MaxConcurrentRequests);
+
+        var first = await store.TryBeginRequestAsync(grant.TokenHash, Now, 0, 0, CancellationToken.None);
+        var second = await store.TryBeginRequestAsync(grant.TokenHash, Now, 0, 0, CancellationToken.None);
+        var third = await store.TryBeginRequestAsync(grant.TokenHash, Now, 0, 0, CancellationToken.None);
+        Assert.True(first.IsAllowed);
+        Assert.True(second.IsAllowed);
+        Assert.Equal(ModelAccessDenial.ConcurrencyLimitReached, third.Denial);
+    }
+
+    [Fact]
+    public async Task BudgetExtensionRejectsConcurrencyOutsideGatewayPolicy()
+    {
+        var service = new GrantService(
+            fixture.CreateStore(),
+            Options.Create(new GatewayOptions { MaxConcurrentRequestsPerAttempt = 2 }),
+            TimeProvider.System);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            service.ExtendBudgetAsync("attempt-invalid-concurrency", 10_000, 10_000, 10, 3, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            service.ExtendBudgetAsync("attempt-invalid-concurrency", 10_000, 10_000, 10, 0, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task FinalizationCredentialAttachesToTheActiveLedgerAfterReclaim()
+    {
+        var store = fixture.CreateStore();
+        var attemptId = "attempt-reclaimed-ledger";
+        var previous = Grant(attemptId, tokenHash: "old-ledger");
+        await store.RegisterAsync(previous, Budget(), CancellationToken.None);
+        Assert.True(await store.RevokeAsync(attemptId, scope: null, Now, CancellationToken.None));
+
+        var active = Grant(attemptId, tokenHash: "active-ledger");
+        await store.RegisterAsync(active, Budget(inputLimit: 7_000), CancellationToken.None);
+        var activeSnapshot = await store.FindAsync(active.TokenHash, CancellationToken.None);
+        Assert.NotNull(activeSnapshot);
+        Assert.Equal("active-ledger", activeSnapshot.Grant.TokenHash);
+        var finalization = FinalizationCredential(attemptId);
+        await store.RegisterAsync(finalization, Budget(), CancellationToken.None);
+
+        var snapshot = await store.FindAsync(finalization.TokenHash, CancellationToken.None);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(7_000, snapshot.Budget.InputLimit);
     }
 
     [Fact]

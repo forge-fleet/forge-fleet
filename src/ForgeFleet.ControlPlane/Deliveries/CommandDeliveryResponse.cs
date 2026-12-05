@@ -22,10 +22,16 @@ public sealed record CommandDeliveryResponse(
     DateTimeOffset? DeliveredAt,
     DateTimeOffset? AcknowledgedAt,
     string? Result,
-    string? ErrorCode)
+    string? ErrorCode,
+    string? FinalizationToken,
+    DateTimeOffset? CredentialExpiresAt)
 {
     public static CommandDeliveryResponse FromPulled(PulledCommand pulled) =>
-        FromResult(new CommandDeliveryResult(pulled.Command, pulled.Delivery));
+        FromResult(new CommandDeliveryResult(pulled.Command, pulled.Delivery)) with
+        {
+            FinalizationToken = pulled.FinalizationCredential?.Token,
+            CredentialExpiresAt = pulled.FinalizationCredential?.ExpiresAt,
+        };
 
     public static CommandDeliveryResponse FromResult(CommandDeliveryResult result)
     {
@@ -47,6 +53,8 @@ public sealed record CommandDeliveryResponse(
             delivery.DeliveredAt,
             delivery.AcknowledgedAt,
             delivery.Result,
-            delivery.ErrorCode);
+            delivery.ErrorCode,
+            null,
+            null);
     }
 }

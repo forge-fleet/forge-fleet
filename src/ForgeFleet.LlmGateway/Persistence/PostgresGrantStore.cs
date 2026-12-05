@@ -424,6 +424,7 @@ public sealed class PostgresGrantStore(
         long inputTokenLimit,
         long outputTokenLimit,
         int requestLimit,
+        int maxConcurrentRequests,
         CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -462,6 +463,7 @@ public sealed class PostgresGrantStore(
             grant.InputLimit = inputTokenLimit;
             grant.OutputLimit = outputTokenLimit;
             grant.RequestLimit = requestLimit;
+            grant.MaxConcurrentRequests = maxConcurrentRequests;
 
             var credentials = await db.Credentials
                 .Where(c => c.TokenHashOfGrant == grant.TokenHash
@@ -558,7 +560,9 @@ public sealed class PostgresGrantStore(
         CancellationToken cancellationToken)
     {
         var existing = await db.Grants
-            .Where(g => g.AttemptId == grant.AttemptId)
+            .Where(g => g.AttemptId == grant.AttemptId && g.RevokedAt == null)
+            .OrderByDescending(g => g.ExpiresAt)
+            .ThenByDescending(g => g.TokenHash)
             .Select(g => g.TokenHash)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);

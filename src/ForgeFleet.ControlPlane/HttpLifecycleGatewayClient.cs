@@ -1,60 +1,10 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using ForgeFleet.Contracts.Llm;
 
 namespace ForgeFleet.ControlPlane;
-
-public interface ILifecycleGatewayClient
-{
-    Task<MintedCredential?> MintAsync(
-        string attemptId,
-        GrantScope scope,
-        CancellationToken cancellationToken);
-
-    Task<bool> RevokeAsync(
-        string attemptId,
-        GrantScope? scope,
-        CancellationToken cancellationToken);
-
-    Task<bool> ExtendBudgetAsync(
-        string attemptId,
-        long inputTokenLimit,
-        long outputTokenLimit,
-        int requestLimit,
-        CancellationToken cancellationToken);
-}
-
-public sealed record MintedCredential(
-    string Token,
-    DateTimeOffset ExpiresAt,
-    int RequestLimit,
-    int MaxConcurrentRequests,
-    long InputTokenLimit,
-    long OutputTokenLimit);
-
-public sealed class DisabledLifecycleGatewayClient : ILifecycleGatewayClient
-{
-    public Task<MintedCredential?> MintAsync(
-        string attemptId,
-        GrantScope scope,
-        CancellationToken cancellationToken) =>
-        Task.FromResult<MintedCredential?>(null);
-
-    public Task<bool> RevokeAsync(
-        string attemptId,
-        GrantScope? scope,
-        CancellationToken cancellationToken) =>
-        Task.FromResult(false);
-
-    public Task<bool> ExtendBudgetAsync(
-        string attemptId,
-        long inputTokenLimit,
-        long outputTokenLimit,
-        int requestLimit,
-        CancellationToken cancellationToken) =>
-        Task.FromResult(false);
-}
 
 public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions options) : ILifecycleGatewayClient
 {
@@ -100,22 +50,32 @@ public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions o
         var suffix = scope is null ? string.Empty : $"?scope={Uri.EscapeDataString(scope.Value.ToString())}";
         using var request = CreateRequest(HttpMethod.Delete, $"/v1/attempt-grants/{Uri.EscapeDataString(attemptId)}{suffix}");
         using var response = await http.SendAsync(request, cancellationToken);
-        return response.IsSuccessStatusCode || response.StatusCode == System.Net.HttpStatusCode.NotFound;
+        // A missing grant is not evidence that a revoke occurred. The caller treats false as a
+        // distinct lifecycle failure and must not emit a successful CredentialRevoked event.
+        return response.IsSuccessStatusCode;
     }
 
-    public async Task<bool> ExtendBudgetAsync(
+    public async Task<GatewayBudgetExtensionOutcome> ExtendBudgetAsync(
         string attemptId,
         long inputTokenLimit,
         long outputTokenLimit,
         int requestLimit,
+        int maxConcurrentRequests,
         CancellationToken cancellationToken)
     {
         using var request = CreateRequest(HttpMethod.Put, $"/v1/attempt-grants/{Uri.EscapeDataString(attemptId)}/budget");
         request.Content = JsonContent.Create(
-            new { inputTokenLimit, outputTokenLimit, requestLimit },
+            new { inputTokenLimit, outputTokenLimit, requestLimit, maxConcurrentRequests },
             options: Json);
         using var response = await http.SendAsync(request, cancellationToken);
-        return response.IsSuccessStatusCode;
+        if (response.IsSuccessStatusCode)
+        {
+            return GatewayBudgetExtensionOutcome.Applied;
+        }
+
+        return response.StatusCode == HttpStatusCode.Conflict
+            ? GatewayBudgetExtensionOutcome.BelowConsumedUsage
+            : GatewayBudgetExtensionOutcome.Unavailable;
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)

@@ -61,7 +61,8 @@ public static class GatewayEndpoints
     private sealed record ExtendBudgetRequest(
         long InputTokenLimit,
         long OutputTokenLimit,
-        int RequestLimit);
+        int RequestLimit,
+        int MaxConcurrentRequests);
 
     private static async Task<IResult> ExtendBudgetAsync(
         string attemptId,
@@ -82,19 +83,28 @@ public static class GatewayEndpoints
         if (request is null
             || request.InputTokenLimit < 1
             || request.OutputTokenLimit < 1
-            || request.RequestLimit < 1)
+            || request.RequestLimit < 1
+            || request.MaxConcurrentRequests < 1)
         {
-            return Results.BadRequest(new { error = "A positive inputTokenLimit, outputTokenLimit, and requestLimit are required." });
+            return Results.BadRequest(new { error = "Positive inputTokenLimit, outputTokenLimit, requestLimit, and maxConcurrentRequests are required." });
         }
 
-        return await service.ExtendBudgetAsync(
-            attemptId,
-            request.InputTokenLimit,
-            request.OutputTokenLimit,
-            request.RequestLimit,
-            cancellationToken)
-            ? Results.NoContent()
-            : Results.Conflict(new { error = "The requested ceiling is below consumed usage or outstanding reservations." });
+        try
+        {
+            return await service.ExtendBudgetAsync(
+                attemptId,
+                request.InputTokenLimit,
+                request.OutputTokenLimit,
+                request.RequestLimit,
+                request.MaxConcurrentRequests,
+                cancellationToken)
+                ? Results.NoContent()
+                : Results.Conflict(new { error = "The requested ceiling is below consumed usage or outstanding reservations." });
+        }
+        catch (ArgumentException ex)
+        {
+            return Results.BadRequest(new { error = ex.Message });
+        }
     }
 
     private static async Task<IResult> RevokeAsync(

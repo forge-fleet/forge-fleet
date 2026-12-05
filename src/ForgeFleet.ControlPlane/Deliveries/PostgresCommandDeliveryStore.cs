@@ -1,5 +1,6 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Llm;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -25,7 +26,8 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// </remarks>
 public sealed class PostgresCommandDeliveryStore(
     ControlPlaneDbContext db,
-    ILogger<PostgresCommandDeliveryStore> logger) : ICommandDeliveryStore
+    ILogger<PostgresCommandDeliveryStore> logger,
+    ILifecycleGatewayClient gateway) : ICommandDeliveryStore
 {
     public async Task<CommandPullResult> PullAsync(
         CommandPullRequest request,
@@ -108,7 +110,15 @@ public sealed class PostgresCommandDeliveryStore(
 
             foreach (var candidate in candidates)
             {
-                HandOver(request, candidate, existing, delivered, now, ref eventSequence);
+                eventSequence = await HandOverAsync(
+                    request,
+                    candidate,
+                    existing,
+                    delivered,
+                    run,
+                    now,
+                    eventSequence,
+                    cancellationToken);
 
                 // The cursor advances past a command only once this grant has delivered it, so a
                 // command that could not be handed over is offered again next poll instead of being
@@ -327,13 +337,15 @@ public sealed class PostgresCommandDeliveryStore(
     /// <c>async</c> signature here would promise I/O that never happens, and would force a
     /// <see cref="CancellationToken"/> the method has no use for.
     /// </remarks>
-    private void HandOver(
+    private async Task<long> HandOverAsync(
         CommandPullRequest request,
         CommandRecord candidate,
         Dictionary<string, CommandDeliveryRecord> existing,
         List<PulledCommand> delivered,
+        AgentRunRecord run,
         DateTimeOffset now,
-        ref long eventSequence)
+        long eventSequence,
+        CancellationToken cancellationToken)
     {
         var command = candidate.ToDomain();
         existing.TryGetValue(candidate.CommandId, out var record);
@@ -366,7 +378,7 @@ public sealed class PostgresCommandDeliveryStore(
                 WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now, ref eventSequence);
             }
 
-            return;
+            return eventSequence;
         }
 
         // Delivered-to-Delivered is the retry: the same row is handed over again and Attempt counts
@@ -375,12 +387,46 @@ public sealed class PostgresCommandDeliveryStore(
         // outcome for — is skipped rather than forced.
         if (!delivery.TryAdvance(CommandDeliveryStatus.Delivered, now))
         {
-            return;
+            return eventSequence;
+        }
+
+        MintedCredential? finalizationCredential = null;
+        if (command.Type == AgentCommandType.Finalize && delivery.Attempt == 1)
+        {
+            try
+            {
+                finalizationCredential = await gateway.MintAsync(
+                    run.AttemptId,
+                    GrantScope.Finalization,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (ex is HttpRequestException
+                || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                throw new LifecycleGatewayUnavailableException(
+                    "The LLM Gateway could not mint the finalization credential for Worker delivery.",
+                    ex);
+            }
+
+            if (finalizationCredential is null)
+            {
+                throw new LifecycleGatewayUnavailableException(
+                    "The LLM Gateway refused to mint the finalization credential for Worker delivery.");
+            }
+
+            // Metadata is safe to persist; the opaque token is carried only by this response and
+            // never copied to a run, command, or event row.
+            run.CredentialExpiresAt = finalizationCredential.ExpiresAt;
+            run.CredentialRequestLimit = finalizationCredential.RequestLimit;
+            run.CredentialMaxConcurrentRequests = finalizationCredential.MaxConcurrentRequests;
+            run.CredentialInputTokenLimit = finalizationCredential.InputTokenLimit;
+            run.CredentialOutputTokenLimit = finalizationCredential.OutputTokenLimit;
         }
 
         record.Apply(delivery);
         WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now, ref eventSequence);
-        delivered.Add(new PulledCommand(command, delivery));
+        delivered.Add(new PulledCommand(command, delivery, finalizationCredential));
+        return eventSequence;
     }
 
     /// <summary>

@@ -258,21 +258,6 @@ public sealed class PostgresLeaseStore : ILeaseStore
             candidate.LeaseEpoch = run.LeaseEpoch;
         }
 
-        var sequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
-        AgentEventLog.Append(
-            db,
-            candidate.RunId,
-            sequence,
-            AgentEventNames.CredentialRevoked,
-            AgentEventSource.Observed,
-            lease.ExpiresAt,
-            new
-            {
-                runId = candidate.RunId,
-                attemptId = candidate.AttemptId,
-                status = "failed",
-                detail,
-            });
         await db.SaveChangesAsync(cancellationToken);
         await failureTransaction.CommitAsync(cancellationToken);
         return new LeaseClaim.GatewayFailure(detail);

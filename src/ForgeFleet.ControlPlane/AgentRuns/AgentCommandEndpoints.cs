@@ -213,7 +213,11 @@ public static class AgentCommandEndpoints
         CommandRejectionReason.NotAcceptableInCurrentState =>
             "The run's state does not accept this command. SPEC §9.1.",
         CommandRejectionReason.NotImplemented =>
-            "This build does not implement the command. ExtendBudget needs budget validation that the Gateway does not provide yet. SPEC §16.9.",
+            "This build does not have the Gateway capability required to apply this command.",
+        CommandRejectionReason.BelowConsumedUsage =>
+            "The requested limits are below consumed usage or outstanding reservations. Increase the limits and retry. SPEC §16.9.",
+        CommandRejectionReason.InvalidBudgetExtension =>
+            "Every requested budget limit must be positive.",
         _ => "The command was refused.",
     };
 

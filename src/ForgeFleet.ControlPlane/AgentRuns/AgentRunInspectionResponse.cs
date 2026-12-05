@@ -31,11 +31,9 @@ public sealed record AgentRunInspectionResponse(
     long? CredentialOutputTokenLimit)
 {
     /// <summary>
-    /// <see cref="HasBudget"/> is always <see langword="false"/> today because no code attaches a
-    /// budget ledger to a run. The Gateway's ledger (<c>llm_gateway.llm_grants</c>, keyed by
-    /// <c>TokenHash</c> with <c>AttemptId</c> indexed) is reachable, so this is not an access
-    /// limitation: presence should not be inferred from another service's table before anything
-    /// writes it. When creation starts attaching a ledger this becomes a lookup. ADR-0020.
+    /// <see cref="HasBudget"/> reflects whether the Control Plane has recorded a live credential
+    /// expiry for the run. The Gateway remains the authority for budget counters; this response
+    /// carries metadata only, not a second copy of its ledger. ADR-0004.
     /// </summary>
     public static AgentRunInspectionResponse FromRecord(AgentRunRecord record) => new(
         record.RunId,

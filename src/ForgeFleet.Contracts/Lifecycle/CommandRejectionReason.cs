@@ -13,12 +13,13 @@ public enum CommandRejectionReason
     NotAcceptableInCurrentState,
 
     /// <summary>
-    /// Applying the command needs validation or support this build does not have, so the command
-    /// is refused instead of being applied on a guess. Today this is only
-    /// <see cref="AgentCommandType.ExtendBudget"/>, which cannot be applied without the Gateway
-    /// validating new limits against consumed budget and outstanding reservations.
-    /// SPEC §16.3, §16.9.
+    /// Applying the command needs an external capability that is not configured, so the command is
+    /// refused instead of being applied on a guess. SPEC §16.3, §16.9.
     /// </summary>
     NotImplemented,
+    /// <summary>The extension requested a non-positive limit. SPEC §16.9.</summary>
+    InvalidBudgetExtension,
+
+    /// <summary>The requested limits are below consumed usage or outstanding reservations. SPEC §16.9.</summary>
     BelowConsumedUsage,
 }

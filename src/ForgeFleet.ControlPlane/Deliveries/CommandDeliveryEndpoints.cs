@@ -93,7 +93,19 @@ public static class CommandDeliveryEndpoints
             afterSequence.Value,
             Math.Clamp(max ?? DefaultBatchSize, 1, MaxBatchSize));
 
-        var result = await store.PullAsync(request, timeProvider.GetUtcNow(), cancellationToken);
+        CommandPullResult result;
+        try
+        {
+            result = await store.PullAsync(request, timeProvider.GetUtcNow(), cancellationToken);
+        }
+        catch (LifecycleGatewayUnavailableException ex)
+        {
+            return Results.Problem(
+                title: "Finalization credential unavailable",
+                detail: ex.Message,
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                extensions: new Dictionary<string, object?> { ["reason"] = "CredentialOperationFailed" });
+        }
 
         return result switch
         {
