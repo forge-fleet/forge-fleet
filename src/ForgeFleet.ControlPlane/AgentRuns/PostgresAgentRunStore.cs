@@ -29,6 +29,13 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// </remarks>
 public sealed class PostgresAgentRunStore : IAgentRunStore
 {
+    private sealed record CommandProcessingResult(CommandApplyResult? Result, CommandSubmission? Failure);
+
+    private sealed record CredentialRevocation(
+        bool Revoked,
+        GrantScope? Scope,
+        CommandSubmission? Failure);
+
     private readonly ControlPlaneDbContext db;
     private readonly ILogger<PostgresAgentRunStore> logger;
     private readonly ILifecycleGatewayClient gateway;
@@ -88,97 +95,62 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         // must wait for an ExtendBudget Gateway mutation to commit, then validate against the new
         // version before it can perform its own external effect.
         var runRecord = await RowLocks.LockRunAsync(db, command.RunId, cancellationToken);
-
         if (runRecord is null)
         {
             return new CommandSubmission(CommandSubmissionStatus.RunNotFound, null);
         }
 
+        var prior = await FindPriorCommandAsync(command, cancellationToken);
+        if (prior is not null)
+        {
+            return await ReplayCommandAsync(prior, runRecord, command, now, transaction, cancellationToken);
+        }
+
+        return await SubmitNewCommandAsync(command, runRecord, now, transaction, cancellationToken);
+    }
+
+    private Task<CommandRecord?> FindPriorCommandAsync(
+        AgentCommand command,
+        CancellationToken cancellationToken) =>
+        db.Commands.FirstOrDefaultAsync(
+            c => c.RunId == command.RunId && c.IdempotencyKey == command.IdempotencyKey,
+            cancellationToken);
+
+    private static async Task<CommandSubmission> ReplayCommandAsync(
+        CommandRecord prior,
+        AgentRunRecord runRecord,
+        AgentCommand command,
+        DateTimeOffset now,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
         // A replay is answered from the stored row rather than by re-deciding, so a redelivery can
         // never advance the run twice. Matched by idempotency key, which survives a client minting
         // a fresh command id on retry. SPEC §16.4.
-        var prior = await db.Commands
-            .FirstOrDefaultAsync(
-                c => c.RunId == command.RunId && c.IdempotencyKey == command.IdempotencyKey,
-                cancellationToken);
+        var replay = AgentCommandApplier.Apply(runRecord.ToDomain(), command, ToDecision(prior), now);
+        await transaction.CommitAsync(cancellationToken);
+        return new CommandSubmission(
+            CommandSubmissionStatus.Submitted,
+            new CommandAcceptance(prior.CommandId, prior.RunId, replay, prior.Sequence));
+    }
 
-        if (prior is not null)
-        {
-            var replay = AgentCommandApplier.Apply(runRecord.ToDomain(), command, ToDecision(prior), now);
-            await transaction.CommitAsync(cancellationToken);
-            return new CommandSubmission(
-                CommandSubmissionStatus.Submitted,
-                new CommandAcceptance(prior.CommandId, prior.RunId, replay, prior.Sequence));
-        }
-
+    private async Task<CommandSubmission> SubmitNewCommandAsync(
+        AgentCommand command,
+        AgentRunRecord runRecord,
+        DateTimeOffset now,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
         var run = runRecord.ToDomain();
         var nextSequence = await NextSequenceAsync(command.RunId, cancellationToken);
         var sequencedCommand = command.WithSequence(nextSequence);
-        CommandApplyResult result;
-        if (sequencedCommand.Type == AgentCommandType.ExtendBudget
-            && sequencedCommand.BudgetExtension is { } extension)
+        var decision = await DecideCommandAsync(run, sequencedCommand, now, transaction, cancellationToken);
+        if (decision.Failure is not null)
         {
-            var eligibility = AgentCommandApplier.ValidateBudgetExtension(run, sequencedCommand, now, extension);
-            if (eligibility is not CommandApplyResult.Applied)
-            {
-                result = eligibility;
-            }
-            else if (gateway is DisabledLifecycleGatewayClient)
-            {
-                result = new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented);
-            }
-            else
-            {
-                GatewayBudgetExtensionOutcome gatewayOutcome;
-                try
-                {
-                    gatewayOutcome = await gateway.ExtendBudgetAsync(
-                        run.AttemptId,
-                        extension.InputTokenLimit,
-                        extension.OutputTokenLimit,
-                        extension.RequestLimit,
-                        extension.MaxConcurrentRequests,
-                        cancellationToken);
-                }
-                catch (Exception ex) when (ex is HttpRequestException
-                    || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    logger.LogWarning(ex, "Gateway unreachable while extending budget for attempt {AttemptId}.", run.AttemptId);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The LLM Gateway was unavailable while extending the budget.");
-                }
-
-                if (gatewayOutcome == GatewayBudgetExtensionOutcome.BelowConsumedUsage)
-                {
-                    result = new CommandApplyResult.Rejected(CommandRejectionReason.BelowConsumedUsage);
-                }
-                else if (gatewayOutcome == GatewayBudgetExtensionOutcome.Unavailable)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The LLM Gateway was unavailable while extending the budget.");
-                }
-                else
-                {
-                    result = AgentCommandApplier.ApplyValidatedBudgetExtension(
-                        run,
-                        sequencedCommand,
-                        null,
-                        now,
-                        extension);
-                }
-            }
-        }
-        else
-        {
-            result = AgentCommandApplier.Apply(run, sequencedCommand, null, now);
+            return decision.Failure;
         }
 
+        var result = decision.Result!;
         if (result is CommandApplyResult.Conflict)
         {
             // A conflict changed nothing, so nothing is persisted — no command, no event, and no
@@ -189,125 +161,209 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 new CommandAcceptance(command.CommandId, command.RunId, result, nextSequence));
         }
 
-        var credentialRevoked = false;
-        var credentialScope = (GrantScope?)null;
-        if (result is CommandApplyResult.Applied applied
-            && gateway is not DisabledLifecycleGatewayClient)
+        var revocation = await RevokeCredentialAsync(run, result, transaction, cancellationToken);
+        if (revocation.Failure is not null)
         {
-            if (applied.NewState == AgentRunState.Finalizing)
-            {
-                bool revoked;
-                try
-                {
-                    revoked = await gateway.RevokeAsync(run.AttemptId, GrantScope.Ordinary, cancellationToken);
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    logger.LogWarning(ex, "Gateway unreachable during finalization for attempt {AttemptId}.", run.AttemptId);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The LLM Gateway was unreachable while changing finalization access.");
-                }
-
-                if (!revoked)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The LLM Gateway could not revoke the ordinary credential before finalization.");
-                }
-
-                credentialRevoked = true;
-                credentialScope = GrantScope.Ordinary;
-            }
-            else if (applied.NewState is AgentRunState.Terminating
-                or AgentRunState.Checkpointing
-                or AgentRunState.Finished)
-            {
-                bool revoked;
-                try
-                {
-                    revoked = await gateway.RevokeAsync(run.AttemptId, null, cancellationToken);
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    logger.LogWarning(ex, "Gateway unreachable while revoking attempt {AttemptId}.", run.AttemptId);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The LLM Gateway was unreachable while revoking attempt credentials.");
-                }
-
-                if (!revoked)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return new CommandSubmission(
-                        CommandSubmissionStatus.GatewayFailure,
-                        null,
-                        "The LLM Gateway could not revoke the attempt credentials before ending access.");
-                }
-                credentialRevoked = true;
-            }
+            return revocation.Failure;
         }
 
-        runRecord.Version = run.Version;
-        runRecord.State = run.State;
-        runRecord.Outcome = run.Outcome;
-        runRecord.StartedAt = run.StartedAt;
-        runRecord.FinishedAt = run.FinishedAt;
-        if (result is CommandApplyResult.Applied
-            && sequencedCommand.BudgetExtension is { } appliedExtension)
+        return await PersistSubmissionAsync(
+            command,
+            run,
+            runRecord,
+            sequencedCommand,
+            result,
+            nextSequence,
+            revocation,
+            now,
+            transaction,
+            cancellationToken);
+    }
+
+    private async Task<CommandProcessingResult> DecideCommandAsync(
+        AgentRun run,
+        AgentCommand sequencedCommand,
+        DateTimeOffset now,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        if (sequencedCommand.Type == AgentCommandType.ExtendBudget
+            && sequencedCommand.BudgetExtension is { } extension)
         {
-            runRecord.CredentialRequestLimit = appliedExtension.RequestLimit;
-            runRecord.CredentialMaxConcurrentRequests = appliedExtension.MaxConcurrentRequests;
-            runRecord.CredentialInputTokenLimit = appliedExtension.InputTokenLimit;
-            runRecord.CredentialOutputTokenLimit = appliedExtension.OutputTokenLimit;
+            var eligibility = AgentCommandApplier.ValidateBudgetExtension(run, sequencedCommand, now, extension);
+            if (eligibility is not CommandApplyResult.Applied)
+            {
+                return new CommandProcessingResult(eligibility, null);
+            }
+
+            if (gateway is DisabledLifecycleGatewayClient)
+            {
+                return new CommandProcessingResult(
+                    new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented),
+                    null);
+            }
+
+            return await ExtendBudgetAsync(
+                run,
+                sequencedCommand,
+                extension,
+                now,
+                transaction,
+                cancellationToken);
         }
+
+        return new CommandProcessingResult(AgentCommandApplier.Apply(run, sequencedCommand, null, now), null);
+    }
+
+    private async Task<CommandProcessingResult> ExtendBudgetAsync(
+        AgentRun run,
+        AgentCommand sequencedCommand,
+        BudgetExtension extension,
+        DateTimeOffset now,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        GatewayBudgetExtensionOutcome gatewayOutcome;
+        try
+        {
+            gatewayOutcome = await gateway.ExtendBudgetAsync(
+                run.AttemptId,
+                extension.InputTokenLimit,
+                extension.OutputTokenLimit,
+                extension.RequestLimit,
+                extension.MaxConcurrentRequests,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException
+            || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            logger.LogWarning(ex, "Gateway unreachable while extending budget for attempt {AttemptId}.", run.AttemptId);
+            return GatewayBudgetFailure();
+        }
+
+        if (gatewayOutcome == GatewayBudgetExtensionOutcome.BelowConsumedUsage)
+        {
+            return new CommandProcessingResult(
+                new CommandApplyResult.Rejected(CommandRejectionReason.BelowConsumedUsage),
+                null);
+        }
+
+        if (gatewayOutcome == GatewayBudgetExtensionOutcome.Unavailable)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return GatewayBudgetFailure();
+        }
+
+        return new CommandProcessingResult(
+            AgentCommandApplier.ApplyValidatedBudgetExtension(
+                run,
+                sequencedCommand,
+                null,
+                now,
+                extension),
+            null);
+    }
+
+    private static CommandProcessingResult GatewayBudgetFailure() =>
+        new(
+            null,
+            new CommandSubmission(
+                CommandSubmissionStatus.GatewayFailure,
+                null,
+                "The LLM Gateway was unavailable while extending the budget."));
+
+    private async Task<CredentialRevocation> RevokeCredentialAsync(
+        AgentRun run,
+        CommandApplyResult result,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        if (result is not CommandApplyResult.Applied applied
+            || gateway is DisabledLifecycleGatewayClient
+            || !TryGetCredentialRevocationScope(applied.NewState, out var scope))
+        {
+            return new CredentialRevocation(false, null, null);
+        }
+
+        bool revoked;
+        try
+        {
+            revoked = await gateway.RevokeAsync(run.AttemptId, scope, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            LogRevocationFailure(ex, run.AttemptId, scope);
+            return new CredentialRevocation(false, null, RevocationUnavailable(scope));
+        }
+
+        if (!revoked)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new CredentialRevocation(false, null, RevocationRejected(scope));
+        }
+
+        return new CredentialRevocation(true, scope, null);
+    }
+
+    private static bool TryGetCredentialRevocationScope(AgentRunState state, out GrantScope? scope)
+    {
+        if (state == AgentRunState.Finalizing)
+        {
+            scope = GrantScope.Ordinary;
+            return true;
+        }
+
+        scope = null;
+        return state is AgentRunState.Terminating or AgentRunState.Checkpointing or AgentRunState.Finished;
+    }
+
+    private void LogRevocationFailure(Exception exception, string attemptId, GrantScope? scope)
+    {
+        if (scope == GrantScope.Ordinary)
+        {
+            logger.LogWarning(exception, "Gateway unreachable during finalization for attempt {AttemptId}.", attemptId);
+        }
+        else
+        {
+            logger.LogWarning(exception, "Gateway unreachable while revoking attempt {AttemptId}.", attemptId);
+        }
+    }
+
+    private static CommandSubmission RevocationUnavailable(GrantScope? scope) =>
+        new(
+            CommandSubmissionStatus.GatewayFailure,
+            null,
+            scope == GrantScope.Ordinary
+                ? "The LLM Gateway was unreachable while changing finalization access."
+                : "The LLM Gateway was unreachable while revoking attempt credentials.");
+
+    private static CommandSubmission RevocationRejected(GrantScope? scope) =>
+        new(
+            CommandSubmissionStatus.GatewayFailure,
+            null,
+            scope == GrantScope.Ordinary
+                ? "The LLM Gateway could not revoke the ordinary credential before finalization."
+                : "The LLM Gateway could not revoke the attempt credentials before ending access.");
+
+    private async Task<CommandSubmission> PersistSubmissionAsync(
+        AgentCommand command,
+        AgentRun run,
+        AgentRunRecord runRecord,
+        AgentCommand sequencedCommand,
+        CommandApplyResult result,
+        long nextSequence,
+        CredentialRevocation revocation,
+        DateTimeOffset now,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        UpdateRunRecord(runRecord, run, sequencedCommand, result);
         var record = CommandRecord.FromDomain(command.WithSequence(nextSequence), result, nextSequence);
         db.Commands.Add(record);
 
-        var eventSequence = await AgentEventLog.NextSequenceAsync(db, command.RunId, cancellationToken);
-        AgentEventLog.Append(
-            db,
-            command.RunId,
-            eventSequence,
-            result is CommandApplyResult.Rejected
-                ? AgentEventNames.CommandFailed
-                : AgentEventNames.CommandAccepted,
-            // The platform decided and persisted this, so it is an observation rather than a claim.
-            AgentEventSource.Observed,
-            now,
-            new
-            {
-                commandId = record.CommandId,
-                runId = record.RunId,
-                sequence = record.Sequence,
-                type = record.Type.ToString(),
-                status = record.Status.ToString(),
-                state = run.State.ToString(),
-                reason = record.ConflictReason?.ToString() ?? record.RejectionReason?.ToString(),
-            });
-        if (credentialRevoked)
-        {
-            AgentEventLog.Append(
-                db,
-                command.RunId,
-                eventSequence + 1,
-                AgentEventNames.CredentialRevoked,
-                AgentEventSource.Observed,
-                now,
-                new
-                {
-                    commandId = record.CommandId,
-                    runId = record.RunId,
-                    attemptId = run.AttemptId,
-                    scope = credentialScope?.ToString(),
-                });
-        }
+        await AppendSubmissionEventsAsync(command, run, result, record, revocation, now, cancellationToken);
 
         try
         {
@@ -358,6 +414,76 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         return new CommandSubmission(
             CommandSubmissionStatus.Submitted,
             new CommandAcceptance(record.CommandId, record.RunId, result, record.Sequence));
+    }
+
+    private static void UpdateRunRecord(
+        AgentRunRecord runRecord,
+        AgentRun run,
+        AgentCommand sequencedCommand,
+        CommandApplyResult result)
+    {
+        runRecord.Version = run.Version;
+        runRecord.State = run.State;
+        runRecord.Outcome = run.Outcome;
+        runRecord.StartedAt = run.StartedAt;
+        runRecord.FinishedAt = run.FinishedAt;
+        if (result is CommandApplyResult.Applied
+            && sequencedCommand.BudgetExtension is { } appliedExtension)
+        {
+            runRecord.CredentialRequestLimit = appliedExtension.RequestLimit;
+            runRecord.CredentialMaxConcurrentRequests = appliedExtension.MaxConcurrentRequests;
+            runRecord.CredentialInputTokenLimit = appliedExtension.InputTokenLimit;
+            runRecord.CredentialOutputTokenLimit = appliedExtension.OutputTokenLimit;
+        }
+    }
+
+    private async Task AppendSubmissionEventsAsync(
+        AgentCommand command,
+        AgentRun run,
+        CommandApplyResult result,
+        CommandRecord record,
+        CredentialRevocation revocation,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var eventSequence = await AgentEventLog.NextSequenceAsync(db, command.RunId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            command.RunId,
+            eventSequence,
+            result is CommandApplyResult.Rejected
+                ? AgentEventNames.CommandFailed
+                : AgentEventNames.CommandAccepted,
+            // The platform decided and persisted this, so it is an observation rather than a claim.
+            AgentEventSource.Observed,
+            now,
+            new
+            {
+                commandId = record.CommandId,
+                runId = record.RunId,
+                sequence = record.Sequence,
+                type = record.Type.ToString(),
+                status = record.Status.ToString(),
+                state = run.State.ToString(),
+                reason = record.ConflictReason?.ToString() ?? record.RejectionReason?.ToString(),
+            });
+        if (revocation.Revoked)
+        {
+            AgentEventLog.Append(
+                db,
+                command.RunId,
+                eventSequence + 1,
+                AgentEventNames.CredentialRevoked,
+                AgentEventSource.Observed,
+                now,
+                new
+                {
+                    commandId = record.CommandId,
+                    runId = record.RunId,
+                    attemptId = run.AttemptId,
+                    scope = revocation.Scope?.ToString(),
+                });
+        }
     }
 
     /// <summary>
