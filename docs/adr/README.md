@@ -36,6 +36,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0023](0023-durable-agent-event-log.md)                    | The durable event log: `agent_events` replaces the outbox; history endpoint           | Accepted (PoC)                             |
 | [0024](0024-egress-proxy-chart-and-single-policy.md)       | The egress proxy is a separate chart that serves one designated policy                | Accepted (PoC)                             |
 | [0025](0025-worker-registration-and-readiness.md)          | A worker is a row; readiness is a stored verdict judged on every read                 | Accepted (PoC)                             |
+| [0026](0026-control-plane-attempt-credential-lifecycle.md) | The Control Plane owns the attempt credential: mint at claim, revoke per transition    | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
@@ -88,6 +89,14 @@ restart, and `Worker.IsReadyAt` is the one readiness predicate the Control Plane
 There is no sweeper — a registration stops being ready by the passage of time, as a lease lapses — and a
 lease claim from a worker the platform cannot vouch for is refused `409` instead of served. The Worker
 registers before its first claim and drains, releases, then deregisters on shutdown.
+
+[ADR-0026](0026-control-plane-attempt-credential-lifecycle.md) gives those two credentials an owner and a
+caller: the Control Plane mints the ordinary scope on lease claim and the finalization scope on the first
+`Finalize` delivery, carries the raw token only in the response that minted it, and persists metadata
+alone. A re-claim revokes before it mints; leaving `Running` revokes the scope the transition ends, with a
+failed revoke a retry rather than a silent success. `ExtendBudget` becomes a capability-gated operator
+command whose pure eligibility check runs before the Gateway mutation, serialized on the run row. The
+Worker holds each token but injects neither into a runtime, because no adapter exists yet.
 
 ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
 `POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK

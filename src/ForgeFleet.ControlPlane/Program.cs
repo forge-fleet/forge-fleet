@@ -9,6 +9,7 @@ using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddLocalSettingsFile();
@@ -32,31 +33,37 @@ else
 }
 
 builder.Services.AddSingleton(TimeProvider.System);
+
+// Bind and validate at startup rather than reading configuration at the top level: a Control Plane
+// configured to mint must refuse to start when its Gateway coordinates are absent or unusable, instead
+// of starting and answering every claim with 503 because each mint is unauthorised. ValidateOnStart
+// fails host construction, before the first request. SPEC §19.
 builder.Services
     .AddOptions<GatewayOptions>()
     .Bind(builder.Configuration.GetSection(GatewayOptions.SectionName))
     .Validate(
-        options => !options.Enabled || (!string.IsNullOrWhiteSpace(options.BaseUrl) && !string.IsNullOrWhiteSpace(options.OperatorToken)),
-        "LlmGateway:Enabled=true requires LlmGateway:BaseUrl and LlmGateway:OperatorToken.");
-var gatewayOptions = builder.Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>() ?? new GatewayOptions();
-if (gatewayOptions.Enabled)
+        options => !options.Enabled
+            || (!string.IsNullOrWhiteSpace(options.OperatorToken)
+                && Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out _)),
+        "LlmGateway:Enabled=true requires LlmGateway:OperatorToken and an absolute LlmGateway:BaseUrl.")
+    .ValidateOnStart();
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<GatewayOptions>>().Value);
+builder.Services.AddSingleton(sp =>
 {
-    if (!Uri.TryCreate(gatewayOptions.BaseUrl, UriKind.Absolute, out var gatewayBaseUri))
+    var options = sp.GetRequiredService<GatewayOptions>();
+    var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+    // With minting disabled the concrete client is never used, so BaseAddress stays unset; when it is
+    // enabled, startup validation has already proved the URL absolute.
+    if (options.Enabled)
     {
-        throw new InvalidOperationException("LlmGateway:BaseUrl must be an absolute URI when credential minting is enabled.");
+        client.BaseAddress = new Uri(options.BaseUrl!, UriKind.Absolute);
     }
 
-    builder.Services.AddSingleton(gatewayOptions);
-    builder.Services.AddSingleton(sp =>
-        new HttpClient { BaseAddress = gatewayBaseUri, Timeout = TimeSpan.FromSeconds(10) });
-    builder.Services.AddScoped<ILifecycleGatewayClient>(sp =>
-        new HttpLifecycleGatewayClient(sp.GetRequiredService<HttpClient>(), gatewayOptions));
-}
-else
-{
-    builder.Services.AddSingleton(new GatewayOptions());
-    builder.Services.AddScoped<ILifecycleGatewayClient, DisabledLifecycleGatewayClient>();
-}
+    return client;
+});
+builder.Services.AddScoped<ILifecycleGatewayClient>(sp => sp.GetRequiredService<GatewayOptions>().Enabled
+    ? new HttpLifecycleGatewayClient(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<GatewayOptions>())
+    : new DisabledLifecycleGatewayClient());
 builder.Services.AddDbContext<ControlPlaneDbContext>(options =>
     options
         .UseNpgsql(

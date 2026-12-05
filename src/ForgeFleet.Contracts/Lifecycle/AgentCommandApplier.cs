@@ -17,7 +17,7 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// <item>Idempotency: an equivalent prior delivery replays its recorded decision. SPEC §16.4.</item>
 /// <item>Optimistic concurrency: a stale <see cref="AgentCommand.ExpectedRunVersion"/> conflicts before any change. SPEC §12.3.</item>
 /// <item>Expiry: a command past its deadline is rejected, never applied. SPEC §16.4.</item>
-/// <item>Budget extension: its pure eligibility decision is made before the Gateway is called. SPEC §16.9.</item>
+/// <item>Budget extension: its pure eligibility decision is made before the Gateway is called. SPEC §16.2.</item>
 /// <item>Acceptance: delegated to <see cref="AgentCommand.IsAcceptableIn"/>. SPEC §9.1.</item>
 /// <item>Transition: delegated to <see cref="AgentRun.TryTransition"/>. SPEC §11.2.</item>
 /// </list>
@@ -104,7 +104,7 @@ public static class AgentCommandApplier
 
     /// <summary>
     /// Makes the pure Control Plane decision for a budget extension before any Gateway side effect.
-    /// Does not mutate <paramref name="run"/>. SPEC §12.3, §16.2, §16.9.
+    /// Does not mutate <paramref name="run"/>. SPEC §12.3, §16.2.
     /// </summary>
     public static CommandApplyResult ValidateBudgetExtension(
         AgentRun run,
@@ -185,6 +185,7 @@ public static class AgentCommandApplier
             && recorded.Mode == candidate.Mode
             && string.Equals(recorded.Message, candidate.Message, StringComparison.Ordinal)
             && recorded.GracePeriod == candidate.GracePeriod
+            && Equals(recorded.BudgetExtension, candidate.BudgetExtension)
             && recorded.FinalizationActions.SequenceEqual(candidate.FinalizationActions));
 
     private static CommandApplyResult Decide(AgentRun run, AgentCommand command, DateTimeOffset now)
@@ -202,7 +203,7 @@ public static class AgentCommandApplier
         }
 
         // The store must call ValidateBudgetExtension before asking the Gateway to update its
-        // ledger. This plain applier has no Gateway and therefore refuses to guess. SPEC §16.9.
+        // ledger. This plain applier has no Gateway and therefore refuses to guess. SPEC §16.2, §9.1.
         if (command.Type == AgentCommandType.ExtendBudget)
         {
             return new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented);

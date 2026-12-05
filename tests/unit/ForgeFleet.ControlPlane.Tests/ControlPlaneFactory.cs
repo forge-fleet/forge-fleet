@@ -16,7 +16,8 @@ namespace ForgeFleet.ControlPlane.Tests;
 public sealed class ControlPlaneFactory(
     string connectionString,
     bool authenticated = true,
-    string subject = TestAuthHandler.Subject)
+    string subject = TestAuthHandler.Subject,
+    IReadOnlyDictionary<string, string?>? extraSettings = null)
     : WebApplicationFactory<Program>
 {
     /// <summary>
@@ -30,11 +31,23 @@ public sealed class ControlPlaneFactory(
     {
         // The fixture created the schema already; migrating again per host is wasted work.
         builder.ConfigureAppConfiguration((_, config) =>
-            config.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            var settings = new Dictionary<string, string?>
             {
                 ["ConnectionStrings:ControlPlane"] = connectionString,
                 ["ControlPlane:MigrateOnStartup"] = "false",
-            }));
+            };
+
+            if (extraSettings is not null)
+            {
+                foreach (var (key, value) in extraSettings)
+                {
+                    settings[key] = value;
+                }
+            }
+
+            config.AddInMemoryCollection(settings);
+        });
 
         builder.ConfigureServices(services =>
         {

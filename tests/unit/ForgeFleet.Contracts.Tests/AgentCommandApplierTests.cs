@@ -359,6 +359,33 @@ public sealed class AgentCommandApplierTests
     }
 
     [Fact]
+    public void ReusedIdempotencyKeyForADifferentBudgetExtension_IsAConflict_NotAReplay()
+    {
+        // The budget limits are part of the instruction. Reusing a key with different limits must not
+        // replay the earlier Applied and report success for limits the Gateway never accepted. SPEC §16.4.
+        var versionBefore = 2;
+        var original = CreateBudgetCommand(versionBefore, requestLimit: 20);
+        var different = CreateBudgetCommand(versionBefore, requestLimit: 90);
+
+        Assert.False(AgentCommandApplier.IsSameIntent(original, different));
+        Assert.True(AgentCommandApplier.IsSameIntent(original, CreateBudgetCommand(versionBefore, requestLimit: 20)));
+    }
+
+    private static AgentCommand CreateBudgetCommand(long expectedVersion, int requestLimit) => new()
+    {
+        CommandId = $"budget-{requestLimit}",
+        RunId = "run-1",
+        Sequence = 1,
+        Type = AgentCommandType.ExtendBudget,
+        ActorId = "owner-1",
+        IdempotencyKey = "key-1",
+        ExpectedRunVersion = expectedVersion,
+        CreatedAt = Now,
+        ExpiresAt = Now.AddMinutes(5),
+        BudgetExtension = new BudgetExtension(5_000, 3_000, requestLimit, 3),
+    };
+
+    [Fact]
     public void SameCommandIdWithADifferentIdempotencyKey_IsAConflict_NotAReplay()
     {
         var run = CreateRun();

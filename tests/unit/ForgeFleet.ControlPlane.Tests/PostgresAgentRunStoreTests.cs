@@ -105,6 +105,63 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         };
 
     [Fact]
+    public async Task BudgetExtension_ReusedKeyWithDifferentLimits_Conflicts_AndDoesNotReplay()
+    {
+        // A retry of the same request must replay; a different instruction under the same key must
+        // conflict instead of reporting the earlier Applied and leaving the caller to believe the new
+        // limits were accepted. The extension values are part of the intent. SPEC §16.4.
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var original = BudgetCommand();
+        var first = await store.SubmitAsync(original, Now, default);
+        Assert.IsType<CommandApplyResult.Applied>(first.Acceptance!.Result);
+        Assert.Single(gateway.Calls);
+
+        var differentLimits = new AgentCommand
+        {
+            CommandId = $"budget-{Guid.NewGuid():n}",
+            RunId = original.RunId,
+            Sequence = 0,
+            Type = AgentCommandType.ExtendBudget,
+            ActorId = original.ActorId,
+            IdempotencyKey = original.IdempotencyKey,
+            ExpectedRunVersion = original.ExpectedRunVersion,
+            CreatedAt = Now,
+            ExpiresAt = Now.AddMinutes(5),
+            BudgetExtension = new BudgetExtension(9_000, 8_000, 90, 9),
+        };
+
+        var second = await store.SubmitAsync(differentLimits, Now, default);
+
+        Assert.Equal(
+            new CommandApplyResult.Conflict(CommandConflictReason.IdempotencyKeyReuse),
+            second.Acceptance!.Result);
+        // Only the first submission reached the Gateway.
+        Assert.Single(gateway.Calls);
+        Assert.Equal(20, gateway.LastBudgetExtension!.Value.Requests);
+    }
+
+    [Fact]
+    public async Task BudgetExtension_ResubmittedWithSameLimits_Replays()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+        var gateway = new RecordingLifecycleGatewayClient();
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var original = BudgetCommand();
+        var first = await store.SubmitAsync(original, Now, default);
+        var second = await store.SubmitAsync(original, Now, default);
+
+        Assert.Equal(first.Acceptance!.Sequence, second.Acceptance!.Sequence);
+        Assert.IsType<CommandApplyResult.Applied>(second.Acceptance.Result);
+        Assert.Single(gateway.Calls);
+    }
+
+    [Fact]
     public async Task NewCommand_IsPersisted_WithOneEvent()
     {
         await using var db = await fixture.CreateDbContextAsync();

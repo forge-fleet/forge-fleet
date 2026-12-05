@@ -273,8 +273,10 @@ to change that rule.
   `Starting → Pending` lease requeue and worker registration, neither of which has a vocabulary name in
   the per-run stream it would have to join. `Source` distinguishes
   `Observed` (the platform's own record) from `SelfReported` (an agent's claim, never proof of state) —
-  a consumer uses `AgentEvent.IsAuthoritative`. A command submission does not hold the run lock, so a
-  sequence race with a claim or delivery can present as a unique violation or a deadlock; both are an
+  a consumer uses `AgentEvent.IsAuthoritative`. A command submission takes `SELECT … FOR UPDATE` on the
+  run row, so it serializes with a claim or a pull rather than racing their sequence; a sequence
+  collision can still arise only from a writer that appends without that lock (for example, a lease
+  expiry ending in another transaction), and presents as a unique violation or a deadlock — either is an
   ordinary retry (`AgentEventLog.IsSequenceCollision`), not a fault. The log is
   unbounded: no retention policy exists yet, and that gap is recorded rather than implied.
 - **A worker is a row, and readiness is judged on every read.** `control_plane.workers` is keyed by

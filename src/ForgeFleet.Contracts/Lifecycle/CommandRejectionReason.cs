@@ -14,12 +14,12 @@ public enum CommandRejectionReason
 
     /// <summary>
     /// Applying the command needs an external capability that is not configured, so the command is
-    /// refused instead of being applied on a guess. SPEC §16.3, §16.9.
+    /// refused instead of being applied on a guess. SPEC §16.3, §9.1.
     /// </summary>
     NotImplemented,
-    /// <summary>The extension requested a non-positive limit. SPEC §16.9.</summary>
+    /// <summary>The extension requested a non-positive limit. SPEC §16.2.</summary>
     InvalidBudgetExtension,
 
-    /// <summary>The requested limits are below consumed usage or outstanding reservations. SPEC §16.9.</summary>
+    /// <summary>The requested limits are below consumed usage or outstanding reservations. SPEC §16.5.</summary>
     BelowConsumedUsage,
 }
