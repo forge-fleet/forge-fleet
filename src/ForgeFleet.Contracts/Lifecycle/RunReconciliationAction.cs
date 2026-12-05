@@ -26,8 +26,10 @@ public enum RunReconciliationAction
     Finish,
 
     /// <summary>
-    /// It is <see cref="AgentRunState.Finished"/> with cleanup not yet done: reclaim and record the
-    /// result. A previous failure is retried from here (LC-13).
+    /// It is <see cref="AgentRunState.Finished"/> and was never provisioned — no namespace, PVC, or
+    /// quota exists — so there is nothing to reclaim and the success is recorded here. A finished run
+    /// that <em>was</em> provisioned is the Worker's to clean: it holds the cluster authority the
+    /// Control Plane does not, and reports the result through the workspace API (SPEC §11.2, LC-13).
     /// </summary>
     Cleanup,
 }

@@ -112,8 +112,8 @@ mutual-TLS outbound channel [SPEC §6.1](../SPEC.md#61-what-runs-where) wants
 ### Running the Worker
 
 The Worker claims a lease for a pending run, pulls that run's commands and acknowledges them as
-received, and gives the lease up on shutdown. It creates no Job, no namespace, and applies no command
-to a runtime. Give it the Control Plane's URL and a Development token whose subject is the worker id:
+received, and gives the lease up on shutdown. It creates no Job and applies no command to a runtime.
+Give it the Control Plane's URL and a Development token whose subject is the worker id:
 
 ```bash
 cd src/ForgeFleet.ControlPlane
@@ -135,6 +135,38 @@ returns `204` until the lease lapses or is released. The Worker marks itself `Dr
 releases its lease, then deregisters. It refuses to start without a URL and a token, and also when it
 cannot register, rather than idling as if healthy
 ([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+
+#### Provisioning the attempt namespace
+
+The Worker can also create the per-attempt namespace, workspace PVC, quota, `LimitRange`,
+token-less ServiceAccount, and default-deny network policies from a fixed template, and delete them
+once the run finishes ([ADR-0028](adr/0028-worker-workspace-reconciler.md)). It is **off by default**,
+so a Worker pointed only at a Control Plane does not need a cluster. To enable it, set in
+`src/ForgeFleet.Worker/appsettings.local.json`:
+
+```json
+{
+  "Worker": {
+    "Workspace": {
+      "Enabled": true,
+      "StorageClass": "local-path",
+      "PvcSize": "10Gi",
+      "ReconcileInterval": "00:00:30",
+      "MaxCleanupPerPass": 10
+    }
+  }
+}
+```
+
+The Worker reads the in-cluster configuration when it runs in a Pod and the kubeconfig otherwise, and
+proves its authority with a `SelfSubjectAccessReview` before registering: it needs cluster-scoped
+`create`/`delete` on `namespaces`, `create` on `serviceaccounts`, `persistentvolumeclaims`,
+`resourcequotas`, `limitranges`, and `networkpolicies` in the namespaces it creates, and `get` on the
+configured StorageClass so the Worker can confirm its reclaim policy. A denial stops the
+Worker — it never falls back to another namespace or `default`
+([SPEC §19](../SPEC.md#19-reliability-data-and-operations)). The Worker ServiceAccount and its
+Role/ClusterRole are not charted yet; state the permissions in the PR rather than installing
+`cluster-admin`.
 
 A claim is refused `409` to a worker the platform cannot vouch for: register first, and keep the
 registration heartbeat inside `ControlPlane:Worker:HeartbeatTimeout` (default 45 s). Drive the
@@ -278,6 +310,38 @@ returns `204` until the lease lapses or is released. The Worker marks itself `Dr
 releases its lease, then deregisters. It refuses to start without a URL and a token, and also when it
 cannot register, rather than idling as if healthy
 ([SPEC §19 LC-09](../SPEC.md#19-reliability-data-and-operations)).
+
+#### Provisioning the attempt namespace
+
+The Worker can also create the per-attempt namespace, workspace PVC, quota, `LimitRange`,
+token-less ServiceAccount, and default-deny network policies from a fixed template, and delete them
+once the run finishes ([ADR-0028](adr/0028-worker-workspace-reconciler.md)). It is **off by default**,
+so a Worker pointed only at a Control Plane does not need a cluster. To enable it, set in
+`src/ForgeFleet.Worker/appsettings.local.json`:
+
+```json
+{
+  "Worker": {
+    "Workspace": {
+      "Enabled": true,
+      "StorageClass": "local-path",
+      "PvcSize": "10Gi",
+      "ReconcileInterval": "00:00:30",
+      "MaxCleanupPerPass": 10
+    }
+  }
+}
+```
+
+The Worker reads the in-cluster configuration when it runs in a Pod and the kubeconfig otherwise, and
+proves its authority with a `SelfSubjectAccessReview` before registering: it needs cluster-scoped
+`create`/`delete` on `namespaces`, `create` on `serviceaccounts`, `persistentvolumeclaims`,
+`resourcequotas`, `limitranges`, and `networkpolicies` in the namespaces it creates, and `get` on the
+configured StorageClass so the Worker can confirm its reclaim policy. A denial stops the
+Worker — it never falls back to another namespace or `default`
+([SPEC §19](../SPEC.md#19-reliability-data-and-operations)). The Worker ServiceAccount and its
+Role/ClusterRole are not charted yet; state the permissions in the PR rather than installing
+`cluster-admin`.
 
 A claim is refused `409` to a worker the platform cannot vouch for: register first, and keep the
 registration heartbeat inside `ControlPlane:Worker:HeartbeatTimeout` (default 45 s). Drive the

@@ -7,6 +7,7 @@ using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Reconciliation;
 using ForgeFleet.ControlPlane.Workers;
+using ForgeFleet.ControlPlane.Workspaces;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
@@ -133,6 +134,11 @@ if (builder.Configuration.GetValue($"{ReconcilerOptions.SectionName}:Enabled", t
     builder.Services.AddHostedService<RunReconcilerService>();
 }
 
+// The Worker creates the per-attempt namespace and deletes it; the Control Plane records what it reports,
+// so WorkspaceId and CleanupStatus are the platform's record rather than an assumption. A provisioned
+// run's cleanup is the Worker's, not the deadline reconciler's. SPEC §11.2, §16.8, LC-13, ADR-0028.
+builder.Services.AddScoped<IWorkspaceStore, PostgresWorkspaceStore>();
+
 var app = builder.Build();
 
 app.UseAuthentication();
@@ -145,6 +151,7 @@ app.MapWorkerEndpoints();
 app.MapLeaseEndpoints();
 app.MapCommandDeliveryEndpoints();
 app.MapAgentRunEventEndpoints();
+app.MapWorkspaceEndpoints();
 
 app.InitializeDatabase();
 

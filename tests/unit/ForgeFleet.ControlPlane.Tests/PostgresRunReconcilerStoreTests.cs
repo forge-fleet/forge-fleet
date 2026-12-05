@@ -361,14 +361,15 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task CleanupFailure_KeepsTheOutcome_AndIsRetried()
+    public async Task AnUnprovisionedFinishedRun_IsRecordedCleanWithoutADeletion()
     {
+        // A run that never got a namespace (a deadline hit while it was Pending, say) has nothing to delete, so
+        // the Control Plane records Pending -> InProgress -> Succeeded and the outcome is unchanged. A run with a
+        // WorkspaceId is not selected here; its reclaim is the Worker's. SPEC §11.2, LC-13, ADR-0028.
         await using var db = await CreateDbContextAsync();
         var run = LiveRun("run-1", deadline: Now.AddSeconds(-1));
         run.TryTerminate(RunTerminationReason.Deadline, Now, TimeSpan.Zero);
         run.TryCompleteTermination(Now);
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress));
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Failed));
         await SeedAsync(db, run);
 
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 100, default));
@@ -377,6 +378,27 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var stored = await ReadAsync(db, "run-1");
         Assert.Equal(CleanupStatus.Succeeded, stored.CleanupStatus);
         Assert.Equal(AgentRunOutcome.Lost, stored.Outcome);
+    }
+
+    [Fact]
+    public async Task AProvisionedFinishedRun_IsNotSwept_SoItsNamespaceIsTheWorkersToDelete()
+    {
+        // The Control Plane cannot delete a namespace, so it must not mark a provisioned run's cleanup done. The
+        // Worker records each step through the workspace API instead. SPEC §16.8, LC-13, ADR-0028.
+        await using var db = await CreateDbContextAsync();
+        var run = LiveRun("run-1", deadline: Now.AddSeconds(-1));
+        run.TryTerminate(RunTerminationReason.Deadline, Now, TimeSpan.Zero);
+        run.TryCompleteTermination(Now);
+        var record = AgentRunRecord.FromDomain(run);
+        record.WorkspaceId = "ws-run-1";
+        db.AgentRuns.Add(record);
+        await db.SaveChangesAsync();
+
+        Assert.Equal(0, await CreateStore(db).ReconcileAsync(Now, 100, default));
+        db.ChangeTracker.Clear();
+
+        var stored = await ReadAsync(db, "run-1");
+        Assert.Equal(CleanupStatus.Pending, stored.CleanupStatus);
     }
 
     [Fact]

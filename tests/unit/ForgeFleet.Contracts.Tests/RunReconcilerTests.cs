@@ -142,11 +142,38 @@ public sealed class RunReconcilerTests
     }
 
     [Fact]
-    public void FinishedRun_WithCleanupPending_IsCleaned()
+    public void AnUnprovisionedFinishedRun_IsCleanedByTheControlPlane()
     {
+        // A run whose lease ended before any namespace existed has nothing to delete, so the Control Plane
+        // records the success itself. SPEC §11.2, ADR-0028.
         var run = Run(AgentRunState.Finished, Now.AddMinutes(10));
 
         Assert.Equal(RunReconciliationAction.Cleanup, RunReconciler.Decide(run, Now));
+    }
+
+    [Fact]
+    public void AProvisionedFinishedRun_IsTheWorkersToClean_NotTheControlPlanes()
+    {
+        // Once a namespace was created for the run, its deletion belongs to the Worker, which holds the cluster
+        // authority. The Control Plane must not stamp success on resources it cannot see. SPEC §16.8, LC-13.
+        var run = Run(AgentRunState.Finished, Now.AddMinutes(10));
+        var provisioned = AgentRun.Restore(new AgentRunSnapshot
+        {
+            RunId = run.RunId,
+            TaskId = run.TaskId,
+            AgentId = run.AgentId,
+            AttemptId = run.AttemptId,
+            WorkspaceId = "ws-attempt-1",
+            State = run.State,
+            Outcome = run.Outcome,
+            CleanupStatus = run.CleanupStatus,
+            Version = run.Version,
+            LeaseEpoch = run.LeaseEpoch,
+            Deadline = run.Deadline,
+            CreatedAt = run.CreatedAt,
+        });
+
+        Assert.Equal(RunReconciliationAction.None, RunReconciler.Decide(provisioned, Now));
     }
 
     [Fact]
@@ -160,16 +187,17 @@ public sealed class RunReconcilerTests
     }
 
     [Fact]
-    public void CleanupFailure_IsRetried_WithoutChangingTheOutcome()
+    public void AProvisionedRun_KeepsItsOutcome_WhileItsCleanupRetries()
     {
-        // LC-13: a run keeps its outcome while cleanup is attempted again.
+        // The Worker reports Failed, then retries; the run keeps its outcome and the Control Plane leaves the
+        // reclaim to it (LC-13). The separation of Outcome and CleanupStatus is what makes that representable.
         var run = Run(AgentRunState.Finished, Now.AddMinutes(10));
         run.SetOutcome(AgentRunOutcome.Lost);
         Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress));
         Assert.True(run.TryAdvanceCleanup(CleanupStatus.Failed));
 
-        Assert.Equal(RunReconciliationAction.Cleanup, RunReconciler.Decide(run, Now));
         Assert.Equal(AgentRunOutcome.Lost, run.Outcome);
+        Assert.Equal(CleanupStatus.Failed, run.CleanupStatus);
     }
 
     [Fact]

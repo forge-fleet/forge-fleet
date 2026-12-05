@@ -10,4 +10,5 @@ public sealed record WorkerLease(
     string RunId,
     long LeaseEpoch,
     DateTimeOffset ExpiresAt,
-    string? AttemptToken = null);
+    string? AttemptToken = null,
+    string AttemptId = "");

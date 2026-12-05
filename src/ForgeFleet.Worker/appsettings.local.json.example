@@ -11,6 +11,21 @@
       "WorkerId": "worker-local",
       // Optional. What this Worker advertises it can offer; recorded, not yet used to route work.
       "Capabilities": ["kubernetes"]
+    },
+    // Optional. Enables the workspace reconciler: creates the per-attempt namespace, PVC, quota, and
+    // network policies from a fixed template and deletes them when the run finishes. Off by default, so a
+    // Worker with only a Control Plane needs no cluster. When on, startup proves the cluster authority
+    // (create/delete namespaces and create the namespaced objects) or the Worker refuses to start.
+    // SPEC §19, ADR-0028.
+    "Workspace": {
+      "Enabled": false,
+      // Required when enabled: the workspace PVC's StorageClass. ReclaimPolicy is asserted on it, not set on
+      // the PVC.
+      "StorageClass": "local-path",
+      "ReclaimPolicy": "Delete",
+      "PvcSize": "10Gi",
+      "EgressProxy": { "Namespace": "platform", "Port": 3128 },
+      "Dns": { "Namespace": "kube-system", "Port": 53 }
     }
   }
 }
