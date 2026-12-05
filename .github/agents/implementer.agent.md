@@ -34,7 +34,16 @@ spends 5–10× the output tokens for the same result.
 - Never claim a capability works unless a test exercises it. Do not update the SPEC §27 status
   table for work that has no test.
 - Do not write an ADR unless the change makes a decision the
-  [ADR policy](../../docs/adr/README.md#when-to-write-one) admits.
+  [ADR policy][when-to-write-one] admits.
 - Delegate only read-only investigation: a search you cannot bound, or a question about a
   subsystem you have not opened. Never delegate the edit, the test, or the diagnosis of your
   own failing build.
+
+<!--
+  Reference-style definitions. VS Code's prompt-file validator resolves an inline
+  link target as a file path and keeps the fragment, so a target with a #anchor is
+  reported as a missing file. Anchored links in a skill or agent file are therefore
+  written in reference style; they still render as links on GitHub. Do not inline them.
+-->
+
+[when-to-write-one]: ../../docs/adr/README.md#when-to-write-one

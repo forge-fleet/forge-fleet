@@ -32,16 +32,16 @@ This skill covers three things and refuses a fourth:
    missing is still worth proving — name the endpoint, state transition, or file the criterion
    exercises. "`IAgentRuntime` returns an explicit capability refusal" is a criterion; "the adapter
    layer is a declaration with no implementation" is a preamble nobody needs.
-3. **Do not over-claim status.** [§27](../../../SPEC.md#27-contract-status) is the single place that
-   says what exists. An issue may make a `PoC` row true; it does not get to call a row `Implemented`
-   because the issue was filed.
+3. **Do not over-claim status.** [§27][27-contract-status] is the one
+   place that says what exists. An issue may make a `PoC` row true; it may not call a row
+   `Implemented` because the issue was filed.
 4. **Never fabricate a link.** Every relative link resolves from the file's own directory, every
    `SPEC.md#anchor` matches the generated heading anchor, and every `#N` issue reference points to an
    issue that exists.
-5. **No dependency that is only a preference.** See [Blocking](#blocking). A wrong block serializes
+5. **No dependency that is only a preference.** See [Blocking][blocking]. A wrong block serializes
    work that could have run in parallel and hides the real critical path.
 6. **Set every field the issue view shows.** A story with an empty type, milestone, or relationship is
-   an unfinished ticket. See [Fields](#fields-the-issue-view-is-the-ticket).
+   an unfinished ticket. See [Fields][fields-the-issue-view-is-the-ticket].
 7. **Re-verify what you set.** The command exiting `0` is not proof; read the issue back and compare.
 
 ## Reading the repository before writing anything
@@ -51,18 +51,18 @@ Reading is the expensive phase, so read in this order and stop when the design i
 
 | Source | What you take from it |
 | --- | --- |
-| [§21 Roadmap](../../../SPEC.md#21-roadmap) and [§21.1 order](../../../SPEC.md#211-lifecycle-implementation-order) | Which milestone is being worked on, and the intended sequence inside it |
-| [§27 Contract status](../../../SPEC.md#27-contract-status) | What actually exists versus what is designed — the honest starting point |
-| [§20 Acceptance criteria](../../../SPEC.md#20-acceptance-criteria) | Which AC/LC rows a piece of work would make provable |
+| [§21 Roadmap][21-roadmap] and [§21.1 order][211-lifecycle-implementation-order] | Which milestone is being worked on, and the intended sequence inside it |
+| [§27 Contract status][27-contract-status] | What actually exists versus what is designed — the honest starting point |
+| [§20 Acceptance criteria][20-acceptance-criteria] | Which AC/LC rows a piece of work would make provable |
 | [ADR index](../../../docs/adr/README.md) | Decisions already taken; do not reopen one with a new issue |
 | The code the change touches | Never plan against a file you have not opened |
 | `gh issue list --state all` | What was already built, so you do not re-file a closed issue |
 
 Then answer, in one sentence each, before writing a ticket:
 
-- **Who is the user, and what do they want?** Pick one role from [SPEC §9](../../../SPEC.md#9-roles-and-authorization)
-  (`Owner`, `PM`, `Developer`, `QA`, `Worker`) or [§2](../../../SPEC.md#2-users) (the
-  solopreneur, the platform engineer, the small team). "The platform" is not a role.
+- **Who is the user, and what do they want?** Pick one role from [SPEC §9][9-roles-and-authorization]
+  (`Owner`, `PM`, `Developer`, `QA`, `Worker`) or [§2][2-users] (the solopreneur, the platform
+  engineer, the small team). "The platform" is not a role.
 - **What would prove the story arrived?** A test, a gate, a request that now returns a different
   answer. If nothing would prove it, the acceptance criteria are too vague to file.
 - **What is the smallest version that is still honest?** Cut the parts that need a cluster, a
@@ -72,7 +72,7 @@ Then answer, in one sentence each, before writing a ticket:
 
 Every issue body has three parts: the story, the criteria, then what is excluded. Nothing else goes
 in the body — ordering belongs in the dependency graph, and status belongs in
-[§27](../../../SPEC.md#27-contract-status).
+[§27][27-contract-status].
 
 ````markdown
 ## User story
@@ -113,18 +113,44 @@ blank one is an unfinished job — set it at creation, not "later" ([GitHub issu
 | --- | --- | --- |
 | **Title** | `--title` | `<Area>: <observable outcome>`. The area is the owning project (`Control Plane`, `Gateway`, `Worker`, `Supervisor`, `Egress`, `Docs`) so `gh issue list` is readable. Outcome, not activity: "Worker: create the per-attempt namespace …" beats "Workspace work". |
 | **Type** | `--type` | One of the repository's issue types (`Task`, `Bug`, `Feature` — [the repository's issue types](https://docs.github.com/en/issues/tracking-your-work-with-issues/configuring-issues/managing-issue-types-in-an-organization)). Use `Feature` for new capability, `Bug` for a defect with a reproduction, `Task` for a chore. Never leave it empty. |
-| **Milestone** | `--milestone` | The roadmap milestone from [§21](../../../SPEC.md#21-roadmap) that this story completes ([milestones docs](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work)). A story that belongs to no milestone is not planned; either find its milestone or say why it is untracked in the report back. |
+| **Milestone** | `--milestone` | The roadmap milestone from [§21][21-roadmap] that this story completes ([milestones docs](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work)). A story that belongs to no milestone is not planned; either find its milestone or say why it is untracked in the report back. |
 | **Labels** | `--label` | At least one label (`enhancement`, `bug`, `documentation`). `enhancement` is the default for a `Feature`. |
 | **Project** | `--project` | Add to the board the team tracks ([Projects](https://docs.github.com/en/issues/planning-and-tracking-with-projects)). Requires the `project` scope — if `gh` refuses, say so rather than silently skipping the field. |
-| **Priority** | `gh project item-edit --field Priority --value P1` | Set on the project item, because GitHub stores priority as a project field, not an issue field. If the board has no `Priority` field, say so and leave it for the board owner rather than inventing a label. Read the option names with `gh project field-list` before writing one — a value the field does not offer is rejected, and a field that does not exist is a silent no-op. |
+| **Priority** | GraphQL below | Repository **issue field**, not a project field, and `gh issue edit` has no flag for it. The options are `Urgent`, `High`, `Medium`, `Low` — read them rather than assuming `P1`. |
+| **Effort** | GraphQL below | Issue field with options `High`, `Medium`, `Low`. Optional; set it when the issue's size is a planning input. |
+| **Start date** / **Target date** | GraphQL below | Issue date fields (`YYYY-MM-DD`). Set a target when the milestone has a date the issue must fit under; leave both blank otherwise. |
 | **Parent / sub-issue** | `--parent`, `--add-sub-issue` | Use when the work is a slice of a larger epic. Omit when it stands alone. |
-| **Relationships** | `--blocked-by`, `--blocking` | See [Blocking](#blocking). This replaces any prose "Blocked by" section. |
+| **Relationships** | `--blocked-by`, `--blocking` | See [Blocking][blocking]. This replaces any prose "Blocked by" section. |
 
 `gh issue create` and `gh issue edit` set type, milestone, label, and project directly
-(`gh issue create --help`); priority and single-select project fields need
-`gh project item-edit --url <issue> --field Priority --value P1`. Read the board's actual field names
-with `gh project field-list <number> --owner <org>` before writing one — a wrong field name is a
-silent no-op.
+(`gh issue create --help`). Priority, Effort, and the date fields are **repository issue fields**
+with no `gh` flag, so they go through one GraphQL call. Resolve the field and option ids first — they
+are per-repository and a wrong id fails or writes nothing:
+
+```bash
+gh api graphql -f query='
+query { repository(owner:"<org>", name:"<repo>") { issueFields(first:20) { nodes {
+  __typename
+  ... on IssueFieldSingleSelect { id name options { id name } }
+  ... on IssueFieldDate { id name }
+} } } }'
+```
+
+Then set values with `setIssueFieldValue`; several fields for one issue go in one call:
+
+```bash
+gh api graphql -f query='
+mutation {
+  setIssueFieldValue(input: { issueId: "<issue node id>", issueFields: [
+    { fieldId: "<Priority field id>",    singleSelectOptionId: "<High option id>" },
+    { fieldId: "<Effort field id>",      singleSelectOptionId: "<Medium option id>" },
+    { fieldId: "<Target date field id>", dateValue: "2026-06-30" }
+  ] }) { issue { number } }
+}'
+```
+
+Read the issue back afterwards: `setIssueFieldValue` returns the issue even when a field was skipped,
+so the mutation succeeding is not proof the value landed. Query `issueFieldValues` and compare.
 
 Delete the `/tmp/issue-*.md` files afterwards; the issue body is the artefact, not the file.
 
@@ -295,3 +321,19 @@ Give the ordered set, one line each: the story's role and outcome, its milestone
 Keep the detail in the issues. Say explicitly which candidates were rejected and why — a plan that
 lists five items without saying what it left out cannot be reviewed — and confirm that each filed
 issue has its type, milestone, labels, and at least one edge or a stated "none".
+
+<!--
+  Reference-style definitions. VS Code's prompt-file validator resolves an inline
+  link target as a file path and keeps the fragment, so a target with a #anchor is
+  reported as a missing file. Anchored links in a skill or agent file are therefore
+  written in reference style; they still render as links on GitHub. Do not inline them.
+-->
+
+[27-contract-status]: ../../../SPEC.md#27-contract-status
+[blocking]: #blocking
+[fields-the-issue-view-is-the-ticket]: #fields-the-issue-view-is-the-ticket
+[21-roadmap]: ../../../SPEC.md#21-roadmap
+[211-lifecycle-implementation-order]: ../../../SPEC.md#211-lifecycle-implementation-order
+[20-acceptance-criteria]: ../../../SPEC.md#20-acceptance-criteria
+[9-roles-and-authorization]: ../../../SPEC.md#9-roles-and-authorization
+[2-users]: ../../../SPEC.md#2-users
