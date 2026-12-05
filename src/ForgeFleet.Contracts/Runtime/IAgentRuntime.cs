@@ -24,8 +24,11 @@ public interface IAgentRuntime
     /// </summary>
     Task<DeliveryResult> SteerAsync(string sessionId, AgentInstruction instruction, CancellationToken cancellationToken);
 
-    /// <summary>Aborts the current turn. Does not guarantee the provider stops billing. SPEC LLM-04.</summary>
-    Task AbortTurnAsync(string sessionId, CancellationToken cancellationToken);
+    /// <summary>
+    /// Aborts the current turn. The result cannot claim that the provider stopped billing: revoking a token or
+    /// dropping a stream does not stop inference already begun. SPEC LLM-04.
+    /// </summary>
+    Task<RuntimeAbort> AbortTurnAsync(string sessionId, CancellationToken cancellationToken);
 
     Task<RuntimeStatus> GetStatusAsync(string sessionId, CancellationToken cancellationToken);
 

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/ForgeFleet.Supervisor/ForgeFleet.Supervisor.csproj" />
+    <ProjectReference Include="../../../src/ForgeFleet.Contracts/ForgeFleet.Contracts.csproj" />
+    <ProjectReference Include="../../../src/ForgeFleet.ControlPlaneClients/ForgeFleet.ControlPlaneClients.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The scripted Control Plane is shared with the Worker tests rather than duplicated, so one fake serves both
+         hosts' loops and cannot drift between them. -->
+    <Compile Include="../ForgeFleet.Worker.Tests/AutoAdvancingTimeProvider.cs" Link="Shared/AutoAdvancingTimeProvider.cs" />
+    <Compile Include="../ForgeFleet.Worker.Tests/FakeLeaseClient.cs" Link="Shared/FakeLeaseClient.cs" />
+    <Compile Include="../ForgeFleet.Worker.Tests/FakeCommandClient.cs" Link="Shared/FakeCommandClient.cs" />
+    <Compile Include="../ForgeFleet.Worker.Tests/FakeWorkerClient.cs" Link="Shared/FakeWorkerClient.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="coverlet.collector" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="ForgeFleet.ControlPlaneClients" />
+    <Using Include="ForgeFleet.Worker.Tests" />
+  </ItemGroup>
+
+</Project>

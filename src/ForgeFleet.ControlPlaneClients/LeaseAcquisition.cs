@@ -1,6 +1,6 @@
 using ForgeFleet.Contracts.Lifecycle;
 
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The outcome of one claim attempt. <see cref="Nothing"/> and <see cref="Unavailable"/> are separate

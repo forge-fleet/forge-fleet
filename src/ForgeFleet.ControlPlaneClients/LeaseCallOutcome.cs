@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>What the Control Plane said about a heartbeat or a release. SPEC §11.3.</summary>
 public enum LeaseCallOutcome

@@ -9,6 +9,7 @@ namespace ForgeFleet.ControlPlane.Leases;
 public sealed record LeaseResponse(
     string LeaseId,
     string RunId,
+    string TaskId,
     string AttemptId,
     string WorkerId,
     long LeaseEpoch,
@@ -21,11 +22,13 @@ public sealed record LeaseResponse(
     long? CredentialInputTokenLimit,
     long? CredentialOutputTokenLimit)
 {
-    public static LeaseResponse FromDomain(LeaseClaim.Granted granted) => FromDomain(granted.Lease, granted);
+    public static LeaseResponse FromDomain(LeaseClaim.Granted granted) =>
+        FromDomain(granted.Lease, granted, granted.TaskId);
 
-    public static LeaseResponse FromDomain(Lease lease, LeaseClaim.Granted? credential = null) => new(
+    public static LeaseResponse FromDomain(Lease lease, LeaseClaim.Granted? credential = null, string? taskId = null) => new(
         lease.LeaseId,
         lease.RunId,
+        taskId ?? string.Empty,
         lease.AttemptId,
         lease.WorkerId,
         lease.LeaseEpoch,

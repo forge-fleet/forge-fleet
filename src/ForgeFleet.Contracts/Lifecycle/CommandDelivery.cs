@@ -46,7 +46,18 @@ public sealed class CommandDelivery
         [CommandDeliveryStatus.Accepted] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed, CommandDeliveryStatus.Superseded],
         // Delivered -> Delivered is a redelivery: a worker that lost the response asks again and the
         // same row is handed over as a retry, which is what at-least-once means. SPEC §16.4.
-        [CommandDeliveryStatus.Delivered] = [CommandDeliveryStatus.Delivered, CommandDeliveryStatus.Acknowledged, CommandDeliveryStatus.Expired, CommandDeliveryStatus.Failed],
+        // Delivered -> Applied is the adapter's confirmation reported straight after the hand-over: an adapter that
+        // applied the instruction did receive it, so requiring a separate Acknowledged report would be a step the
+        // protocol does not need. Acknowledged stays reserved for "received, not yet handed over" — the no-adapter
+        // case. SPEC §12.3, §16.3.
+        [CommandDeliveryStatus.Delivered] =
+        [
+            CommandDeliveryStatus.Delivered,
+            CommandDeliveryStatus.Acknowledged,
+            CommandDeliveryStatus.Applied,
+            CommandDeliveryStatus.Expired,
+            CommandDeliveryStatus.Failed,
+        ],
         [CommandDeliveryStatus.Acknowledged] = [CommandDeliveryStatus.Applied, CommandDeliveryStatus.Failed],
         [CommandDeliveryStatus.Rejected] = [],
         [CommandDeliveryStatus.Applied] = [],

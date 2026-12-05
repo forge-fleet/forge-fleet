@@ -10,8 +10,20 @@ public sealed record AgentTask
     public required string TaskId { get; init; }
     public required string AttemptId { get; init; }
     public required long RequirementsRevision { get; init; }
-    public required string RepositoryUrl { get; init; }
-    public required string Branch { get; init; }
-    public required string Instruction { get; init; }
+
+    /// <summary>
+    /// Where the agent works. Absent until the run carries a repository binding, because a Supervisor
+    /// that invented a URL would start the agent on the wrong tree (SPEC §10, §12.1).
+    /// </summary>
+    public string? RepositoryUrl { get; init; }
+
+    public string? Branch { get; init; }
+
+    /// <summary>
+    /// The initial instruction, when the run carries one. Absent means no instruction was recorded, not
+    /// that the agent is free to guess one (SPEC §16.1).
+    /// </summary>
+    public string? Instruction { get; init; }
+
     public string? CheckpointArtifactRef { get; init; }
 }

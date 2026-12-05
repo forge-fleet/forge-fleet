@@ -79,6 +79,30 @@ public sealed class CommandDeliveryTests
     }
 
     [Fact]
+    public void AnAdaptersConfirmation_MayBeReportedAppliedStraightAfterDelivery_WithoutAnAcknowledgedStep()
+    {
+        // With an adapter, the Supervisor reports Applied as soon as the adapter confirms; a separate Acknowledged
+        // report would be a step the protocol does not need. Acknowledged stays for "received, not yet handed over".
+        // SPEC §12.3, §16.3.
+        var delivery = CreateDelivery();
+        delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now);
+
+        Assert.True(delivery.TryAdvance(CommandDeliveryStatus.Applied, Now));
+        Assert.Equal(CommandDeliveryStatus.Applied, delivery.Status);
+    }
+
+    [Fact]
+    public void DeliveredCommand_MayFail_WhenTheAdapterRefuses()
+    {
+        // The refusal ends the delivery rather than leaving it to be retried forever (issue #34). SPEC §16.4.
+        var delivery = CreateDelivery();
+        delivery.TryAdvance(CommandDeliveryStatus.Delivered, Now);
+
+        Assert.True(delivery.TryAdvance(CommandDeliveryStatus.Failed, Now, errorCode: "UnsupportedDeliveryMode"));
+        Assert.Equal(CommandDeliveryStatus.Failed, delivery.Status);
+    }
+
+    [Fact]
     public void AcknowledgedCommand_IsNotRedelivered()
     {
         // Once the worker has acknowledged, it owes an outcome; handing the command over again would

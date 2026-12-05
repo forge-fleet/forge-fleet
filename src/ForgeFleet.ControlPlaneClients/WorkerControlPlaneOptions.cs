@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// How the Worker finds and authenticates to the Control Plane, and how often it polls and renews.

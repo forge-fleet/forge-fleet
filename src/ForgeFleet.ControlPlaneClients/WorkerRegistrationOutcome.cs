@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>What the Control Plane said when the Worker tried to register. SPEC §19, ADR-0025.</summary>
 public enum WorkerRegistrationOutcome

@@ -1,0 +1,9 @@
+{
+  "Supervisor": {
+    "ControlPlane": {
+      "BaseUrl": "http://localhost:5031",
+      "WorkerId": "supervisor-local",
+      "Token": "<dotnet user-jwts token whose subject is supervisor-local>"
+    }
+  }
+}

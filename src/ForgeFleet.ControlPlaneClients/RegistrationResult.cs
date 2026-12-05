@@ -1,6 +1,6 @@
 using ForgeFleet.Contracts.Lifecycle;
 
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The answer to a registration: whether it was accepted, and the state the platform now assigns.

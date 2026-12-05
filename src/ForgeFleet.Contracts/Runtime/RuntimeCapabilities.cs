@@ -19,10 +19,17 @@ public sealed record RuntimeCapabilities
 
     public static RuntimeCapabilities None { get; } = new();
 
+    /// <summary>
+    /// Whether this runtime can deliver an instruction with <paramref name="mode"/>. The Supervisor and an
+    /// adapter both call this one predicate, so neither can advertise a mode the other refuses, and a mode
+    /// that is not declared is <see langword="false"/> rather than being mapped onto a neighbouring one.
+    /// SPEC §16.3, §16.7, LC-02.
+    /// </summary>
     public bool Supports(Lifecycle.DeliveryMode mode) => mode switch
     {
         Lifecycle.DeliveryMode.Immediate => SupportsImmediateSteering,
         Lifecycle.DeliveryMode.Enqueue => SupportsQueueing,
-        _ => SupportsSessionResume,
+        Lifecycle.DeliveryMode.RestartFromCheckpoint => SupportsSessionResume,
+        _ => false,
     };
 }
