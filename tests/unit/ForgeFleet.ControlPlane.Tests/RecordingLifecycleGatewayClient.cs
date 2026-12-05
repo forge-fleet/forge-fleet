@@ -6,6 +6,7 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
 {
     public List<string> Calls { get; } = [];
     public bool RevokeResult { get; set; } = true;
+    public RevocationOutcome? RevokeOutcome { get; set; }
     public MintedCredential? MintResult { get; set; } = new(
         "test-finalization-token",
         DateTimeOffset.UtcNow.AddMinutes(30),
@@ -34,6 +35,16 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
     {
         Calls.Add($"revoke:{attemptId}:{scope?.ToString() ?? "all"}");
         return Task.FromResult(RevokeResult);
+    }
+
+    public Task<RevocationOutcome> RevokeAttemptAsync(
+        string attemptId,
+        GrantScope? scope,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add($"revoke:{attemptId}:{scope?.ToString() ?? "all"}");
+        return Task.FromResult(RevokeOutcome
+            ?? (RevokeResult ? RevocationOutcome.Withdrawn(1) : RevocationOutcome.Unknown));
     }
 
     public async Task<GatewayBudgetExtensionOutcome> ExtendBudgetAsync(

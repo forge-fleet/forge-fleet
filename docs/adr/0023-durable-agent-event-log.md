@@ -64,22 +64,16 @@ property of the write rather than of a timestamp two writers can tie, and the un
 an application convention. This is the same shape `commands` already uses.
 
 Two kinds of writer share one run's stream: a command submission, and a lease claim or delivery
-transition. They can collide, and holding the run's row lock does not prevent it:
+transition. A command submission takes the run's row lock (`RowLocks.LockRunAsync`) before it reads or
+writes the sequence, so it serializes with a claim or a delivery pull rather than racing it — including
+a submission the applier rejects, which still holds that lock. A collision can still arise from a
+lease operation that appends to the run's stream in its own transaction without taking that lock, and
+it presents in two shapes, both an ordinary retry, not a server fault:
 
-- a lease claim or delivery transition holds the run row, so other *run* writers wait for it;
-- a **rejected** command submission never updates `agent_runs` (`AgentCommandApplier` returns before
-  touching the run), so it takes neither the row lock nor the `Version` token, and writes only
-  `commands` and `agent_events`. It can therefore read the same next sequence a claim already read and
-  insert it first.
-
-The interleaving has two shapes, and both are an ordinary retry, not a server fault:
-
-- **Unique violation (`23505`)** on `IX_agent_events_RunId_Sequence` when the loser inserts after the
-  winner commits.
-- **Deadlock (`40P01`)** when the loser inserts while the winner still holds the run row. EF batches a
-  submission as `INSERT agent_events` → `UPDATE agent_runs` → `INSERT commands`, so a submission can
-  plant its event tuple and then block on a pull's or claim's `agent_runs` lock while that holder's
-  event insert blocks on the submission's tuple. PostgreSQL aborts one side with `40P01`.
+- **Unique violation (`23505`)** on `IX_agent_events_RunId_Sequence` when the lock-less writer read the
+  same free number and inserted after the winner committed.
+- **Deadlock (`40P01`)** when a lock-less writer already holds part of what another writer needs while
+  that writer holds the run row. PostgreSQL aborts one side with `40P01`.
 
 `AgentEventLog.IsSequenceCollision` recognizes both, and **every** writer — submit, pull, acknowledge,
 and claim — rolls back and retries once; a second collision is surfaced, because it would mean

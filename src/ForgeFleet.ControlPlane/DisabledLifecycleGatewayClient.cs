@@ -17,6 +17,12 @@ public sealed class DisabledLifecycleGatewayClient : ILifecycleGatewayClient
         CancellationToken cancellationToken) =>
         Task.FromResult(false);
 
+    public Task<RevocationOutcome> RevokeAttemptAsync(
+        string attemptId,
+        GrantScope? scope,
+        CancellationToken cancellationToken) =>
+        Task.FromResult(RevocationOutcome.Unknown);
+
     public Task<GatewayBudgetExtensionOutcome> ExtendBudgetAsync(
         string attemptId,
         long inputTokenLimit,

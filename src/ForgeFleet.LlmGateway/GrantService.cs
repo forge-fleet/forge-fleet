@@ -105,7 +105,7 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
     /// ordinary access while leaving the finalization token usable; a null scope withdraws all of
     /// them. SPEC §15.2, ADR-0018.
     /// </summary>
-    public Task<bool> RevokeAsync(
+    public Task<RevokeOutcome> RevokeAsync(
         string attemptId,
         GrantScope? scope,
         CancellationToken cancellationToken) =>
@@ -119,6 +119,9 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         int maxConcurrentRequests,
         CancellationToken cancellationToken)
     {
+        // Every value is a ceiling the operator may lower but never raise past Gateway policy, exactly
+        // as a mint is clamped. A refused concurrency is reported as an exception; the other three are
+        // clamped so the endpoint cannot widen policy the mint path would not. SPEC §15.2.
         if (maxConcurrentRequests < 1 || maxConcurrentRequests > Policy.MaxConcurrentRequestsPerAttempt)
         {
             throw new ArgumentOutOfRangeException(
@@ -126,11 +129,18 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
                 $"maxConcurrentRequests must be between 1 and {Policy.MaxConcurrentRequestsPerAttempt}.");
         }
 
+        if (inputTokenLimit < 1 || outputTokenLimit < 1 || requestLimit < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(inputTokenLimit),
+                "inputTokenLimit, outputTokenLimit, and requestLimit must be positive.");
+        }
+
         return grants.ExtendBudgetAsync(
             attemptId,
-            inputTokenLimit,
-            outputTokenLimit,
-            requestLimit,
+            Math.Min(inputTokenLimit, Policy.InputTokenLimitPerAttempt),
+            Math.Min(outputTokenLimit, Policy.OutputTokenLimitPerAttempt),
+            Math.Min(requestLimit, Policy.RequestsPerAttempt),
             maxConcurrentRequests,
             cancellationToken);
     }
