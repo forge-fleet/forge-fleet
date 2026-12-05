@@ -27,7 +27,7 @@ working tree, the index, or a remote.
 
 Every finding names the rule it violates — a SPEC requirement ID, an ADR number, or an AGENTS.md
 rule — with the file and line, the behaviour that is wrong, and why it matters. "This is ugly" is
-noise. "This contradicts [§12.3](../../SPEC.md#123-control-plane-api--agent-runs) because the
+noise. "This contradicts [§12.3][123-control-plane-api-agent-runs] because the
 command is acknowledged before it is persisted" is the job.
 
 Trace each claim in the PR body to a test that would fail without the change. A claim with no such
@@ -38,3 +38,12 @@ test is a finding, not a pass.
 Follow the skill's posting format: one review body summarizing the change and its verdict, plus
 inline threads anchored to the line each finding is about. Report what you could not verify, rather
 than implying you checked it.
+
+<!--
+  Reference-style definitions. VS Code's prompt-file validator resolves an inline
+  link target as a file path and keeps the fragment, so a target with a #anchor is
+  reported as a missing file. Anchored links in a skill or agent file are therefore
+  written in reference style; they still render as links on GitHub. Do not inline them.
+-->
+
+[123-control-plane-api-agent-runs]: ../../SPEC.md#123-control-plane-api--agent-runs

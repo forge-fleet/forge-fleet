@@ -25,7 +25,7 @@ These are not style preferences. Breaking one turns a review into a silent edit.
    doc under review. The repository stays exactly as the PR head left it.
 3. **Do not fix the finding, even in a scratch branch.** If you want to prove a test is weak, do it with a
    throwaway probe and revert it, or better, prove it without touching tracked files at all (see
-   [Proving a finding](#proving-a-finding)).
+   [Proving a finding][proving-a-finding]).
 4. **Do not post anything except the review.** No issue, no PR comment outside the review, no label, no
    approval or request-changes as a proxy for "I fixed it".
 5. **Do not claim a fix.** A reviewer reports. "I changed X so Y now passes" is out of scope; the output is
@@ -53,14 +53,14 @@ The review is against this repository's own authority order, not against general
 - [SPEC.md](../../../SPEC.md) — requirements. A PR that contradicts a MUST is wrong even if the code is
   clean. SPEC wins.
 - [docs/adr/README.md](../../../docs/adr/README.md) — an accepted ADR constrains the *how*. The policy
-  in [When to write one](../../../docs/adr/README.md#when-to-write-one) and
-  [When a decision contradicts SPEC](../../../docs/adr/README.md#when-a-decision-contradicts-spec)
+  in [When to write one][when-to-write-one] and
+  [When a decision contradicts SPEC][when-a-decision-contradicts-spec]
   matter: an ADR may never contradict SPEC, and SPEC changes first.
 - [AGENTS.md](../../../AGENTS.md) — non-negotiable rules, domain rules that are easy to get wrong,
   style, and the "do not claim a capability works unless something tests it" rule.
 
 A finding that says "this is ugly" is noise. A finding that says "this contradicts
-[§12.3](../../../SPEC.md#123-control-plane-api--agent-runs)" or "nothing tests this claim" is the job.
+[§12.3][123-control-plane-api-agent-runs]" or "nothing tests this claim" is the job.
 
 ## Process
 
@@ -123,10 +123,10 @@ deliberately:
   way. Cross-check the diff against every doc it touches *and* the docs it should have touched.
 - **Statelessness.** Any field, static, `IMemoryCache`, or `ConcurrentDictionary` holding request state is
   a bug ([AGENTS.md](../../../AGENTS.md) rule 4). Each read-modify-write must be one transaction.
-- **Unproven capability.** [§27](../../../SPEC.md#27-contract-status) must stay honest: a row may not
+- **Unproven capability.** [§27][27-contract-status] must stay honest: a row may not
   claim behaviour that nothing tests.
 - **Explicit failure over silent substitution.** An unsupported mode, capability, or action must return an
-  explicit error ([§16.3](../../../SPEC.md#163-steering-modes)), never a downgrade.
+  explicit error ([§16.3][163-steering-modes]), never a downgrade.
 
 Do not list nits as findings. Prefer one real, proven defect over ten style opinions.
 
@@ -202,3 +202,17 @@ threads. A review that silently lost a comment looks complete and is not.
 
 Summarise in the session: the PR, the head SHA reviewed, what passed the gate, the findings by severity,
 and what was verified fixed since the last review. Keep it short; the detail lives in the posted review.
+
+<!--
+  Reference-style definitions. VS Code's prompt-file validator resolves an inline
+  link target as a file path and keeps the fragment, so a target with a #anchor is
+  reported as a missing file. Anchored links in a skill or agent file are therefore
+  written in reference style; they still render as links on GitHub. Do not inline them.
+-->
+
+[proving-a-finding]: #proving-a-finding
+[when-to-write-one]: ../../../docs/adr/README.md#when-to-write-one
+[when-a-decision-contradicts-spec]: ../../../docs/adr/README.md#when-a-decision-contradicts-spec
+[123-control-plane-api-agent-runs]: ../../../SPEC.md#123-control-plane-api--agent-runs
+[27-contract-status]: ../../../SPEC.md#27-contract-status
+[163-steering-modes]: ../../../SPEC.md#163-steering-modes
