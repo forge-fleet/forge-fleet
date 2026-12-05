@@ -136,6 +136,43 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
     }
 
     [Fact]
+    public async Task BudgetExtensionClampsTokenAndRequestLimitsToGatewayPolicy()
+    {
+        // Every value is a ceiling the operator may lower but never raise past policy, exactly as a mint
+        // is clamped. Only concurrency is refused; the other three are clamped so this endpoint cannot
+        // widen policy the mint path would not. SPEC §15.2.
+        var attemptId = "attempt-budget-clamp";
+        await fixture.CreateStore().RegisterAsync(Grant(attemptId), Budget(), CancellationToken.None);
+
+        var service = new GrantService(
+            fixture.CreateStore(),
+            Options.Create(new GatewayOptions
+            {
+                MaxConcurrentRequestsPerAttempt = 5,
+                InputTokenLimitPerAttempt = 500_000,
+                OutputTokenLimitPerAttempt = 100_000,
+                RequestsPerAttempt = 300,
+            }),
+            TimeProvider.System);
+
+        Assert.True(await service.ExtendBudgetAsync(
+            attemptId,
+            9_999_999,
+            9_999_999,
+            9_999_999,
+            5,
+            CancellationToken.None));
+
+        var snapshot = await fixture.CreateStore().FindAsync(
+            Grant(attemptId).TokenHash,
+            CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(500_000, snapshot.Budget.InputLimit);
+        Assert.Equal(100_000, snapshot.Budget.OutputLimit);
+        Assert.Equal(300, snapshot.Budget.RequestLimit);
+    }
+
+    [Fact]
     public async Task BudgetExtensionRejectsConcurrencyOutsideGatewayPolicy()
     {
         var service = new GrantService(
@@ -156,7 +193,7 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         var attemptId = "attempt-reclaimed-ledger";
         var previous = Grant(attemptId, tokenHash: "old-ledger");
         await store.RegisterAsync(previous, Budget(), CancellationToken.None);
-        Assert.True(await store.RevokeAsync(attemptId, scope: null, Now, CancellationToken.None));
+        Assert.Equal(1, (await store.RevokeAsync(attemptId, scope: null, Now, CancellationToken.None)).RevokedCount);
 
         var active = Grant(attemptId, tokenHash: "active-ledger");
         await store.RegisterAsync(active, Budget(inputLimit: 7_000), CancellationToken.None);
@@ -260,7 +297,8 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
         await fixture.CreateStore().RegisterAsync(grant, Budget(), CancellationToken.None);
 
         var revoked = await fixture.CreateStore().RevokeAsync("attempt-revoke", scope: null, Now, CancellationToken.None);
-        Assert.True(revoked);
+        Assert.True(revoked.AttemptFound);
+        Assert.Equal(1, revoked.RevokedCount);
 
         var next = await fixture.CreateStore().TryBeginRequestAsync(grant.TokenHash, Now, 0, 0, CancellationToken.None);
 
@@ -692,7 +730,7 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
 
         var revoked = await fixture.CreateStore()
             .RevokeAsync("attempt-1", GrantScope.Ordinary, Now, CancellationToken.None);
-        Assert.True(revoked);
+        Assert.Equal(1, revoked.RevokedCount);
 
         var store = fixture.CreateStore();
         var ordinary = await store.TryBeginRequestAsync("hash-attempt-1", Now, 0, 0, CancellationToken.None);

@@ -22,22 +22,20 @@ internal static class AgentEventLog
     /// reason, and so should be retried once.
     /// </summary>
     /// <remarks>
-    /// Two writers of one run's stream can interleave in two shapes, and both are ordinary retries:
+    /// Every command submission now takes the run's row lock before it reads or writes the sequence, so
+    /// two submissions serialize and a submission cannot race a claim or pull for the stream. A collision
+    /// can still arise from a writer that appends to the run's stream without that lock — a lease
+    /// expiry or another lease operation ending in its own transaction — and presents in two shapes,
+    /// both ordinary retries:
     /// <list type="bullet">
     /// <item>
-    /// <b>Unique violation (<c>23505</c>)</b> on <see cref="SequenceIndex"/> — the second writer read
-    /// the same free number and inserted after the first committed. This is the shape a rejected
-    /// command submission produces, because it writes only <c>commands</c> and <c>agent_events</c> and
-    /// never updates <c>agent_runs</c>, so it takes neither the row lock nor the version token.
+    /// <b>Unique violation (<c>23505</c>)</b> on <see cref="SequenceIndex"/> — the lock-less writer read
+    /// the same free number and inserted after the winner committed.
     /// </item>
     /// <item>
-    /// <b>Deadlock (<c>40P01</c>)</b> — the two writers already hold one piece each of the other's
-    /// need. EF batches a submission as <c>INSERT agent_events</c> → <c>UPDATE agent_runs</c> →
-    /// <c>INSERT commands</c>, so a submission can insert the sequence a lock-holding pull or claim is
-    /// about to insert and then block on that holder's <c>agent_runs</c> row, while the holder's insert
-    /// blocks on the submission's uncommitted tuple. PostgreSQL resolves that cycle by aborting one
-    /// side with <c>40P01</c>. A deadlock is exactly the lost-race case, so it is retried; the retry
-    /// re-reads and recomputes the sequence, which succeeds now that the other writer has finished.
+    /// <b>Deadlock (<c>40P01</c>)</b> — a lock-less writer already holds part of what another writer
+    /// needs while that writer holds the run row. PostgreSQL resolves the cycle by aborting one side with
+    /// <c>40P01</c>, which is retried; the retry re-reads and recomputes the sequence.
     /// </item>
     /// </list>
     /// A second collision is surfaced rather than looped on, because it would mean something other
@@ -53,10 +51,10 @@ internal static class AgentEventLog
     /// <summary>
     /// The next free sequence for a run: one past the highest written. Two transactions that compute
     /// the same value collide on the unique index, so the database, not the read, is what serializes
-    /// them. Holding the run's row lock does **not** make the read race-free: a rejected command
-    /// submission writes only <c>commands</c> and <c>agent_events</c> and never updates <c>agent_runs</c>,
-    /// so it takes neither the lock nor the version token. Every writer therefore treats a collision as
-    /// an ordinary retry via <see cref="IsSequenceCollision"/>. ADR-0023.
+    /// them. A command submission holds the run's row lock, but the read is still not race-free for every
+    /// writer: a lease operation that appends to the stream in its own transaction does not take that
+    /// lock. Every writer therefore treats a collision as an ordinary retry via
+    /// <see cref="IsSequenceCollision"/>. ADR-0023.
     /// </summary>
     public static async Task<long> NextSequenceAsync(
         ControlPlaneDbContext db,

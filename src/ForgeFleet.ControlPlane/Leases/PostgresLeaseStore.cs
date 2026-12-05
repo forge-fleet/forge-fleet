@@ -137,10 +137,10 @@ public sealed class PostgresLeaseStore : ILeaseStore
         db.Leases.Add(lease);
 
         // The grant and the transition it caused are one fact, so they share a commit with the
-        // event that announces them. The run row is locked here, which excludes the other *run*
-        // writers, but not a rejected command submission — that one writes only commands and events
-        // and never updates agent_runs — so this read can still lose the sequence and the caller
-        // retries it. SPEC §16.4 step 1, ADR-0023.
+        // event that announces them. The run row is locked here, and command submissions take the
+        // same lock, so a submission cannot race this claim for the run's sequence. Another lease
+        // operation appending in its own transaction can still collide, so a lost sequence remains an
+        // ordinary retry. SPEC §16.4 step 1, ADR-0023.
         var eventSequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
         AgentEventLog.Append(
             db,
@@ -180,10 +180,10 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         if (candidate.CredentialExpiresAt is not null)
         {
-            bool withdrawn;
+            RevocationOutcome withdrawal;
             try
             {
-                withdrawn = await gateway.RevokeAsync(candidate.AttemptId, null, cancellationToken);
+                withdrawal = await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
             {
@@ -191,7 +191,8 @@ public sealed class PostgresLeaseStore : ILeaseStore
                 return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
             }
 
-            if (!withdrawn)
+            // A missing attempt is a failure; a known attempt with nothing live is already withdrawn.
+            if (!withdrawal.AttemptFound)
             {
                 return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
             }
@@ -226,7 +227,19 @@ public sealed class PostgresLeaseStore : ILeaseStore
         }
         catch (DbUpdateException ex)
         {
-            await gateway.RevokeAsync(candidate.AttemptId, null, cancellationToken);
+            // The minted credential must not outlive the failed metadata write: withdraw it. A Gateway
+            // failure here must not escape unguarded — that would be a 500 and would skip ending the
+            // committed lease and requeuing the run. The compensating revoke is best-effort; if it also
+            // fails, the credential still expires by TTL and the caller gets the documented 503.
+            try
+            {
+                await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
+            }
+            catch (Exception gatewayEx) when (gatewayEx is HttpRequestException or TaskCanceledException)
+            {
+                logger.LogWarning(gatewayEx, "Could not withdraw the unrecorded credential for attempt {AttemptId}; it will lapse at its TTL.", candidate.AttemptId);
+            }
+
             logger.LogWarning(ex, "Could not persist credential metadata for attempt {AttemptId}; the minted credential was withdrawn.", candidate.AttemptId);
             return await GatewayFailureAsync(candidate, lease, "The minted credential could not be persisted.", cancellationToken);
         }

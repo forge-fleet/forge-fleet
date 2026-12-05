@@ -89,9 +89,11 @@ public interface IGrantStore
     /// <paramref name="scope"/> withdraws every credential for the attempt, which is what the hard
     /// limit and the operator ask for; naming a scope withdraws only that credential, which is how
     /// the transition to finalizing ends ordinary access while the finalization token stays usable.
+    /// The result distinguishes an unknown attempt from an attempt with nothing live left, so a
+    /// "there was nothing to withdraw" answer is not mistaken for a failed revoke.
     /// SPEC LLM-04, §15.2, ADR-0018.
     /// </summary>
-    Task<bool> RevokeAsync(
+    Task<RevokeOutcome> RevokeAsync(
         string attemptId,
         GrantScope? scope,
         DateTimeOffset revokedAt,

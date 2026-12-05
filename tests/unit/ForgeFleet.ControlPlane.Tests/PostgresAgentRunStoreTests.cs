@@ -447,6 +447,51 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task KillWhileFinalizingWithNothingLiveIsAccepted_NotRefused503()
+    {
+        // Finalize moved the run to Finalizing and revoked the ordinary scope; the finalization
+        // credential is minted only on the first Finalize pull, so between those moments nothing is
+        // live. A Kill must still terminate the run — it must not wait on the LLM or be refused because
+        // there is nothing left to withdraw. SPEC §16.2, §9.1, ADR-0026.
+        await using var db = await fixture.CreateDbContextAsync();
+        await SeedRunningRunAsync(db);
+
+        // The Gateway knows the attempt but reports zero withdrawn: the ordinary scope is already gone.
+        var gateway = new RecordingLifecycleGatewayClient
+        {
+            RevokeOutcome = RevocationOutcome.Withdrawn(1),
+        };
+        var store = await CreateStoreAsync(gateway: gateway);
+
+        var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
+        Assert.IsType<CommandApplyResult.Applied>(finalize.Acceptance!.Result);
+
+        // Nothing is live now — the ordinary scope is withdrawn and the finalization credential is not
+        // minted until a pull — so the Kill sees an attempt with nothing to withdraw.
+        gateway.RevokeOutcome = RevocationOutcome.Withdrawn(0);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        var finalizing = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        var kill = await store.SubmitAsync(
+            Command(AgentCommandType.Kill, finalizing.Version, idempotencyKey: "kill-1", commandId: "cmd-kill"),
+            Now,
+            default);
+
+        Assert.IsType<CommandApplyResult.Applied>(kill.Acceptance!.Result);
+
+        await using var final = await fixture.CreateDbContextAsync();
+        var run = await final.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        Assert.Equal(AgentRunState.Terminating, run.State);
+        Assert.Equal(AgentRunOutcome.Killed, run.Outcome);
+        Assert.Equal(2, (await final.Commands.ToListAsync()).Count);
+        // No successful CredentialRevoked for the Kill, because nothing was actually withdrawn then;
+        // the Finalize's ordinary revoke did append one.
+        Assert.Single(await final.AgentEvents
+            .Where(e => e.Type == ForgeFleet.Contracts.Events.AgentEventNames.CredentialRevoked)
+            .ToListAsync());
+    }
+
+    [Fact]
     public async Task FailedCredentialRevokeDoesNotPersistCommandOrSuccessfulRevocationEvent()
     {
         await using var db = await fixture.CreateDbContextAsync();

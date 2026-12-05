@@ -7,7 +7,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 public sealed class HttpLifecycleGatewayClientTests
 {
     [Fact]
-    public async Task RevokeNotFoundIsFailureRatherThanSuccessfulRevocation()
+    public async Task RevokeNotFoundIsUnknownAndEmptyWithdrawnIsSuccess()
     {
         using var http = new HttpClient(new StatusHandler(HttpStatusCode.NotFound))
         {
@@ -17,9 +17,22 @@ public sealed class HttpLifecycleGatewayClientTests
             http,
             new GatewayOptions { OperatorToken = "operator-test-token" });
 
-        var revoked = await client.RevokeAsync("attempt-1", GrantScope.Ordinary, CancellationToken.None);
+        var unknown = await client.RevokeAttemptAsync("attempt-1", GrantScope.Ordinary, CancellationToken.None);
+        Assert.False(unknown.AttemptFound);
 
-        Assert.False(revoked);
+        // A 200 with nothing withdrawn is the desired end state, not a failure: this is the Kill-during-
+        // Finalizing case in which the ordinary scope was already revoked. SPEC §16.2, ADR-0026.
+        using var foundHttp = new HttpClient(new JsonStatusHandler(HttpStatusCode.OK, "{\"revoked\":0}"))
+        {
+            BaseAddress = new Uri("https://gateway.test"),
+        };
+        var foundClient = new HttpLifecycleGatewayClient(
+            foundHttp,
+            new GatewayOptions { OperatorToken = "operator-test-token" });
+
+        var nothingLive = await foundClient.RevokeAttemptAsync("attempt-1", scope: null, CancellationToken.None);
+        Assert.True(nothingLive.AttemptFound);
+        Assert.Equal(0, nothingLive.RevokedCount);
     }
 
     [Fact]
@@ -53,5 +66,16 @@ public sealed class HttpLifecycleGatewayClientTests
             HttpRequestMessage request,
             CancellationToken cancellationToken) =>
             Task.FromResult(new HttpResponseMessage(status));
+    }
+
+    private sealed class JsonStatusHandler(HttpStatusCode status, string json) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            });
     }
 }

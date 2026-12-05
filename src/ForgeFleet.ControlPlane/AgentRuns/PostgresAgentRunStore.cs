@@ -310,10 +310,10 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             return new CredentialRevocation(false, null, null);
         }
 
-        bool revoked;
+        RevocationOutcome outcome;
         try
         {
-            revoked = await gateway.RevokeAsync(run.AttemptId, scope, cancellationToken);
+            outcome = await gateway.RevokeAttemptAsync(run.AttemptId, scope, cancellationToken);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
@@ -322,13 +322,18 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             return new CredentialRevocation(false, null, RevocationUnavailable(scope));
         }
 
-        if (!revoked)
+        // An unknown attempt is a genuine fault. A known attempt with nothing live is success: a Kill
+        // while Finalizing has already revoked the ordinary scope, and refusing it for having nothing
+        // left to withdraw is exactly the "Kill waits on the Gateway" failure SPEC §16.2 forbids.
+        if (!outcome.AttemptFound)
         {
             await transaction.RollbackAsync(cancellationToken);
             return new CredentialRevocation(false, null, RevocationRejected(scope));
         }
 
-        return new CredentialRevocation(true, scope, null);
+        // Append CredentialRevoked only when a credential was actually withdrawn, so the event never
+        // asserts a revoke that did not happen. SPEC §16.2, ADR-0026.
+        return new CredentialRevocation(outcome.RevokedCount > 0, scope, null);
     }
 
     private static bool TryGetCredentialRevocationScope(AgentRunState state, out GrantScope? scope)

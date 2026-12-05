@@ -481,7 +481,7 @@ public sealed class PostgresGrantStore(
         return true;
     }
 
-    public async Task<bool> RevokeAsync(
+    public async Task<RevokeOutcome> RevokeAsync(
         string attemptId,
         GrantScope? scope,
         DateTimeOffset revokedAt,
@@ -492,6 +492,14 @@ public sealed class PostgresGrantStore(
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await db.Database
             .BeginTransactionAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        // Whether the attempt has any grant row at all, before this call touches anything. An attempt
+        // that never minted is "not found"; one that minted and was already fully withdrawn is found
+        // with zero live. The caller must not report the second as a failure — "nothing left to revoke"
+        // is the desired end state (SPEC §15.2, LLM-04).
+        var attemptFound = await db.Grants
+            .AnyAsync(g => g.AttemptId == attemptId, cancellationToken)
             .ConfigureAwait(false);
 
         // Revocation is credential-scoped so the transition to finalizing can withdraw ordinary
@@ -546,7 +554,9 @@ public sealed class PostgresGrantStore(
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
-        return records.Count > 0;
+        return attemptFound
+            ? RevokeOutcome.Withdrawn(records.Count)
+            : RevokeOutcome.Unknown;
     }
 
     /// <summary>

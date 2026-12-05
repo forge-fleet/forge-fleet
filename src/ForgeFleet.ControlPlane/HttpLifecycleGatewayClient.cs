@@ -42,7 +42,7 @@ public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions o
                 body.OutputTokenLimit);
     }
 
-    public async Task<bool> RevokeAsync(
+    public async Task<RevocationOutcome> RevokeAttemptAsync(
         string attemptId,
         GrantScope? scope,
         CancellationToken cancellationToken)
@@ -50,9 +50,32 @@ public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions o
         var suffix = scope is null ? string.Empty : $"?scope={Uri.EscapeDataString(scope.Value.ToString())}";
         using var request = CreateRequest(HttpMethod.Delete, $"/v1/attempt-grants/{Uri.EscapeDataString(attemptId)}{suffix}");
         using var response = await http.SendAsync(request, cancellationToken);
-        // A missing grant is not evidence that a revoke occurred. The caller treats false as a
-        // distinct lifecycle failure and must not emit a successful CredentialRevoked event.
-        return response.IsSuccessStatusCode;
+
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            // The Gateway has never seen this attempt: a genuine fault the caller surfaces.
+            return RevocationOutcome.Unknown;
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new LifecycleGatewayUnavailableException(
+                $"The LLM Gateway answered {(int)response.StatusCode} to a revoke for attempt '{attemptId}'.");
+        }
+
+        // 200 carries the number of credentials withdrawn; zero means the attempt had nothing live,
+        // which is the desired end state and not a failure. SPEC §16.2, ADR-0026.
+        var body = await response.Content.ReadFromJsonAsync<RevokeResponse>(Json, cancellationToken);
+        return RevocationOutcome.Withdrawn(body?.Revoked ?? 0);
+    }
+
+    public async Task<bool> RevokeAsync(
+        string attemptId,
+        GrantScope? scope,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await RevokeAttemptAsync(attemptId, scope, cancellationToken);
+        return outcome.AttemptFound;
     }
 
     public async Task<GatewayBudgetExtensionOutcome> ExtendBudgetAsync(
@@ -92,4 +115,6 @@ public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions o
         int MaxConcurrentRequests,
         long InputTokenLimit,
         long OutputTokenLimit);
+
+    private sealed record RevokeResponse(int Revoked);
 }

@@ -180,7 +180,7 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
             "/v1/attempt-grants/attempt-revoke");
         revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
         using var revokeResponse = await operatorClient.SendAsync(revoke);
-        Assert.Equal(HttpStatusCode.NoContent, revokeResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, revokeResponse.StatusCode);
 
         using var agent = factory.CreateAgentClient(grant.Token);
         using var response = await agent.PostAsync("/v1/chat/completions", GatewayFactory.ChatRequest());
@@ -204,7 +204,7 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
             "/v1/attempt-grants/attempt-to-revoke");
         revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
         using var revokeResponse = await operatorClient.SendAsync(revoke);
-        Assert.Equal(HttpStatusCode.NoContent, revokeResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, revokeResponse.StatusCode);
 
         factory.Provider.RespondSuccess();
 
@@ -785,7 +785,7 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
             "/v1/attempt-grants/attempt-finalize?scope=Ordinary");
         revoke.Headers.Add("Authorization", $"Bearer {GatewayFactory.OperatorToken}");
         using var revoked = await operatorClient.SendAsync(revoke);
-        Assert.Equal(HttpStatusCode.NoContent, revoked.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, revoked.StatusCode);
 
         using var finalizingAgent = factory.CreateAgentClient(finalization.Token);
         using var allowed = await finalizingAgent.PostAsync(

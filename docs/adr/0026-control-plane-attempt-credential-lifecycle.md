@@ -112,9 +112,13 @@ state ([`RevokeCredentialAsync`](../../src/ForgeFleet.ControlPlane/AgentRuns/Pos
 
 A revoke that fails is a `503` (`reason: CredentialOperationFailed`) and a rollback: the command, the
 state change, and the event are not committed, and the caller retries. **`CredentialRevoked` is appended
-only when the Gateway confirmed a revoke.** A `404` from the Gateway means "no live credential", which is
-not evidence that one was withdrawn; the client returns `false` and the Control Plane treats it as a
-failure rather than emitting a successful revocation event. The event vocabulary already had the name
+only when the Gateway actually withdrew a credential.** The Gateway answers `200 { revoked: n }` for an
+attempt it knows and `404` for one it has never seen. A count of zero is not a failure — it is the
+desired end state — and it is exactly the Kill-during-`Finalizing` case: the transition to `Finalizing`
+already revoked the ordinary scope, the finalization credential is minted only on the first `Finalize`
+pull, and a `Kill` in that window must terminate the run rather than be refused for having nothing left
+to withdraw ([SPEC §16.2](../../SPEC.md#162-commands), [§9.1](../../SPEC.md#91-command-authorization-and-precedence)).
+A `404` is a genuine fault and stays a `503` with no event. The event vocabulary already had the name
 ([`AgentEventNames`](../../src/ForgeFleet.Contracts/Events/AgentEventNames.cs)); this change gives it a
 producer for the two scopes.
 
@@ -159,8 +163,13 @@ Past that gate, the ordering is three steps in one run-row lock:
 2. **Only then is the Gateway called.** `PUT /v1/attempt-grants/{attemptId}/budget` raises input, output,
    request, and concurrency limits **atomically** under the grant row locks and refuses a ceiling below
    committed usage or outstanding reservations; that refusal is `409` at the wire, mapped to
-   `BelowConsumedUsage`, persisted as a `422` decision with the run row unchanged. A transport failure or a
-   non-`409` failure maps to `Unavailable`, rolls back, and answers `503` — never a silent success.
+   `BelowConsumedUsage`, persisted as a `422` decision with the run row unchanged. Every value is a ceiling
+   the operator may lower but never raise past Gateway policy: `GrantService` clamps input, output, and
+   request to `InputTokenLimitPerAttempt`, `OutputTokenLimitPerAttempt`, and `RequestsPerAttempt` exactly as
+   a mint does, and refuses a concurrency outside `MaxConcurrentRequestsPerAttempt`, so this endpoint cannot
+   widen policy the mint path would not ([§15.2](../../SPEC.md#152-gateway-musts-lifecycle-accounting)). A
+   transport failure or a non-`409` failure maps to `Unavailable`, rolls back, and answers `503` — never a
+   silent success.
 3. **The run-row lock spans all of it.** Command submissions take `SELECT … FOR UPDATE` on the run row
    before deciding ([`RowLocks.LockRunAsync`](../../src/ForgeFleet.ControlPlane/Persistence/RowLocks.cs)),
    so a competing command waits for a Gateway mutation to commit and then validates against the new
@@ -220,8 +229,12 @@ without a second Gateway call.
 - `GatewayConfigurationTests` — `EnabledWithoutOperatorToken_FailsAtStartup` and
   `EnabledWithRelativeBaseUrl_FailsAtStartup` fail host construction, not a request.
 - `HttpLifecycleGatewayClientTests.Budget409IsBelowConsumedUsageAnd503IsUnavailable` — the wire mapping
-  the Control Plane depends on; `RevokeNotFoundIsFailureRatherThanSuccessfulRevocation` — a `404` is not a
-  successful revoke.
+  the Control Plane depends on; `RevokeNotFoundIsUnknownAndEmptyWithdrawnIsSuccess` — a `404` is an unknown
+  attempt, while a `200 { revoked: 0 }` is a successful no-op, so a `Kill` with nothing live is not refused.
+- `PostgresAgentRunStoreTests.KillWhileFinalizingWithNothingLiveIsAccepted_NotRefused503` — a `Kill`
+  submitted while `Finalizing` has already revoked the ordinary scope but no finalization credential
+  exists yet terminates the run, does not call the Gateway for a nonexistent withdraw in a way that fails,
+  and appends no false `CredentialRevoked`.
 - `PostgresAgentRunStoreTests` — `BudgetExtension_AcceptedPathAppliesAllLimitsAfterGatewayValidation`,
   `BudgetExtension_BelowConsumedUsageIs422DecisionWithoutRunMetadataMutation`,
   `BudgetExtension_GatewayUnavailableReturnsFailureWithoutPersistingRunChanges`,

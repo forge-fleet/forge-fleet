@@ -140,9 +140,15 @@ public static class GatewayEndpoints
             parsed = requested;
         }
 
-        return await service.RevokeAsync(attemptId, parsed, cancellationToken).ConfigureAwait(false)
-            ? Results.NoContent()
-            : Results.NotFound(new { error = $"No live grant for attempt '{attemptId}'." });
+        var outcome = await service.RevokeAsync(attemptId, parsed, cancellationToken).ConfigureAwait(false);
+        // An attempt the Gateway has never seen is a hard not-found. An attempt it knows with nothing
+        // live left is the desired end state, so it is 200 with the count rather than an error: a Kill
+        // during the window in which Finalizing has revoked the ordinary scope but not yet minted the
+        // finalization credential must not be refused for having nothing to withdraw. SPEC §16.2,
+        // §9.1, ADR-0026.
+        return outcome.AttemptFound
+            ? Results.Ok(new { revoked = outcome.RevokedCount })
+            : Results.NotFound(new { error = $"No grant for attempt '{attemptId}'." });
     }
 
     /// <summary>Metered records for an attempt, without prompt or response bodies. SPEC LLM-05.</summary>
