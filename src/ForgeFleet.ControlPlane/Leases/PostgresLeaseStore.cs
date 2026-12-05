@@ -178,7 +178,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         if (gateway is DisabledLifecycleGatewayClient)
         {
-            return new LeaseClaim.Granted(lease.ToDomain());
+            return new LeaseClaim.Granted(lease.ToDomain(), candidate.TaskId);
         }
 
         if (candidate.CredentialExpiresAt is not null)
@@ -249,6 +249,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         return new LeaseClaim.Granted(
             lease.ToDomain(),
+            candidate.TaskId,
             credential.Token,
             credential.ExpiresAt,
             credential.RequestLimit,

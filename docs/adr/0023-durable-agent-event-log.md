@@ -115,8 +115,14 @@ be the substitution [§16.3](../../SPEC.md#163-steering-modes) forbids. The run'
 append `CleanupCompleted`; only the adoption itself is silent.
 
 So the invariant is: **every writer appends in its change's transaction except the `Starting → Pending`
-requeue, worker registration, and workspace adoption, none of which has a vocabulary name in a stream
-it belongs to.**
+requeue, worker registration, workspace adoption, and the Supervisor's start report, none of which has a
+vocabulary name in a stream it belongs to.**
+
+The Supervisor's start report ([ADR-0029](0029-supervisor-fake-runtime-adapter.md), `Starting → Running`) is a
+**fourth** gap of the same kind and for the same reason: `AgentEventNames` has no name for "the runtime started",
+and inventing one would be the substitution [§16.3](../../SPEC.md#163-steering-modes) forbids. The transition is
+observable through inspection and through the run's later `AgentTerminated`/`RunFinished`, but the start itself
+is silent.
 
 ### The event is written in the same transaction as the change it describes
 

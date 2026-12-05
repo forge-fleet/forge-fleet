@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The lease operations the Worker performs, as the loop needs them. An interface so the loop's

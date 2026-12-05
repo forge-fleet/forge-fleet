@@ -3,8 +3,9 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Shared;
+using Microsoft.Extensions.Logging;
 
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The Worker's outbound client for the command-delivery API: long-poll for what a leased run has, and
@@ -68,7 +69,11 @@ public sealed class ControlPlaneCommandClient(
                         c.Type,
                         c.Attempt,
                         c.FinalizationToken,
-                        c.CredentialExpiresAt))],
+                        c.CredentialExpiresAt,
+                        c.Mode,
+                        c.Message,
+                        c.GracePeriodSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
+                        c.Actions ?? []))],
                     body.NextSequence,
                     body.HasMore));
         }
@@ -82,7 +87,7 @@ public sealed class ControlPlaneCommandClient(
     public async Task<CommandAcknowledgementOutcome> AcknowledgeAsync(
         WorkerLease lease,
         string commandId,
-        bool applied,
+        CommandReport report,
         CancellationToken cancellationToken)
     {
         var path =
@@ -94,7 +99,9 @@ public sealed class ControlPlaneCommandClient(
         {
             leaseId = lease.LeaseId,
             leaseEpoch = lease.LeaseEpoch,
-            status = applied ? nameof(CommandDeliveryStatus.Applied) : nameof(CommandDeliveryStatus.Acknowledged),
+            status = report.Status.ToString(),
+            result = report.Result,
+            errorCode = report.ErrorCode,
         });
 
         try
@@ -147,5 +154,9 @@ public sealed class ControlPlaneCommandClient(
         AgentCommandType Type,
         int Attempt,
         string? FinalizationToken,
-        DateTimeOffset? CredentialExpiresAt);
+        DateTimeOffset? CredentialExpiresAt,
+        DeliveryMode Mode,
+        string? Message,
+        long? GracePeriodSeconds,
+        IReadOnlyList<FinalizationAction>? Actions);
 }

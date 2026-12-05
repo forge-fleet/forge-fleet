@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// What one command pull produced. <see cref="Fenced"/> is separate from <see cref="Unavailable"/>

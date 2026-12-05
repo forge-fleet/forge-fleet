@@ -39,6 +39,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0026](0026-control-plane-attempt-credential-lifecycle.md) | The Control Plane owns the attempt credential: mint at claim, revoke per transition    | Accepted (PoC)                             |
 | [0027](0027-run-deadline-reconciler.md)                     | A deadline reconciler terminates a run; finalization is bounded by a grace            | Accepted (PoC)                             |
 | [0028](0028-worker-workspace-reconciler.md)                | The Worker provisions the attempt namespace from a fixed template; the Control Plane records | Accepted (PoC)                       |
+| [0029](0029-supervisor-fake-runtime-adapter.md)            | The Supervisor, a fake runtime adapter, and the fenced start report                    | Accepted (PoC)                       |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

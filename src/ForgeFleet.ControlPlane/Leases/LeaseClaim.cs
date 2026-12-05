@@ -16,6 +16,7 @@ public abstract record LeaseClaim
     /// <summary>A lease was inserted and the run moved <c>Pending → Starting</c> in the same transaction.</summary>
     public sealed record Granted(
         Lease Lease,
+        string TaskId = "",
         string? CredentialToken = null,
         DateTimeOffset? CredentialExpiresAt = null,
         int? CredentialRequestLimit = null,

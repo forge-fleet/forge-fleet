@@ -1,0 +1,177 @@
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
+
+namespace ForgeFleet.Supervisor;
+
+/// <summary>
+/// The Supervisor's runtime host: it starts one session per run, translates a platform command into an
+/// <see cref="AgentInstruction"/> or a session action, and reports whether the adapter applied it. It never reports
+/// <c>Applied</c> for a refusal and never rewrites an agent-sourced event as its own observation. SPEC §16.3,
+/// §16.7, §11.4.
+/// </summary>
+/// <remarks>
+/// The Supervisor is a small process inside the agent image, not a coding engine: every semantic decision belongs to
+/// the adapter behind <see cref="IAgentRuntime"/>. Mapping a command to a mode is the one place a silent substitution
+/// could happen, so the mode is passed through unchanged and the adapter is what refuses an unsupported one.
+/// </remarks>
+public sealed class AgentSupervisor(
+    IAgentRuntime runtime,
+    ILogger<AgentSupervisor> logger) : IAgentRunHost, IAgentCommandDispatcher
+{
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, string> _sessions = new(StringComparer.Ordinal);
+
+    /// <summary>The adapter's advertised capabilities, so a caller can inspect what this Supervisor can offer.</summary>
+    public RuntimeCapabilities Capabilities => runtime.Capabilities;
+
+    public async Task<RunStartReport> StartAsync(AgentRunAssignment assignment, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(assignment);
+
+        var task = new AgentTask
+        {
+            RunId = assignment.RunId,
+            TaskId = assignment.TaskId,
+            AttemptId = assignment.AttemptId,
+            // No requirements revision is carried by a lease today, so the adapter is told the run's first
+            // revision rather than a number invented here. SPEC §16.6 leaves resume to a later change.
+            RequirementsRevision = 1,
+            Instruction = null,
+        };
+
+        RuntimeSession session;
+        try
+        {
+            session = await runtime.StartAsync(task, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "The runtime refused to start run {RunId}.", assignment.RunId);
+            return RunStartReport.Refused(RuntimeErrorCodes.AdapterUnavailable, ex.Message);
+        }
+
+        lock (_gate)
+        {
+            _sessions[assignment.RunId] = session.SessionId;
+        }
+
+        if (logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation("Started session {SessionId} for run {RunId}.", session.SessionId, assignment.RunId);
+        }
+
+        return RunStartReport.Accepted();
+    }
+
+    /// <summary>
+    /// The <see cref="IAgentCommandDispatcher"/> arm: applies a command addressed to one run. It is the same path the
+    /// run host exposes, so there is one place a command becomes an adapter call.
+    /// </summary>
+    Task<CommandApplication> IAgentCommandDispatcher.DispatchAsync(
+        RuntimeCommand command,
+        CancellationToken cancellationToken) =>
+        DispatchAsync(command.RunId, command, cancellationToken);
+
+    public async Task<CommandApplication> DispatchAsync(
+        string runId,
+        RuntimeCommand command,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        string sessionId;
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(runId, out var found))
+            {
+                // A command for a run with no session is refused rather than started implicitly: the platform
+                // reported this run's start, and starting a second session here would run work nobody recorded.
+                return CommandApplication.Refused(
+                    RuntimeErrorCodes.AdapterUnavailable,
+                    $"No runtime session is running for run '{runId}'.");
+            }
+
+            sessionId = found;
+        }
+
+        return command.Type switch
+        {
+            AgentCommandType.Steer => await SteerAsync(sessionId, command, cancellationToken),
+            AgentCommandType.RequestStatus => await StatusAsync(sessionId, cancellationToken),
+            AgentCommandType.Pause or AgentCommandType.Resume or AgentCommandType.Checkpoint
+                or AgentCommandType.Finalize or AgentCommandType.Cancel => NotYetSupported(command),
+            AgentCommandType.Kill => await AbortAsync(sessionId, cancellationToken),
+            AgentCommandType.ExtendBudget => CommandApplication.Refused(
+                RuntimeErrorCodes.UnsupportedCommand,
+                "A budget extension is a Gateway operation; the Supervisor does not apply it to a runtime."),
+            _ => CommandApplication.Refused(
+                RuntimeErrorCodes.UnsupportedCommand,
+                $"The Supervisor does not apply '{command.Type}'."),
+        };
+    }
+
+    public Task StopAsync(string runId, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            _sessions.Remove(runId);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task<CommandApplication> SteerAsync(
+        string sessionId,
+        RuntimeCommand command,
+        CancellationToken cancellationToken)
+    {
+        if (command.Message is not { Length: > 0 } message)
+        {
+            return CommandApplication.Refused(
+                RuntimeErrorCodes.UnsupportedCommand,
+                "A steer without a message carries no instruction.");
+        }
+
+        var instruction = new AgentInstruction(message, command.Mode, command.CommandId);
+        var result = await runtime.SteerAsync(sessionId, instruction, cancellationToken);
+
+        return result.Status switch
+        {
+            // Applied means the adapter applied the instruction, which is not a claim that the agent complied.
+            DeliveryStatus.Applied => CommandApplication.Applied(),
+            DeliveryStatus.Rejected => CommandApplication.Refused(
+                result.ErrorCode ?? RuntimeErrorCodes.UnsupportedDeliveryMode,
+                result.Detail),
+            _ => CommandApplication.Refused(
+                result.ErrorCode ?? RuntimeErrorCodes.AdapterUnavailable,
+                result.Detail),
+        };
+    }
+
+    private async Task<CommandApplication> StatusAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        // Reading status is an observation, so a reported state is not applied as a command; the platform learns it
+        // by asking, not from this call. Applying a status request means the adapter answered. SPEC §16.3.
+        await runtime.GetStatusAsync(sessionId, cancellationToken);
+        return CommandApplication.Applied();
+    }
+
+    private async Task<CommandApplication> AbortAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        // An abort does not claim the provider stopped billing, so the Supervisor does not convert it into a success
+        // that implies spend has ended. Applied means the adapter stopped the turn; the billing caveat stays with the
+        // ledger (LLM-04).
+        var abort = await runtime.AbortTurnAsync(sessionId, cancellationToken);
+
+        return abort.TurnStopped
+            ? CommandApplication.Applied()
+            : CommandApplication.Refused(RuntimeErrorCodes.AdapterUnavailable, abort.Detail);
+    }
+
+    private static CommandApplication NotYetSupported(RuntimeCommand command) =>
+        // A deliberate, explicit refusal: the Supervisor advertises no capability for these yet, and pretending to
+        // apply them would be the silent substitution SPEC §16.3 forbids.
+        CommandApplication.Refused(
+            RuntimeErrorCodes.UnsupportedCommand,
+            $"The Supervisor does not apply '{command.Type}' yet.");
+}

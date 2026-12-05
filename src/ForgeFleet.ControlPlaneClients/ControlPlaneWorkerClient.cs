@@ -4,8 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Shared;
+using Microsoft.Extensions.Logging;
 
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// The Worker's outbound client for the registration API: register, heartbeat, deregister. Every

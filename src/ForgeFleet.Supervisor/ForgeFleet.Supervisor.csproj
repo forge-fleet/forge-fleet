@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <UserSecretsId>dotnet-ForgeFleet.Supervisor-6c0f5a3e-0d5b-4a41-9a2f-2b7f6c9b0d31</UserSecretsId>
+  </PropertyGroup>
+
+  <!-- The shared source files are compiled once, into ForgeFleet.ControlPlaneClients, which this host references. -->
+
+  <ItemGroup>
+    <ProjectReference Include="../ForgeFleet.Contracts/ForgeFleet.Contracts.csproj" />
+    <ProjectReference Include="../ForgeFleet.ControlPlaneClients/ForgeFleet.ControlPlaneClients.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+  </ItemGroup>
+
+</Project>

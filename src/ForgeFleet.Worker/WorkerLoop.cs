@@ -1,13 +1,17 @@
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
+using ForgeFleet.ControlPlaneClients;
 
 namespace ForgeFleet.Worker;
 
 /// <summary>
 /// The Worker Controller's behaviour: hold at most one lease, renew it while holding it, provision the
-/// attempt's namespace from a fixed template when `Worker:Workspace` is enabled, pull the commands for the run
-/// it leases and acknowledge them, and give the lease up on shutdown. It deliberately does not apply a command
-/// to a runtime — it creates no Job and no container — because that needs an adapter and its own issue.
-/// Receiving and acknowledging is the correct output here. SPEC §11.3, §16.4, §16.8, §19 LC-09, ADR-0028.
+/// attempt's namespace from a fixed template when `Worker:Workspace` is enabled, pull the commands for the run it
+/// leases, hand each to the dispatcher, and give the lease up on shutdown. The status it reports is the adapter's
+/// answer — <c>Applied</c> only when the adapter confirmed, <c>Failed</c> with the adapter's code when it refused,
+/// <c>Acknowledged</c> when no adapter is configured — never a constant. It still creates no Job: starting the
+/// runtime is the Supervisor's, and the loop does not report the run started. SPEC §11.3, §12.3, §16.4, §16.7,
+/// §16.8, §19 LC-09, ADR-0028.
 /// </summary>
 /// <remarks>
 /// One lease at a time is the smallest honest shape: claiming several runs this component cannot
@@ -33,7 +37,8 @@ public sealed class WorkerLoop(
     WorkerControlPlaneOptions options,
     TimeProvider timeProvider,
     ILogger<WorkerLoop> logger,
-    WorkspaceReconciler? workspaces = null) : BackgroundService
+    WorkspaceReconciler? workspaces = null,
+    IAgentCommandDispatcher? dispatcher = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -491,10 +496,11 @@ public sealed class WorkerLoop(
 
         foreach (var command in batch.Commands)
         {
-            // Nothing applies a command yet, so the honest report is "received", not "applied". Applied
-            // means the adapter confirmed applying the instruction, which no adapter exists to do here.
-            // SPEC §12.3, §16.4.
-            var outcome = await commands.AcknowledgeAsync(held, command.CommandId, applied: false, stoppingToken);
+            // The report is the adapter's answer, not a constant: Applied only when the adapter confirmed it
+            // applied the instruction, Failed with the adapter's code when it refused, and Acknowledged only when
+            // there is no adapter to hand the command to. SPEC §12.3, §16.3, §16.4.
+            var report = await ApplyAsync(command, stoppingToken);
+            var outcome = await commands.AcknowledgeAsync(held, command.CommandId, report, stoppingToken);
 
             switch (outcome)
             {
@@ -522,6 +528,31 @@ public sealed class WorkerLoop(
         }
 
         return (held, advanced);
+    }
+
+    /// <summary>
+    /// Hands one command to the runtime and maps the adapter's answer onto the report the Control Plane records.
+    /// With no dispatcher configured there is nothing that can apply a command, so the honest report is
+    /// <c>Acknowledged</c> — received but not handed over — rather than a fabricated <c>Applied</c>.
+    /// SPEC §12.3, §16.3.
+    /// </summary>
+    private async Task<CommandReport> ApplyAsync(WorkerCommand command, CancellationToken stoppingToken)
+    {
+        if (dispatcher is null)
+        {
+            return CommandReport.Acknowledged();
+        }
+
+        var application = await dispatcher.DispatchAsync(command.ToRuntimeCommand(), stoppingToken);
+
+        return application.Outcome switch
+        {
+            CommandApplicationOutcome.Applied => CommandReport.Applied(application.Detail),
+            CommandApplicationOutcome.Refused => CommandReport.Failed(
+                application.ErrorCode ?? RuntimeErrorCodes.AdapterUnavailable,
+                application.Detail),
+            var outcome => throw new InvalidOperationException($"Unhandled command application outcome {outcome}."),
+        };
     }
 
     /// <summary>

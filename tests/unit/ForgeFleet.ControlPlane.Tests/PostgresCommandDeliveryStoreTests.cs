@@ -222,6 +222,17 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         return (lease, stored.ToDomain());
     }
 
+    private static CommandAcknowledgementRequest Acknowledgement(
+        Lease lease,
+        string status,
+        string? errorCode = null) => new()
+        {
+            LeaseId = lease.LeaseId,
+            LeaseEpoch = lease.LeaseEpoch,
+            Status = Enum.Parse<CommandDeliveryStatus>(status),
+            ErrorCode = errorCode,
+        };
+
     private static CommandPullRequest PullRequest(Lease lease, long afterSequence = 0) =>
         new(lease.RunId, lease.WorkerId, lease.LeaseId, lease.LeaseEpoch, afterSequence, Max: 50);
 
@@ -474,5 +485,48 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
             await store.PullAsync(PullRequest(lease), Now, default)).Batch;
 
         Assert.DoesNotContain(batch.Commands, c => c.Command.CommandId == "cmd-conflict");
+    }
+
+    [Fact]
+    public async Task ADeliveryThatFailedPermanently_IsNotRedelivered_ButATransientFailureIs()
+    {
+        await using var db = await CreateDbContextAsync();
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var store = CreateStore(db);
+
+        // The adapter refused the mode, which re-delivering cannot change: the pull must stop offering the command
+        // rather than retrying it forever (issue #34). SPEC §16.3, §16.4.
+        Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(PullRequest(lease), Now, default));
+
+        var permanent = await store.AcknowledgeAsync(
+            lease.WorkerId,
+            lease.RunId,
+            command.CommandId,
+            Acknowledgement(lease, "Failed", errorCode: "UnsupportedDeliveryMode"),
+            Now,
+            default);
+        Assert.Equal(CommandAcknowledgementOutcome.Recorded, permanent.Outcome);
+
+        var afterPermanent = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(PullRequest(lease), Now.AddSeconds(1), default)).Batch;
+        Assert.Empty(afterPermanent.Commands);
+
+        // A transient refusal is a different thing: the same row is offered again, because the next attempt may
+        // succeed. The delivery table's Failed -> Delivered edge is what makes that possible. SPEC §16.4.
+        var (transientLease, transientCommand) = await ArrangeLeasedRunWithCommandAsync(db, "run-2", Now);
+        await store.PullAsync(PullRequest(transientLease), Now, default);
+        await store.AcknowledgeAsync(
+            transientLease.WorkerId,
+            transientLease.RunId,
+            transientCommand.CommandId,
+            Acknowledgement(transientLease, "Failed", errorCode: "AdapterUnavailable"),
+            Now,
+            default);
+
+        var afterTransient = Assert.IsType<CommandPullResult.Pulled>(
+            await store.PullAsync(PullRequest(transientLease), Now.AddSeconds(1), default)).Batch;
+        Assert.Single(afterTransient.Commands);
+        Assert.Equal(transientCommand.CommandId, afterTransient.Commands[0].Command.CommandId);
     }
 }

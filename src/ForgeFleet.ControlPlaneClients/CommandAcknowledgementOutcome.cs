@@ -1,4 +1,4 @@
-namespace ForgeFleet.Worker;
+namespace ForgeFleet.ControlPlaneClients;
 
 /// <summary>
 /// What one acknowledgement produced. <see cref="Fenced"/> means the lease is no longer this worker's,
