@@ -97,7 +97,11 @@ the delivery row remains the at-least-once signal for the command itself
 
 A mint failure for a finalization credential is **not** a one-shot loss either: the pull throws
 `LifecycleGatewayUnavailableException`, the delivery row is not committed, and the endpoint answers `503`
-so the next poll retries the first delivery and re-mints.
+so the next poll retries the first delivery and re-mints. A retry that mints a second finalization
+credential supersedes the first — the Gateway withdraws the attempt's earlier finalization credential and
+recomputes the attempt-wide request ceiling from the **live** credentials only — so a re-mint never
+compounds the ceiling ([`PostgresGrantStore.RegisterAsync`](../../src/ForgeFleet.LlmGateway/Persistence/PostgresGrantStore.cs));
+`RemintedFinalizationCredentialDoesNotCompoundTheRequestCeiling` fails without it.
 
 ### Revocation follows the transition, and only a real revoke emits an event
 
@@ -118,7 +122,12 @@ desired end state — and it is exactly the Kill-during-`Finalizing` case: the t
 already revoked the ordinary scope, the finalization credential is minted only on the first `Finalize`
 pull, and a `Kill` in that window must terminate the run rather than be refused for having nothing left
 to withdraw ([SPEC §16.2](../../SPEC.md#162-commands), [§9.1](../../SPEC.md#91-command-authorization-and-precedence)).
-A `404` is a genuine fault and stays a `503` with no event. The event vocabulary already had the name
+A `404` is a genuine fault and stays a `503` with no event. A Gateway that answers `5xx` (or a proxy in
+front of it that does) is the same `503`: the client throws `LifecycleGatewayUnavailableException`, and
+every revoke call site — the claim's re-claim revoke, the compensating revoke after a failed metadata
+write, and the transition revoke in `SubmitAsync` — catches that type alongside a transport exception, so
+it requeues or rolls back rather than escaping as an unhandled `500` that would strand a committed lease.
+The event vocabulary already had the name
 ([`AgentEventNames`](../../src/ForgeFleet.Contracts/Events/AgentEventNames.cs)); this change gives it a
 producer for the two scopes.
 
@@ -167,7 +176,10 @@ Past that gate, the ordering is three steps in one run-row lock:
    the operator may lower but never raise past Gateway policy: `GrantService` clamps input, output, and
    request to `InputTokenLimitPerAttempt`, `OutputTokenLimitPerAttempt`, and `RequestsPerAttempt` exactly as
    a mint does, and refuses a concurrency outside `MaxConcurrentRequestsPerAttempt`, so this endpoint cannot
-   widen policy the mint path would not ([§15.2](../../SPEC.md#152-gateway-musts-lifecycle-accounting)). A
+   widen policy the mint path would not ([§15.2](../../SPEC.md#152-gateway-musts-lifecycle-accounting)). The
+   `200` response carries the limits the Gateway **enforced**, and the Control Plane records those, not the
+   request, so `GET /v1/agent-runs/{id}` never advertises a ceiling above the ledger
+   ([`HttpLifecycleGatewayClient`](../../src/ForgeFleet.ControlPlane/HttpLifecycleGatewayClient.cs)). A
    transport failure or a non-`409` failure maps to `Unavailable`, rolls back, and answers `503` — never a
    silent success.
 3. **The run-row lock spans all of it.** Command submissions take `SELECT … FOR UPDATE` on the run row
@@ -220,7 +232,9 @@ without a second Gateway call.
   — a failed revoke persists neither the command nor the successful event.
 - `FinalizationCredentialIsDeliveredOnceAndNeverPersistedOrLogged` — the first pull carries the token, a
   retry carries none, the Gateway is minted exactly once, and no persisted row or event contains the
-  token string.
+  token string. `PostgresGrantStoreTests.RemintedFinalizationCredentialDoesNotCompoundTheRequestCeiling` —
+  a re-mint supersedes the earlier finalization credential, so the attempt-wide request ceiling does not
+  grow.
 - `FinalizeSupersededByKill_IsNotDelivered_AndMintsNoCredential` — the stale `Finalize` is `Superseded`
   with `StaleAfterTermination`, no credential is minted, and it is never re-offered;
   `FinalizeInFinalizing_StillDeliversCredential` proves the same path still delivers a live finalization;
@@ -230,7 +244,12 @@ without a second Gateway call.
   `EnabledWithRelativeBaseUrl_FailsAtStartup` fail host construction, not a request.
 - `HttpLifecycleGatewayClientTests.Budget409IsBelowConsumedUsageAnd503IsUnavailable` — the wire mapping
   the Control Plane depends on; `RevokeNotFoundIsUnknownAndEmptyWithdrawnIsSuccess` — a `404` is an unknown
-  attempt, while a `200 { revoked: 0 }` is a successful no-op, so a `Kill` with nothing live is not refused.
+  attempt, while a `200 { revoked: 0 }` is a successful no-op, so a `Kill` with nothing live is not refused;
+  `Budget200CarriesTheEnforcedLimitsTheControlPlaneMustRecord` — the enforced limits, not the request, are
+  what the run records.
+- `PostgresLeaseStoreTests.Claim_ReclaimRevokeThrowingUnavailableIsA503AndRequeuesRatherThanA500` — a
+  Gateway `5xx` (the client's `LifecycleGatewayUnavailableException`) is caught and requeues the run rather
+  than escaping as a `500` over the committed lease.
 - `PostgresAgentRunStoreTests.KillWhileFinalizingWithNothingLiveIsAccepted_NotRefused503` — a `Kill`
   submitted while `Finalizing` has already revoked the ordinary scope but no finalization credential
   exists yet terminates the run, does not call the Gateway for a nonexistent withdraw in a way that fails,

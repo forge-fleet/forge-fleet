@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
 
 namespace ForgeFleet.ControlPlane;
@@ -91,14 +92,26 @@ public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions o
             new { inputTokenLimit, outputTokenLimit, requestLimit, maxConcurrentRequests },
             options: Json);
         using var response = await http.SendAsync(request, cancellationToken);
-        if (response.IsSuccessStatusCode)
+        if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            return GatewayBudgetExtensionOutcome.Applied;
+            return GatewayBudgetExtensionOutcome.BelowConsumedUsage;
         }
 
-        return response.StatusCode == HttpStatusCode.Conflict
-            ? GatewayBudgetExtensionOutcome.BelowConsumedUsage
-            : GatewayBudgetExtensionOutcome.Unavailable;
+        if (!response.IsSuccessStatusCode)
+        {
+            return GatewayBudgetExtensionOutcome.Unavailable;
+        }
+
+        // 200 carries the limits the Gateway enforced after clamping to policy; those, not the request,
+        // are what the run metadata must record. SPEC §15.2.
+        var body = await response.Content.ReadFromJsonAsync<BudgetResponse>(Json, cancellationToken);
+        return body is null
+            ? GatewayBudgetExtensionOutcome.Unavailable
+            : GatewayBudgetExtensionOutcome.Applied(new BudgetExtension(
+                body.InputTokenLimit,
+                body.OutputTokenLimit,
+                body.RequestLimit,
+                body.MaxConcurrentRequests));
     }
 
     private HttpRequestMessage CreateRequest(HttpMethod method, string path)
@@ -117,4 +130,10 @@ public sealed class HttpLifecycleGatewayClient(HttpClient http, GatewayOptions o
         long OutputTokenLimit);
 
     private sealed record RevokeResponse(int Revoked);
+
+    private sealed record BudgetResponse(
+        long InputTokenLimit,
+        long OutputTokenLimit,
+        int RequestLimit,
+        int MaxConcurrentRequests);
 }

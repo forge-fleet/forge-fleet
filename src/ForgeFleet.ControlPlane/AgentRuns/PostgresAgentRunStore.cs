@@ -45,12 +45,21 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         public required CredentialRevocation Revocation { get; init; }
 
+        public BudgetExtension? Enforced { get; init; }
+
         public required DateTimeOffset Now { get; init; }
 
         public required Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction Transaction { get; init; }
     }
 
-    private sealed record CommandProcessingResult(CommandApplyResult? Result, CommandSubmission? Failure);
+    /// <summary>
+    /// The decision for one command. <paramref name="Enforced"/> is the Gateway-approved budget
+    /// extension to record on the run row, so metadata holds the enforced limits, not the request.
+    /// </summary>
+    private sealed record CommandProcessingResult(
+        CommandApplyResult? Result,
+        CommandSubmission? Failure,
+        BudgetExtension? Enforced = null);
 
     private sealed record CredentialRevocation(
         bool Revoked,
@@ -198,6 +207,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 Result = result,
                 NextSequence = nextSequence,
                 Revocation = revocation,
+                Enforced = decision.Enforced,
                 Now = now,
                 Transaction = transaction,
             },
@@ -286,7 +296,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 null,
                 now,
                 extension),
-            null);
+            null,
+            gatewayOutcome.Enforced);
     }
 
     private static CommandProcessingResult GatewayBudgetFailure() =>
@@ -315,7 +326,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         {
             outcome = await gateway.RevokeAttemptAsync(run.AttemptId, scope, cancellationToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
         {
             await transaction.RollbackAsync(cancellationToken);
             LogRevocationFailure(ex, run.AttemptId, scope);
@@ -380,7 +391,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         SubmissionPersistenceContext context,
         CancellationToken cancellationToken)
     {
-        UpdateRunRecord(context.RunRecord, context.Run, context.SequencedCommand, context.Result);
+        UpdateRunRecord(context.RunRecord, context.Run, context.Result, context.Enforced);
         var record = CommandRecord.FromDomain(
             context.Command.WithSequence(context.NextSequence),
             context.Result,
@@ -460,8 +471,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     private static void UpdateRunRecord(
         AgentRunRecord runRecord,
         AgentRun run,
-        AgentCommand sequencedCommand,
-        CommandApplyResult result)
+        CommandApplyResult result,
+        BudgetExtension? enforced)
     {
         runRecord.Version = run.Version;
         runRecord.State = run.State;
@@ -469,12 +480,14 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         runRecord.StartedAt = run.StartedAt;
         runRecord.FinishedAt = run.FinishedAt;
         if (result is CommandApplyResult.Applied
-            && sequencedCommand.BudgetExtension is { } appliedExtension)
+            && enforced is { } appliedBudget)
         {
-            runRecord.CredentialRequestLimit = appliedExtension.RequestLimit;
-            runRecord.CredentialMaxConcurrentRequests = appliedExtension.MaxConcurrentRequests;
-            runRecord.CredentialInputTokenLimit = appliedExtension.InputTokenLimit;
-            runRecord.CredentialOutputTokenLimit = appliedExtension.OutputTokenLimit;
+            // The Gateway clamped the request to policy; record what it enforced, not what the caller
+            // asked for, so inspection never advertises a ceiling the ledger does not hold. SPEC §15.2.
+            runRecord.CredentialRequestLimit = appliedBudget.RequestLimit;
+            runRecord.CredentialMaxConcurrentRequests = appliedBudget.MaxConcurrentRequests;
+            runRecord.CredentialInputTokenLimit = appliedBudget.InputTokenLimit;
+            runRecord.CredentialOutputTokenLimit = appliedBudget.OutputTokenLimit;
         }
     }
 

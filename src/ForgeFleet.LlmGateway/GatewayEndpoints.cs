@@ -91,15 +91,22 @@ public static class GatewayEndpoints
 
         try
         {
-            return await service.ExtendBudgetAsync(
+            var enforced = await service.ExtendBudgetAsync(
                 attemptId,
                 request.InputTokenLimit,
                 request.OutputTokenLimit,
                 request.RequestLimit,
                 request.MaxConcurrentRequests,
-                cancellationToken)
-                ? Results.NoContent()
-                : Results.Conflict(new { error = "The requested ceiling is below consumed usage or outstanding reservations." });
+                cancellationToken);
+            return enforced is null
+                ? Results.Conflict(new { error = "The requested ceiling is below consumed usage or outstanding reservations." })
+                : Results.Ok(new
+                {
+                    inputTokenLimit = enforced.InputTokenLimit,
+                    outputTokenLimit = enforced.OutputTokenLimit,
+                    requestLimit = enforced.RequestLimit,
+                    maxConcurrentRequests = enforced.MaxConcurrentRequests,
+                });
         }
         catch (ArgumentException ex)
         {

@@ -56,8 +56,29 @@ public sealed class HttpLifecycleGatewayClientTests
             new GatewayOptions { OperatorToken = "operator-test-token" });
         var unavailable = await unavailableClient.ExtendBudgetAsync("attempt-1", 1_000, 500, 10, 2, CancellationToken.None);
 
-        Assert.Equal(GatewayBudgetExtensionOutcome.BelowConsumedUsage, conflict);
-        Assert.Equal(GatewayBudgetExtensionOutcome.Unavailable, unavailable);
+        Assert.Equal(GatewayBudgetExtensionStatus.BelowConsumedUsage, conflict.Status);
+        Assert.Equal(GatewayBudgetExtensionStatus.Unavailable, unavailable.Status);
+    }
+
+    [Fact]
+    public async Task Budget200CarriesTheEnforcedLimitsTheControlPlaneMustRecord()
+    {
+        using var http = new HttpClient(new JsonStatusHandler(
+            HttpStatusCode.OK,
+            "{\"inputTokenLimit\":500000,\"outputTokenLimit\":100000,\"requestLimit\":300,\"maxConcurrentRequests\":5}"))
+        {
+            BaseAddress = new Uri("https://gateway.test"),
+        };
+        var client = new HttpLifecycleGatewayClient(
+            http,
+            new GatewayOptions { OperatorToken = "operator-test-token" });
+
+        var applied = await client.ExtendBudgetAsync("attempt-1", 9_999_999, 9_999_999, 9_999_999, 5, CancellationToken.None);
+
+        Assert.Equal(GatewayBudgetExtensionStatus.Applied, applied.Status);
+        Assert.NotNull(applied.Enforced);
+        Assert.Equal(500_000, applied.Enforced.InputTokenLimit);
+        Assert.Equal(300, applied.Enforced.RequestLimit);
     }
 
     private sealed class StatusHandler(HttpStatusCode status) : HttpMessageHandler

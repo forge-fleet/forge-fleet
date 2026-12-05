@@ -185,7 +185,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
             {
                 withdrawal = await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
             {
                 logger.LogWarning(ex, "Gateway unreachable while withdrawing credential for attempt {AttemptId}.", candidate.AttemptId);
                 return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
@@ -203,7 +203,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
         {
             credential = await gateway.MintAsync(candidate.AttemptId, GrantScope.Ordinary, cancellationToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
         {
             logger.LogWarning(ex, "Gateway unreachable while minting credential for attempt {AttemptId}.", candidate.AttemptId);
             return await GatewayFailureAsync(candidate, lease, "The LLM Gateway could not mint the attempt credential.", cancellationToken);
@@ -235,7 +235,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
             {
                 await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
             }
-            catch (Exception gatewayEx) when (gatewayEx is HttpRequestException or TaskCanceledException)
+            catch (Exception gatewayEx) when (gatewayEx is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
             {
                 logger.LogWarning(gatewayEx, "Could not withdraw the unrecorded credential for attempt {AttemptId}; it will lapse at its TTL.", candidate.AttemptId);
             }

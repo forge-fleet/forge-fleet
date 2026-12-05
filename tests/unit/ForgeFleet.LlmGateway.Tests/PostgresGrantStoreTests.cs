@@ -155,13 +155,18 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
             }),
             TimeProvider.System);
 
-        Assert.True(await service.ExtendBudgetAsync(
+        var enforced = await service.ExtendBudgetAsync(
             attemptId,
             9_999_999,
             9_999_999,
             9_999_999,
             5,
-            CancellationToken.None));
+            CancellationToken.None);
+
+        Assert.NotNull(enforced);
+        Assert.Equal(500_000, enforced.InputTokenLimit);
+        Assert.Equal(100_000, enforced.OutputTokenLimit);
+        Assert.Equal(300, enforced.RequestLimit);
 
         var snapshot = await fixture.CreateStore().FindAsync(
             Grant(attemptId).TokenHash,
@@ -184,6 +189,51 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
             service.ExtendBudgetAsync("attempt-invalid-concurrency", 10_000, 10_000, 10, 3, CancellationToken.None));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             service.ExtendBudgetAsync("attempt-invalid-concurrency", 10_000, 10_000, 10, 0, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RemintedFinalizationCredentialDoesNotCompoundTheRequestCeiling()
+    {
+        // A pull that retries after its delivery commit collided mints a second finalization credential.
+        // The earlier one is superseded and stops counting, so the attempt-wide request ceiling stays
+        // ordinary + one finalization allowance, not ordinary + two. SPEC §15.2, §16.4, ADR-0026.
+        var store = fixture.CreateStore();
+        var attemptId = "attempt-remint-finalization";
+        await store.RegisterAsync(Grant(attemptId, requestLimit: 10), Budget(), CancellationToken.None);
+
+        var first = new ModelAccessGrant
+        {
+            AttemptId = attemptId,
+            TokenHash = "finalization-first",
+            AllowedModels = new HashSet<string>(["model-a"], StringComparer.Ordinal),
+            ExpiresAt = Now.AddMinutes(30),
+            RequestLimit = 4,
+            MaxConcurrentRequests = 1,
+            Scope = GrantScope.Finalization,
+        };
+        await store.RegisterAsync(first, Budget(), CancellationToken.None);
+
+        var second = new ModelAccessGrant
+        {
+            AttemptId = attemptId,
+            TokenHash = "finalization-second",
+            AllowedModels = new HashSet<string>(["model-a"], StringComparer.Ordinal),
+            ExpiresAt = Now.AddMinutes(30),
+            RequestLimit = 4,
+            MaxConcurrentRequests = 1,
+            Scope = GrantScope.Finalization,
+        };
+        await store.RegisterAsync(second, Budget(), CancellationToken.None);
+
+        var snapshot = await store.FindAsync("hash-attempt-remint-finalization", CancellationToken.None);
+        Assert.NotNull(snapshot);
+        Assert.Equal(10 + 4, snapshot.Budget.RequestLimit);
+
+        // The first finalization credential is withdrawn; the second still works.
+        var firstToken = await store.TryBeginRequestAsync("finalization-first", Now, 0, 0, CancellationToken.None);
+        var secondToken = await store.TryBeginRequestAsync("finalization-second", Now, 0, 0, CancellationToken.None);
+        Assert.False(firstToken.IsAllowed);
+        Assert.True(secondToken.IsAllowed);
     }
 
     [Fact]

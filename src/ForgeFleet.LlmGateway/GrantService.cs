@@ -111,7 +111,14 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         CancellationToken cancellationToken) =>
         grants.RevokeAsync(attemptId, scope, time.GetUtcNow(), cancellationToken);
 
-    public Task<bool> ExtendBudgetAsync(
+    /// <summary>
+    /// Raises an attempt's limits, clamped to Gateway policy, and returns the limits actually
+    /// enforced. Every value is a ceiling the operator may lower but never raise past policy, exactly
+    /// as a mint is clamped; the returned numbers are what the caller must record, so the run metadata
+    /// cannot report a ceiling the ledger does not hold. A refusal is a null return (the attempt is
+    /// unknown or the requested ceiling is below committed usage). SPEC §15.2.
+    /// </summary>
+    public async Task<BudgetExtensionResult?> ExtendBudgetAsync(
         string attemptId,
         long inputTokenLimit,
         long outputTokenLimit,
@@ -119,9 +126,6 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
         int maxConcurrentRequests,
         CancellationToken cancellationToken)
     {
-        // Every value is a ceiling the operator may lower but never raise past Gateway policy, exactly
-        // as a mint is clamped. A refused concurrency is reported as an exception; the other three are
-        // clamped so the endpoint cannot widen policy the mint path would not. SPEC §15.2.
         if (maxConcurrentRequests < 1 || maxConcurrentRequests > Policy.MaxConcurrentRequestsPerAttempt)
         {
             throw new ArgumentOutOfRangeException(
@@ -136,13 +140,21 @@ public sealed class GrantService(IGrantStore grants, IOptions<GatewayOptions> op
                 "inputTokenLimit, outputTokenLimit, and requestLimit must be positive.");
         }
 
-        return grants.ExtendBudgetAsync(
-            attemptId,
+        var enforced = new BudgetExtensionResult(
             Math.Min(inputTokenLimit, Policy.InputTokenLimitPerAttempt),
             Math.Min(outputTokenLimit, Policy.OutputTokenLimitPerAttempt),
             Math.Min(requestLimit, Policy.RequestsPerAttempt),
-            maxConcurrentRequests,
-            cancellationToken);
+            maxConcurrentRequests);
+
+        return await grants.ExtendBudgetAsync(
+            attemptId,
+            enforced.InputTokenLimit,
+            enforced.OutputTokenLimit,
+            enforced.RequestLimit,
+            enforced.MaxConcurrentRequests,
+            cancellationToken).ConfigureAwait(false)
+            ? enforced
+            : null;
     }
 
     private static int Clamp(int? requested, int minimum, int maximum) =>
