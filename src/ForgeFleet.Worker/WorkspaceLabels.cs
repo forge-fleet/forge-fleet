@@ -76,14 +76,15 @@ public sealed partial record WorkspaceLabels
                 name);
         }
 
-        if (replaced.Length <= MaxLabelValueLength)
-        {
-            return replaced;
-        }
-
+        // The digest is always appended, over the full untruncated id, for the same reason the namespace name
+        // carries one: sanitizing is lossy, so two ids that differ only in a dropped character or a truncated
+        // tail would otherwise share a label, and a `forgefleet.io/attempt-id` label that cannot tell two
+        // attempts apart is exactly the ambiguity the adopt-refusal in the cluster adapter relies on avoiding.
+        // ADR-0028.
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..DigestLength];
-        var prefix = replaced[..(MaxLabelValueLength - digest.Length - 1)].TrimEnd('-');
-        return string.Create(CultureInfo.InvariantCulture, $"{prefix}-{digest}");
+        var budget = MaxLabelValueLength - DigestLength - 1;
+        var slug = replaced.Length <= budget ? replaced : replaced[..budget].TrimEnd('-');
+        return string.Create(CultureInfo.InvariantCulture, $"{slug}-{digest}");
     }
 
     [GeneratedRegex("[^a-z0-9-]+")]

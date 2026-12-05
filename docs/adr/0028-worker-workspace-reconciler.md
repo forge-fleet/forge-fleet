@@ -1,11 +1,11 @@
 # ADR-0028: The Worker provisions the attempt namespace from a fixed template, and reports what it did
 
-|                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| **Date**         | 2026-12-05                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Spec**         | [§6.1 What runs where](../../SPEC.md#61-what-runs-where) · [§11.2 AgentRun](../../SPEC.md#112-agentrun) · [§11.3 Leases and fencing](../../SPEC.md#113-leases-and-fencing) · [§16.8 Kubernetes lifecycle](../../SPEC.md#168-kubernetes-lifecycle) · [§17 Security and managed egress](../../SPEC.md#17-security-and-managed-egress) · [§19 Reliability](../../SPEC.md#19-reliability-data-and-operations) · [LC-13](../../SPEC.md#202-lifecycle-lc) · [§27 Contract status](../../SPEC.md#27-contract-status) |
-| **Related**      | [ADR index](README.md) · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease lifecycle · [ADR-0023](0023-durable-agent-event-log.md) durable event log · [ADR-0025](0025-worker-registration-and-readiness.md) worker readiness · [ADR-0027](0027-run-deadline-reconciler.md) deadline reconciler · [ADR-0002](README.md) sandbox namespace templates (pending) |
+|                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Date**         | 2026-12-05                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **Spec**         | [§6.1 What runs where](../../SPEC.md#61-what-runs-where) · [§11.2 AgentRun](../../SPEC.md#112-agentrun) · [§11.3 Leases and fencing](../../SPEC.md#113-leases-and-fencing) · [§16.8 Kubernetes lifecycle](../../SPEC.md#168-kubernetes-lifecycle) · [§17 Security and managed egress](../../SPEC.md#17-security-and-managed-egress) · [§19 Reliability](../../SPEC.md#19-reliability-data-and-operations) · [LC-13](../../SPEC.md#202-lifecycle-lc) · [§27 Contract status](../../SPEC.md#27-contract-status)      |
+| **Related**      | [ADR index](README.md) · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease lifecycle · [ADR-0023](0023-durable-agent-event-log.md) durable event log · [ADR-0025](0025-worker-registration-and-readiness.md) worker readiness · [ADR-0027](0027-run-deadline-reconciler.md) deadline reconciler · [ADR-0002](README.md) sandbox namespace templates (pending)                                                                 |
 | **Verification** | [WorkspaceTemplateTests](../../tests/unit/ForgeFleet.Worker.Tests/WorkspaceTemplateTests.cs) · [WorkspaceObjectRendererTests](../../tests/unit/ForgeFleet.Worker.Tests/WorkspaceObjectRendererTests.cs) · [WorkspaceReconcilerTests](../../tests/unit/ForgeFleet.Worker.Tests/WorkspaceReconcilerTests.cs) · [WorkerLoopWorkspaceTests](../../tests/unit/ForgeFleet.Worker.Tests/WorkerLoopWorkspaceTests.cs) · [WorkspaceEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/WorkspaceEndpointTests.cs) |
 
 ## Context
@@ -74,10 +74,11 @@ beat stops the work before the next mutation and drops the lease, exactly as a f
 second fencing rule is written.
 
 Cluster authority is proved at startup, before the Worker registers or claims anything, by a
-`SelfSubjectAccessReview` (`create`/`delete` namespaces, `create` the namespaced objects) and by reading the
-configured StorageClass to confirm its reclaim policy matches the configured one (a PVC cannot carry a reclaim
-policy itself, so a mismatched class would reclaim or preserve a workspace against the operator's intent). The
-apply re-proves it implicitly, where a `403`/`401` surfaces as `WorkspaceAuthorityDeniedException`. Either path stops the Worker
+`SelfSubjectAccessReview` for every verb the apply and delete call — `get`, `create`, `update`, and `delete` on
+namespaces, `get`/`create`/`update` on the namespaced objects — and by reading the configured StorageClass to
+confirm its reclaim policy matches the configured one (a PVC cannot carry a reclaim policy itself, so a
+mismatched class would reclaim or preserve a workspace against the operator's intent). The apply re-proves it
+implicitly, where a `403`/`401` surfaces as `WorkspaceAuthorityDeniedException`. Either path stops the Worker
 from claiming; it never falls back to an existing namespace, `default`, or a broader scope. That is the
 fail-closed rule [§19](../../SPEC.md#19-reliability-data-and-operations) already applies to an unreachable
 Control Plane.
@@ -95,11 +96,16 @@ cleanup retries. The Control Plane applies each step only through `CleanupTransi
 
 ## Consequences
 
+Two different attempt ids always map to different names: the name carries a digest of the full id, because
+sanitizing alone is lossy (`attempt_1` and `attempt-1` both collapse to `attempt-1`), and an existing namespace is
+adopted only when its `forgefleet.io/attempt-id` label is this attempt's — the second line of defence against a
+collision becoming a takeover.
+
 A claimed run now has a namespace, a PVC, a quota, limits, and default-deny network policies — the place a Job
 will run, created from a fixed template and deleted with a recorded cleanup. The Worker is the party with the
-cluster authority, so its RBAC must include cluster-scoped `create`/`delete` on namespaces and `create` on the
-namespaced objects, and `get` on the configured StorageClass; those permissions and the reasons are stated in
-the PR, and a chart for the Worker's ServiceAccount is deliberately a separate change. Namespace deletion does not delete registry blobs, so
+cluster authority, so its RBAC must include `get`/`create`/`update`/`delete` on namespaces, `get`/`create`/`update`
+on the namespaced objects, and `get` on the configured StorageClass; those permissions and the reasons are stated
+in the PR, and a chart for the Worker's ServiceAccount is deliberately a separate change. Namespace deletion does not delete registry blobs, so
 [AC-08](../../SPEC.md#201-platform-ac) is not satisfied by this change, and PVC retention beyond the StorageClass
 reclaim policy is out of scope.
 

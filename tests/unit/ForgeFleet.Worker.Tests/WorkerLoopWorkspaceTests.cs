@@ -102,9 +102,9 @@ public sealed class WorkerLoopWorkspaceTests
         await RunUntilAsync(loop, () => controlPlane.Recorded.Count > 0);
 
         Assert.Single(cluster.Applied);
-        Assert.Equal("ws-attempt-1", cluster.Applied[0].Namespace);
+        Assert.Equal(AttemptWorkspaceNames.Namespace("attempt-1"), cluster.Applied[0].Namespace);
         Assert.Single(controlPlane.Recorded);
-        Assert.Equal((1L, "ws-attempt-1"), (controlPlane.Recorded[0].LeaseEpoch, controlPlane.Recorded[0].WorkspaceId));
+        Assert.Equal((1L, AttemptWorkspaceNames.Namespace("attempt-1")), (controlPlane.Recorded[0].LeaseEpoch, controlPlane.Recorded[0].WorkspaceId));
     }
 
     [Fact]

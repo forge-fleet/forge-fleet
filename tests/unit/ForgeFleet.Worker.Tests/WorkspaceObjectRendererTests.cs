@@ -24,7 +24,7 @@ public sealed class WorkspaceObjectRendererTests
     {
         var ns = WorkspaceObjectRenderer.Namespace(Desired());
 
-        Assert.Equal("ws-attempt-1", ns.Metadata.Name);
+        Assert.Equal(AttemptWorkspaceNames.Namespace("attempt-1"), ns.Metadata.Name);
         Assert.Equal("restricted", ns.Metadata.Labels["pod-security.kubernetes.io/enforce"]);
         Assert.Equal("restricted", ns.Metadata.Labels["pod-security.kubernetes.io/audit"]);
         Assert.Equal("restricted", ns.Metadata.Labels["pod-security.kubernetes.io/warn"]);
@@ -65,6 +65,17 @@ public sealed class WorkspaceObjectRendererTests
 
         // No IPBlock anywhere: a CIDR rule is how a workspace would reach the internet without the proxy.
         Assert.All(policy.Spec.Egress.SelectMany(rule => rule.To), peer => Assert.Null(peer.IpBlock));
+
+        // DNS answers UDP and TCP on 53; admitting only TCP would drop name resolution in the workspace.
+        var dnsPorts = policy.Spec.Egress
+            .SelectMany(rule => rule.To.Select(peer => (Peer: peer, Ports: rule.Ports)))
+            .Where(pair => pair.Peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "kube-system")
+            .SelectMany(pair => pair.Ports)
+            .Select(port => $"{port.Protocol}/{port.Port}")
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToList();
+
+        Assert.Equal(["TCP/53", "UDP/53"], dnsPorts);
     }
 
     [Fact]
@@ -72,7 +83,7 @@ public sealed class WorkspaceObjectRendererTests
     {
         var quota = WorkspaceObjectRenderer.ResourceQuota(Desired());
 
-        Assert.Equal("attempt-1-quota", quota.Metadata.Name);
+        Assert.Equal(AttemptWorkspaceNames.ResourceQuota("attempt-1"), quota.Metadata.Name);
         Assert.Contains("requests.cpu", quota.Spec.Hard.Keys);
         Assert.Contains("limits.memory", quota.Spec.Hard.Keys);
         Assert.Contains("pods", quota.Spec.Hard.Keys);
@@ -84,7 +95,7 @@ public sealed class WorkspaceObjectRendererTests
     {
         var pvc = WorkspaceObjectRenderer.WorkspacePvc(Desired());
 
-        Assert.Equal("attempt-1-workspace-pvc", pvc.Metadata.Name);
+        Assert.Equal(AttemptWorkspaceNames.WorkspacePvc("attempt-1"), pvc.Metadata.Name);
         Assert.Equal("local-path", pvc.Spec.StorageClassName);
         Assert.Equal("10Gi", pvc.Spec.Resources.Requests["storage"].ToString());
     }

@@ -79,7 +79,7 @@ public sealed class WorkspaceReconcilerTests
         // A restart at a higher epoch re-applies — an in-memory marker cannot be trusted across a restart — but
         // it is the same namespace, so nothing is duplicated. SPEC §11.3, §16.8.
         Assert.Equal(2, cluster.Applied.Count);
-        Assert.All(cluster.Applied, state => Assert.Equal("ws-attempt-1", state.Namespace));
+        Assert.All(cluster.Applied, state => Assert.Equal(AttemptWorkspaceNames.Namespace("attempt-1"), state.Namespace));
         Assert.Equal([1L, 2L], controlPlane.Recorded.Select(r => r.LeaseEpoch));
     }
 
@@ -135,7 +135,7 @@ public sealed class WorkspaceReconcilerTests
         // The first pass applied the namespace but did not record it, so the second pass re-applies the same
         // desired state (a converging no-op in the cluster) and records it. Nothing was duplicated.
         Assert.Equal(2, cluster.Applied.Count);
-        Assert.All(cluster.Applied, state => Assert.Equal("ws-attempt-1", state.Namespace));
+        Assert.All(cluster.Applied, state => Assert.Equal(AttemptWorkspaceNames.Namespace("attempt-1"), state.Namespace));
         Assert.Single(controlPlane.Recorded);
     }
 

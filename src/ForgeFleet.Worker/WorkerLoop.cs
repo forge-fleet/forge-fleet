@@ -3,11 +3,11 @@ using ForgeFleet.Contracts.Lifecycle;
 namespace ForgeFleet.Worker;
 
 /// <summary>
-/// The Worker Controller's first real behaviour: hold at most one lease, renew it while holding it, pull
-/// the commands for the run it leases and acknowledge them, and give the lease up on shutdown. It
-/// deliberately does not apply a command to a runtime — no namespace, no Job, no container — because that
-/// needs a cluster and its own issue. Receiving and acknowledging is the correct output here.
-/// SPEC §11.3, §16.4, §19 LC-09.
+/// The Worker Controller's behaviour: hold at most one lease, renew it while holding it, provision the
+/// attempt's namespace from a fixed template when `Worker:Workspace` is enabled, pull the commands for the run
+/// it leases and acknowledge them, and give the lease up on shutdown. It deliberately does not apply a command
+/// to a runtime — it creates no Job and no container — because that needs an adapter and its own issue.
+/// Receiving and acknowledging is the correct output here. SPEC §11.3, §16.4, §16.8, §19 LC-09, ADR-0028.
 /// </summary>
 /// <remarks>
 /// One lease at a time is the smallest honest shape: claiming several runs this component cannot

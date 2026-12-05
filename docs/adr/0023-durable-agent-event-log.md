@@ -5,7 +5,7 @@
 | **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **Date**         | 2026-12-04                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19 Reliability, data, and operations](../../SPEC.md#19-reliability-data-and-operations) · [§27 Contract status](../../SPEC.md#27-contract-status)                                                      |
-| **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage and outbox · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0022](0022-command-delivery-pull.md) command delivery pull · [ADR-0025](0025-worker-registration-and-readiness.md) worker registration · [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog)                                                                                                                   |
+| **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage and outbox · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0022](0022-command-delivery-pull.md) command delivery pull · [ADR-0025](0025-worker-registration-and-readiness.md) worker registration · [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog)                                       |
 | **Verification** | [AgentEventTests](../../tests/unit/ForgeFleet.Contracts.Tests/AgentEventTests.cs) · [AgentEventEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentEventEndpointTests.cs) · [PostgresAgentEventStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresAgentEventStoreTests.cs) · [PostgresAgentRunStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresAgentRunStoreTests.cs) |
 
 ## Context
@@ -106,16 +106,24 @@ gap of the same kind. `control_plane.workers` is written by its own transaction 
 here, because this log is a per-run ordered stream and a worker belongs to no run; a synthetic run id or
 an invented name would be the silent substitution [§16.3](../../SPEC.md#163-steering-modes) forbids.
 `AgentEventNames` has no registration name, so none is emitted. That is stated in
-[§27](../../SPEC.md#27-contract-status) too, so the invariant is now: **every writer appends in its
-change's transaction except the `Starting → Pending` requeue and worker registration, neither of which
-has a vocabulary name in a stream it belongs to.**
+[§27](../../SPEC.md#27-contract-status) too.
+
+Recording a run's `WorkspaceId` when the Worker reports a created namespace
+([ADR-0028](0028-worker-workspace-reconciler.md)) is a **third** gap of the same kind, and the same
+reasoning applies: the vocabulary has no name for "the workspace was adopted", and inventing one would
+be the substitution [§16.3](../../SPEC.md#163-steering-modes) forbids. The run's own cleanup steps do
+append `CleanupCompleted`; only the adoption itself is silent.
+
+So the invariant is: **every writer appends in its change's transaction except the `Starting → Pending`
+requeue, worker registration, and workspace adoption, none of which has a vocabulary name in a stream
+it belongs to.**
 
 ### The event is written in the same transaction as the change it describes
 
 Every writer appends through `AgentEventLog` on its own `DbContext` and commits it together with the
 run, command, delivery, or lease row. An event for a change that never committed, or a change that
-committed without the event it should carry, is the bug — with the single `Starting → Pending` requeue
-exception recorded above. The forced-failure tests prove the pairing at the database level: a trigger
+committed without the event it should carry, is the bug — with the exceptions recorded above (the
+`Starting → Pending` requeue, worker registration, and workspace adoption). The forced-failure tests prove the pairing at the database level: a trigger
 that rejects the event insert leaves neither the row nor the change.
 
 The run-state change a command produced travels in the `CommandAccepted` event's payload (`state`), not

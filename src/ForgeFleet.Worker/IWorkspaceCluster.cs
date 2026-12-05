@@ -14,9 +14,11 @@ namespace ForgeFleet.Worker;
 public interface IWorkspaceCluster
 {
     /// <summary>
-    /// Ensures the namespace and every object it owns exist and match <paramref name="desired"/>. Creates
-    /// what is missing, corrects what differs, and leaves what already matches alone. A retry with the same
-    /// state converges rather than duplicating (SPEC §16.8).
+    /// Ensures the namespace and every object it owns exist and match <paramref name="desired"/>. Creates what
+    /// is missing and writes the desired object over what exists, so a retry converges on the template rather
+    /// than duplicating. It does not diff a live object against the desired one first — an apply is a `create`
+    /// or a `replace`, and the namespace is never adopted from another attempt. A retry with the same state is
+    /// idempotent because the template is fixed (SPEC §16.8).
     /// </summary>
     /// <param name="fence">
     /// Checked between object groups, so a Worker that lost the run mid-apply stops before the next mutation
@@ -38,9 +40,10 @@ public interface IWorkspaceCluster
     Task DeleteAsync(string workspaceId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Proves up front that this Worker may create and delete namespaces, and may create the objects a
-    /// namespace holds. A Worker that cannot is unready before it claims anything, rather than discovering it
-    /// after it holds a run it cannot provision (SPEC §19, ADR-0028).
+    /// Proves up front that this Worker holds every verb the apply and the delete need — `get`, `create`,
+    /// `update`, and `delete` on namespaces, and `get`, `create`, and `update` on the namespaced objects. A
+    /// Worker that cannot is unready before it claims anything, rather than discovering it after it holds a run
+    /// it cannot provision (SPEC §19, ADR-0028).
     /// </summary>
     /// <returns><see langword="null"/> when every permission is present, or a description of the first missing one.</returns>
     Task<string?> CheckAuthorityAsync(CancellationToken cancellationToken);
