@@ -136,6 +136,10 @@ jobs:
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
+          # The pull request's own address, so the run summary can link back to it. Built
+          # from the resolved number rather than the event payload, which an issue_comment
+          # trigger does not carry.
+          echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$pr" >> "$GITHUB_OUTPUT"
           echo "Reviewing PR #$pr ($head against $base, head repo $same_repo)"
 
       # Authorization, checked once for every trigger and before any spend.
@@ -400,6 +404,41 @@ jobs:
           } > "$RUNNER_TEMP/comment.md"
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
             --method PATCH -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+
+      # The run's summary is the page a reader opens from the workflow run, and its job is
+      # to get them back to the pull request. It is written as soon as the review is posted
+      # — success or fallback — so the link is there for the whole time someone is reading
+      # the run, including while the remaining `always()` steps finish. The fuller summary
+      # at the end adds the finding counts beneath this heading.
+      - name: Link this run back to the pull request
+        if: always()
+        env:
+          PR_NUMBER: ${{ steps.pr.outputs.pr }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          REVIEW_OUTCOME: ${{ steps.review.outcome }}
+        run: |
+          set -euo pipefail
+          # A step that runs under `always()` can outlive a failed `Resolve pull request`, in
+          # which case there is no number to link. Write "not resolved" rather than a `#`
+          # pointing nowhere; a broken link on the page a reader trusts is worse than none.
+          {
+            echo "### AI review"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            if [ -n "${PR_URL:-}" ]; then
+              echo "| Pull request | [#${PR_NUMBER}](${PR_URL}) |"
+            else
+              echo "| Pull request | not resolved |"
+            fi
+            if [ -n "${HEAD_SHA:-}" ]; then
+              echo "| Head | \`${HEAD_SHA:0:7}\` |"
+            fi
+            echo "| Review step | ${REVIEW_OUTCOME:-skipped} |"
+            echo "| Run | [logs](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The job summary is the run's own record: what was reviewed, how long the model
       # took, and the finding counts. It is written even when the review failed, so a
