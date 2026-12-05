@@ -6,6 +6,8 @@ public sealed class AgentCommandApplierTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
+    private static readonly TimeSpan DefaultGrace = TimeSpan.FromSeconds(120);
+
     private readonly Decisions decisions = new();
 
     /// <summary>
@@ -42,7 +44,7 @@ public sealed class AgentCommandApplierTests
         /// </summary>
         public CommandApplyResult Apply(AgentRun run, AgentCommand command, DateTimeOffset now)
         {
-            var result = AgentCommandApplier.Apply(run, command, Find(command), now);
+            var result = AgentCommandApplier.Apply(run, command, Find(command), now, DefaultGrace);
             if (result is not CommandApplyResult.Conflict)
             {
                 Add(command, result);

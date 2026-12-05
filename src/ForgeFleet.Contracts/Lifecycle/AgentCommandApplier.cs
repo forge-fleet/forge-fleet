@@ -29,6 +29,11 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// when the command is new. The caller loads it from whatever store owns command history.
 /// </param>
 /// <param name="now">Server-assigned time used for expiry and for transition timestamps.</param>
+/// <param name="defaultGracePeriod">
+/// The graceful window applied to a <c>Finalize</c> or <c>Cancel</c> whose command carries no
+/// <c>GracePeriod</c>. It is a value the caller owns because policy owns it, and passing it keeps this
+/// function pure while still bounding every finalization (SPEC §11.2, §16.5).
+/// </param>
 /// <returns>
 /// <see cref="CommandApplyResult.Applied"/> when the run changed,
 /// <see cref="CommandApplyResult.Rejected"/> when the command itself may not be applied, or
@@ -44,7 +49,8 @@ public static class AgentCommandApplier
         AgentRun run,
         AgentCommand command,
         CommandDecision? prior,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        TimeSpan defaultGracePeriod)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(command);
@@ -61,7 +67,7 @@ public static class AgentCommandApplier
             return Replay(prior, command);
         }
 
-        return Decide(run, command, now);
+        return Decide(run, command, now, defaultGracePeriod);
     }
 
     public static CommandApplyResult ApplyValidatedBudgetExtension(
@@ -69,7 +75,8 @@ public static class AgentCommandApplier
         AgentCommand command,
         CommandDecision? prior,
         DateTimeOffset now,
-        BudgetExtension extension)
+        BudgetExtension extension,
+        TimeSpan defaultGracePeriod)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(command);
@@ -89,7 +96,7 @@ public static class AgentCommandApplier
 
         if (command.Type != AgentCommandType.ExtendBudget)
         {
-            return Decide(run, command, now);
+            return Decide(run, command, now, defaultGracePeriod);
         }
 
         var eligibility = ValidateBudgetExtension(run, command, now, extension);
@@ -188,7 +195,11 @@ public static class AgentCommandApplier
             && Equals(recorded.BudgetExtension, candidate.BudgetExtension)
             && recorded.FinalizationActions.SequenceEqual(candidate.FinalizationActions));
 
-    private static CommandApplyResult Decide(AgentRun run, AgentCommand command, DateTimeOffset now)
+    private static CommandApplyResult Decide(
+        AgentRun run,
+        AgentCommand command,
+        DateTimeOffset now,
+        TimeSpan defaultGracePeriod)
     {
         // A stale expected version means the caller decided against a run that has since moved.
         // Checking it first keeps every later answer about the run's real state.
@@ -230,7 +241,12 @@ public static class AgentCommandApplier
 
         if (OutcomeFor(command.Type) is { } outcome)
         {
-            run.SetOutcome(outcome, now);
+            run.SetOutcome(outcome);
+        }
+
+        if (run.State is AgentRunState.Finalizing)
+        {
+            run.BoundFinalizationGrace(now, command.GracePeriod ?? defaultGracePeriod);
         }
 
         return new CommandApplyResult.Applied(run.State);

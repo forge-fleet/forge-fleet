@@ -29,4 +29,13 @@ public sealed record AgentRunSnapshot
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? StartedAt { get; init; }
     public DateTimeOffset? FinishedAt { get; init; }
+
+    /// <summary>
+    /// Why the platform ordered termination, or null when it is ending for another reason
+    /// (an operator command, or a startup failure). SPEC §11.2, §16.5.
+    /// </summary>
+    public RunTerminationReason? TerminationReason { get; init; }
+
+    /// <summary>The instant a platform-ordered graceful shutdown must be finished regardless of the agent.</summary>
+    public DateTimeOffset? GraceExpiresAt { get; init; }
 }

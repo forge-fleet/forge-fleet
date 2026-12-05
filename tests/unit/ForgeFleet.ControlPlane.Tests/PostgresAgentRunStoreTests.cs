@@ -31,7 +31,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         return new PostgresAgentRunStore(
             db,
             NullLogger<PostgresAgentRunStore>.Instance,
-            gateway ?? new DisabledLifecycleGatewayClient());
+            gateway ?? new DisabledLifecycleGatewayClient(),
+            new LifecycleOptions());
     }
 
     /// <summary>

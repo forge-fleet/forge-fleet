@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261205082709_CommandBudgetExtension";
+    public override string LastMigrationId => "20261205094839_RunTerminationAndGrace";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -112,6 +112,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset?>("FinishedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTimeOffset?>("GraceExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<long>("LeaseEpoch")
                     .HasColumnType("bigint");
 
@@ -134,6 +137,10 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasMaxLength(200)
                     .HasColumnType("character varying(200)");
+
+                b.Property<string>("TerminationReason")
+                    .HasMaxLength(48)
+                    .HasColumnType("character varying(48)");
 
                 b.Property<long>("Version")
                     .IsConcurrencyToken()

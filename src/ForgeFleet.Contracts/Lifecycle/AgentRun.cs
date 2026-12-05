@@ -16,7 +16,13 @@ public sealed class AgentRun
 
     public AgentRunState State { get; private set; } = AgentRunState.Pending;
     public AgentRunOutcome? Outcome { get; private set; }
-    public CleanupStatus CleanupStatus { get; set; } = CleanupStatus.Pending;
+
+    /// <summary>
+    /// Progress of resource reclamation, moved only through <see cref="TryAdvanceCleanup"/> so the
+    /// permitted moves live in <see cref="CleanupTransitions"/> rather than in whichever writer
+    /// happens to update the row. SPEC §11.2, LC-13.
+    /// </summary>
+    public CleanupStatus CleanupStatus { get; private set; } = CleanupStatus.Pending;
 
     /// <summary>Optimistic concurrency token. Commands carry the version they were written against. SPEC §12.3.</summary>
     public long Version { get; private set; }
@@ -28,6 +34,24 @@ public sealed class AgentRun
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? StartedAt { get; private set; }
     public DateTimeOffset? FinishedAt { get; private set; }
+
+    /// <summary>
+    /// Why the platform ordered termination, or <see langword="null"/> when it is ending for another
+    /// reason (an operator's <c>Kill</c> or <c>Cancel</c>, or a startup failure, each of which already
+    /// stamped its own outcome). The reconciler needs it on the row so a later pass — possibly in
+    /// another instance — knows which outcome to give the run when it reaches <c>Finished</c>.
+    /// SPEC §11.2, §16.5.
+    /// </summary>
+    public RunTerminationReason? TerminationReason { get; private set; }
+
+    /// <summary>
+    /// The instant a graceful shutdown must be complete. Set when the run enters <c>Finalizing</c> or
+    /// <c>Terminating</c>, from the command's <c>GracePeriod</c> when it supplied one and the configured
+    /// default otherwise, so no shutdown waits forever on an agent that may never report back. While
+    /// <c>Finalizing</c> a passed bound forces <c>Terminating</c>; while <c>Terminating</c> it forces
+    /// <c>Finished</c> (SPEC §11.2).
+    /// </summary>
+    public DateTimeOffset? GraceExpiresAt { get; private set; }
 
     public RunBudget Budget { get; init; } = RunBudget.Unlimited;
 
@@ -100,6 +124,8 @@ public sealed class AgentRun
             CreatedAt = snapshot.CreatedAt,
             StartedAt = snapshot.StartedAt,
             FinishedAt = snapshot.FinishedAt,
+            TerminationReason = snapshot.TerminationReason,
+            GraceExpiresAt = snapshot.GraceExpiresAt,
             Budget = budget ?? RunBudget.Unlimited,
         };
     }
@@ -153,10 +179,113 @@ public sealed class AgentRun
     /// </remarks>
     public long AdvanceLeaseEpoch() => ++LeaseEpoch;
 
-    public void SetOutcome(AgentRunOutcome outcome, DateTimeOffset now)
+    /// <summary>
+    /// Records why the run will end. It does not stamp <see cref="FinishedAt"/>: a command that moves the
+    /// run to <c>Finalizing</c> or <c>Terminating</c> sets the intended outcome before the run has actually
+    /// finished, and only the move to <see cref="AgentRunState.Finished"/> may record when it did.
+    /// SPEC §11.2.
+    /// </summary>
+    public void SetOutcome(AgentRunOutcome outcome) => Outcome = outcome;
+
+    /// <summary>
+    /// Records why the platform is forcing this run to stop and moves it to
+    /// <see cref="AgentRunState.Terminating"/>. The outcome is stamped later, when the run reaches
+    /// <see cref="AgentRunState.Finished"/>, so a crash between the two still leaves the reason on the
+    /// row for the next pass. SPEC §11.2, §16.5.
+    /// </summary>
+    /// <remarks>
+    /// A run that never started — still <c>Pending</c> — takes the state machine's documented
+    /// "startup failure" path of <c>Pending → Starting → Terminating</c>, because the closed table in
+    /// SPEC §11.2 has no direct <c>Pending → Terminating</c> edge. The start is bookkeeping inside this
+    /// one call, not a lease: no epoch advances and no worker is involved. Recording the reason even
+    /// when the move is refused makes two instances that notice the same expired run agree on why it
+    /// is ending; the first reason stands and a later pass adopts it.
+    /// </remarks>
+    /// <param name="gracePeriod">
+    /// How long the graceful stop may take. A deadline passes <see cref="TimeSpan.Zero"/>: the run has
+    /// had its whole lifetime and must finish as soon as the platform sees it, not get a second window.
+    /// The earliest bound wins, so a deadline can tighten a finalization grace already set but no pass can
+    /// extend one.
+    /// </param>
+    public bool TryTerminate(RunTerminationReason reason, DateTimeOffset now, TimeSpan gracePeriod)
     {
-        Outcome = outcome;
-        FinishedAt ??= now;
+        ArgumentOutOfRangeException.ThrowIfLessThan(gracePeriod, TimeSpan.Zero);
+
+        TerminationReason ??= reason;
+        var bound = now + gracePeriod;
+        GraceExpiresAt = GraceExpiresAt is { } existing && existing < bound ? existing : bound;
+
+        if (State == AgentRunState.Pending && !TryTransition(AgentRunState.Starting, now))
+        {
+            return false;
+        }
+
+        return TryTransition(AgentRunState.Terminating, now);
+    }
+
+    /// <summary>
+    /// Bounds the graceful window a run may take once it enters <c>Finalizing</c>, from the operator's
+    /// <c>GracePeriod</c> when the command supplied one and the configured default otherwise. The bound is
+    /// recorded once: a later pass adopts it rather than extending it, so an agent that never reports back
+    /// cannot postpone its own deadline. SPEC §11.2
+    /// (<c>Finalizing --&gt; Terminating: Done / grace expired</c>).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="gracePeriod"/> is not positive. An unbounded graceful shutdown is exactly what the
+    /// deadline exists to prevent.
+    /// </exception>
+    public void BoundFinalizationGrace(DateTimeOffset now, TimeSpan gracePeriod)
+    {
+        if (gracePeriod <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(gracePeriod),
+                gracePeriod,
+                "A finalization grace period must be positive; an unbounded graceful shutdown is what the deadline exists to prevent.");
+        }
+
+        GraceExpiresAt ??= now + gracePeriod;
+    }
+
+    /// <summary>
+    /// Moves <c>Terminating → Finished</c> and stamps the outcome the recorded reason implies: a deadline
+    /// is <see cref="AgentRunOutcome.Lost"/>, an expired finalization grace is
+    /// <see cref="AgentRunOutcome.Failed"/>. An outcome an operator command already set — <c>Killed</c>
+    /// from <c>Kill</c>, <c>Cancelled</c> from <c>Cancel</c> — is never overwritten. A run whose
+    /// termination nothing recorded is reported as lost rather than left without an outcome, because a
+    /// finished run with no outcome is a state SPEC §11.2 does not describe. SPEC §11.2, §16.5.
+    /// </summary>
+    public bool TryCompleteTermination(DateTimeOffset now)
+    {
+        if (State != AgentRunState.Terminating || !TryTransition(AgentRunState.Finished, now))
+        {
+            return false;
+        }
+
+        Outcome ??= TerminationReason switch
+        {
+            RunTerminationReason.FinalizationGraceExpired => AgentRunOutcome.Failed,
+            _ => AgentRunOutcome.Lost,
+        };
+
+        return true;
+    }
+
+    /// <summary>
+    /// Moves the cleanup progress along the table in <see cref="CleanupTransitions"/>, returning
+    /// <see langword="false"/> for a move the table refuses. Cleanup is independent of
+    /// <see cref="State"/> and <see cref="Outcome"/>: a run can be <c>Finished</c> while cleanup is still
+    /// <c>Failed</c> and retrying. SPEC §11.2, LC-13.
+    /// </summary>
+    public bool TryAdvanceCleanup(CleanupStatus to)
+    {
+        if (!CleanupTransitions.CanTransition(CleanupStatus, to))
+        {
+            return false;
+        }
+
+        CleanupStatus = to;
+        return true;
     }
 
     /// <summary>True when the run must stop and preserve results because its own deadline passed.</summary>

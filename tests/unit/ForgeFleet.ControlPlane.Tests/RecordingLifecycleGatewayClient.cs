@@ -22,6 +22,8 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
     public (long Input, long Output, int Requests, int Concurrent)? LastBudgetExtension { get; private set; }
     public TaskCompletionSource<bool>? BudgetExtensionEntered { get; set; }
     public TaskCompletionSource<bool>? ContinueBudgetExtension { get; set; }
+    public TaskCompletionSource<bool>? RevokeEntered { get; set; }
+    public TaskCompletionSource<bool>? ContinueRevoke { get; set; }
 
     public Task<MintedCredential?> MintAsync(
         string attemptId,
@@ -43,19 +45,26 @@ public sealed class RecordingLifecycleGatewayClient : ILifecycleGatewayClient
         return Task.FromResult(RevokeResult);
     }
 
-    public Task<RevocationOutcome> RevokeAttemptAsync(
+    public async Task<RevocationOutcome> RevokeAttemptAsync(
         string attemptId,
         GrantScope? scope,
         CancellationToken cancellationToken)
     {
         Calls.Add($"revoke:{attemptId}:{scope?.ToString() ?? "all"}");
-        if (RevokeThrows is not null)
+        RevokeEntered?.TrySetResult(true);
+
+        if (ContinueRevoke is not null)
         {
-            return Task.FromException<RevocationOutcome>(RevokeThrows);
+            await ContinueRevoke.Task.WaitAsync(cancellationToken);
         }
 
-        return Task.FromResult(RevokeOutcome
-            ?? (RevokeResult ? RevocationOutcome.Withdrawn(1) : RevocationOutcome.Unknown));
+        if (RevokeThrows is not null)
+        {
+            throw RevokeThrows;
+        }
+
+        return RevokeOutcome
+            ?? (RevokeResult ? RevocationOutcome.Withdrawn(1) : RevocationOutcome.Unknown);
     }
 
     public async Task<GatewayBudgetExtensionOutcome> ExtendBudgetAsync(

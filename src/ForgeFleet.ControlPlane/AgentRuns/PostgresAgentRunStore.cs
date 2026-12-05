@@ -69,22 +69,25 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     private readonly ControlPlaneDbContext db;
     private readonly ILogger<PostgresAgentRunStore> logger;
     private readonly ILifecycleGatewayClient gateway;
+    private readonly LifecycleOptions lifecycle;
 
     public PostgresAgentRunStore(
         ControlPlaneDbContext db,
         ILogger<PostgresAgentRunStore> logger)
-        : this(db, logger, new DisabledLifecycleGatewayClient())
+        : this(db, logger, new DisabledLifecycleGatewayClient(), new LifecycleOptions())
     {
     }
 
     public PostgresAgentRunStore(
         ControlPlaneDbContext db,
         ILogger<PostgresAgentRunStore> logger,
-        ILifecycleGatewayClient gateway)
+        ILifecycleGatewayClient gateway,
+        LifecycleOptions lifecycle)
     {
         this.db = db;
         this.logger = logger;
         this.gateway = gateway;
+        this.lifecycle = lifecycle;
     }
     public async Task<CommandSubmission> SubmitAsync(
         AgentCommand command,
@@ -133,7 +136,14 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         var prior = await FindPriorCommandAsync(command, cancellationToken);
         if (prior is not null)
         {
-            return await ReplayCommandAsync(prior, runRecord, command, now, transaction, cancellationToken);
+            return await ReplayCommandAsync(
+                prior,
+                runRecord,
+                command,
+                now,
+                lifecycle.DefaultGracePeriod,
+                transaction,
+                cancellationToken);
         }
 
         return await SubmitNewCommandAsync(command, runRecord, now, transaction, cancellationToken);
@@ -151,13 +161,19 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         AgentRunRecord runRecord,
         AgentCommand command,
         DateTimeOffset now,
+        TimeSpan defaultGracePeriod,
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
         CancellationToken cancellationToken)
     {
         // A replay is answered from the stored row rather than by re-deciding, so a redelivery can
         // never advance the run twice. Matched by idempotency key, which survives a client minting
         // a fresh command id on retry. SPEC §16.4.
-        var replay = AgentCommandApplier.Apply(runRecord.ToDomain(), command, ToDecision(prior), now);
+        var replay = AgentCommandApplier.Apply(
+            runRecord.ToDomain(),
+            command,
+            ToDecision(prior),
+            now,
+            defaultGracePeriod);
         await transaction.CommitAsync(cancellationToken);
         return new CommandSubmission(
             CommandSubmissionStatus.Submitted,
@@ -246,7 +262,9 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 cancellationToken);
         }
 
-        return new CommandProcessingResult(AgentCommandApplier.Apply(run, sequencedCommand, null, now), null);
+        return new CommandProcessingResult(
+            AgentCommandApplier.Apply(run, sequencedCommand, null, now, lifecycle.DefaultGracePeriod),
+            null);
     }
 
     private async Task<CommandProcessingResult> ExtendBudgetAsync(
@@ -295,7 +313,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 sequencedCommand,
                 null,
                 now,
-                extension),
+                extension,
+                lifecycle.DefaultGracePeriod),
             null,
             gatewayOutcome.Enforced);
     }
@@ -479,6 +498,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         runRecord.Outcome = run.Outcome;
         runRecord.StartedAt = run.StartedAt;
         runRecord.FinishedAt = run.FinishedAt;
+        runRecord.TerminationReason = run.TerminationReason;
+        runRecord.GraceExpiresAt = run.GraceExpiresAt;
         if (result is CommandApplyResult.Applied
             && enforced is { } appliedBudget)
         {
@@ -570,7 +591,12 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 new CommandAcceptance(
                     winner.CommandId,
                     winner.RunId,
-                    AgentCommandApplier.Apply(run, command, ToDecision(winner), now),
+                    AgentCommandApplier.Apply(
+                        run,
+                        command,
+                        ToDecision(winner),
+                        now,
+                        lifecycle.DefaultGracePeriod),
                     winner.Sequence));
         }
 

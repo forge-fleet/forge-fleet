@@ -1,0 +1,432 @@
+using ForgeFleet.Contracts.Events;
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace ForgeFleet.ControlPlane.Reconciliation;
+
+/// <summary>
+/// Advances runs to their terminal state in PostgreSQL. Each run is handled in its own transaction that
+/// locks its row, decides the next step with <see cref="RunReconciler"/>, changes it, and appends the
+/// describing event before committing — one fact per commit, so no event outlives its change and no
+/// change is left without its event (SPEC §11.2, §16.5, ADR-0023).
+/// </summary>
+/// <remarks>
+/// Per-run transactions keep the sweep from holding a lock across another run's work, and no Gateway call
+/// happens while a run lock is held: the credential revoke is committed first and performed afterwards, so
+/// a slow Gateway delays one retry, not the pass (ADR-0011, ADR-0026). If the revoke fails, the run is
+/// already terminal and the next pass retries, because its recorded credential expiry is still set.
+/// </remarks>
+public sealed class PostgresRunReconcilerStore(
+    ControlPlaneDbContext db,
+    ILifecycleGatewayClient gateway,
+    ILogger<PostgresRunReconcilerStore> logger) : IRunReconcilerStore
+{
+    /// <summary>
+    /// The most transitions one run may take in a single pass. A deadline run needs three — terminate,
+    /// finish, clean up — and the bound exists so a decision that failed to move the run cannot spin.
+    /// </summary>
+    private const int MaxStepsPerRun = 4;
+
+    public async Task<int> ReconcileAsync(DateTimeOffset now, int maxRuns, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxRuns, 1);
+
+        var candidates = await CandidateIdsAsync(now, maxRuns, cancellationToken);
+        var changed = 0;
+
+        foreach (var runId in candidates)
+        {
+            if (await ReconcileRunAsync(runId, now, cancellationToken))
+            {
+                changed++;
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// The runs a pass must consider: anything live past its deadline, a <c>Finalizing</c> run past its
+    /// grace, anything <c>Terminating</c>, a finished run whose cleanup is unfinished, and a run that still
+    /// records a credential after it may no longer use one — the last is how an unreachable Gateway's revoke
+    /// is retried. Chosen without a lock so the read is cheap; each is re-read under its own lock. Ordered
+    /// oldest first so a backlog drains in a stable order and the bounded batch never starves one run.
+    /// SPEC §11.2, §16.5, ADR-0026.
+    /// </summary>
+    private async Task<List<string>> CandidateIdsAsync(
+        DateTimeOffset now,
+        int maxRuns,
+        CancellationToken cancellationToken) =>
+        await db.AgentRuns
+            .AsNoTracking()
+            .Where(r =>
+                (r.State != AgentRunState.Finished && r.Deadline <= now)
+                || (r.State == AgentRunState.Finalizing && r.GraceExpiresAt != null && r.GraceExpiresAt <= now)
+                || r.State == AgentRunState.Terminating
+                || (r.State == AgentRunState.Finished
+                    && (r.CleanupStatus == CleanupStatus.Pending
+                        || r.CleanupStatus == CleanupStatus.InProgress
+                        || r.CleanupStatus == CleanupStatus.Failed))
+                || (r.CredentialExpiresAt != null
+                    && (r.State == AgentRunState.Terminating
+                        || r.State == AgentRunState.Checkpointing
+                        || r.State == AgentRunState.Finished)))
+            .OrderBy(r => r.CreatedAt)
+            .ThenBy(r => r.RunId)
+            .Take(maxRuns)
+            .Select(r => r.RunId)
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// One run's whole next step, in one locked transaction, followed by the credential revoke outside it.
+    /// Returns whether anything changed. A run nothing is due for costs one read and no write.
+    /// </summary>
+    private async Task<bool> ReconcileRunAsync(string runId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        RunPass pass;
+
+        try
+        {
+            pass = await AdvanceRunAsync(runId, now, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            // Another writer appended to this run's stream between our sequence read and insert. The
+            // transaction rolled back, so nothing is half-written; retry once, which re-reads and
+            // recomputes. A second collision is surfaced rather than looped on. SPEC §16.11, ADR-0023.
+            db.ChangeTracker.Clear();
+
+            if (logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug(ex, "Retrying reconciliation of run {RunId} after an event sequence collision.", runId);
+            }
+
+            pass = await AdvanceRunAsync(runId, now, cancellationToken);
+        }
+
+        if (pass.AttemptId.Length == 0)
+        {
+            return false;
+        }
+
+        if (pass.HasLiveCredential)
+        {
+            await RevokeAsync(runId, pass.AttemptId, now, cancellationToken);
+        }
+
+        return pass.Changed;
+    }
+
+    /// <summary>
+    /// What one run's transaction produced: whether it changed the run, and whether a credential is still
+    /// recorded for an attempt that may no longer use one — the info the revoke after the commit needs.
+    /// </summary>
+    private sealed record RunPass(bool Changed, string AttemptId, bool HasLiveCredential);
+
+    /// <summary>
+    /// Runs the state changes for one run inside one transaction and commits them. Returns the attempt id
+    /// (empty when nothing changed) and whether a credential is still recorded, so the caller can revoke it
+    /// after the lock is released.
+    /// </summary>
+    private async Task<RunPass> AdvanceRunAsync(
+        string runId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var record = await RowLocks.LockRunAsync(db, runId, cancellationToken);
+        if (record is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return new RunPass(Changed: false, string.Empty, HasLiveCredential: false);
+        }
+
+        var run = record.ToDomain();
+        var events = new RunEventStream(db, runId);
+        var changed = false;
+
+        for (var step = 0; step < MaxStepsPerRun; step++)
+        {
+            var action = RunReconciler.Decide(run, now);
+            if (action == RunReconciliationAction.None)
+            {
+                break;
+            }
+
+            if (!await ApplyAsync(run, action, now, events, cancellationToken))
+            {
+                break;
+            }
+
+            changed = true;
+        }
+
+        if (!changed)
+        {
+            // Nothing to move, but a run that may no longer use its credential can still need the revoke
+            // retried. Report it without writing, so a Gateway outage costs one revoke attempt per pass.
+            var pendingRevocation = run.State.RequiresImmediateAccessRevocation()
+                && record.CredentialExpiresAt is not null;
+
+            await transaction.CommitAsync(cancellationToken);
+            return new RunPass(
+                Changed: false,
+                pendingRevocation ? run.AttemptId : string.Empty,
+                pendingRevocation);
+        }
+
+        Save(record, run);
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+
+        var needsRevocation = run.State.RequiresImmediateAccessRevocation()
+            && record.CredentialExpiresAt is not null;
+
+        return new RunPass(Changed: true, run.AttemptId, needsRevocation);
+    }
+
+    /// <summary>
+    /// Applies one action to the in-memory run and stages its event. Returns false when the state machine
+    /// or the cleanup table refused the move, which is the honest answer for a concurrent instance having
+    /// already taken the same step.
+    /// </summary>
+    private static async Task<bool> ApplyAsync(
+        AgentRun run,
+        RunReconciliationAction action,
+        DateTimeOffset now,
+        RunEventStream events,
+        CancellationToken cancellationToken)
+    {
+        switch (action)
+        {
+            case RunReconciliationAction.Terminate:
+                return await TerminateAsync(run, RunTerminationReason.Deadline, now, events, cancellationToken);
+
+            case RunReconciliationAction.ForceTermination:
+                return await TerminateAsync(
+                    run,
+                    RunTerminationReason.FinalizationGraceExpired,
+                    now,
+                    events,
+                    cancellationToken);
+
+            case RunReconciliationAction.Finish:
+                return await FinishAsync(run, now, events, cancellationToken);
+
+            case RunReconciliationAction.Cleanup:
+                return await CleanupAsync(run, now, events, cancellationToken);
+
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// A run past its deadline, or one whose finalization grace ran out, enters <c>Terminating</c> with the
+    /// reason recorded and <c>AgentTerminated</c> appended. The deadline's grace is zero — the life is
+    /// already spent — so the same pass finishes it; an expired finalization grace is likewise already past
+    /// its bound. The outcome is stamped on <c>Finished</c>, not here, so a crash between the two leaves the
+    /// reason for the next pass. SPEC §11.2, §16.5.
+    /// </summary>
+    private static async Task<bool> TerminateAsync(
+        AgentRun run,
+        RunTerminationReason reason,
+        DateTimeOffset now,
+        RunEventStream events,
+        CancellationToken cancellationToken)
+    {
+        if (!run.TryTerminate(reason, now, TimeSpan.Zero))
+        {
+            return false;
+        }
+
+        await events.AppendAsync(
+            AgentEventNames.AgentTerminated,
+            now,
+            new
+            {
+                runId = run.RunId,
+                attemptId = run.AttemptId,
+                reason = reason.ToString(),
+                state = run.State.ToString(),
+                version = run.Version,
+                deadline = run.Deadline,
+            },
+            cancellationToken);
+
+        return true;
+    }
+
+    /// <summary>
+    /// <c>Terminating → Finished</c>, stamping the outcome the recorded reason implies, and appending
+    /// <c>RunFinished</c>. No checkpoint is possible yet — there is no workspace and no Checkpoint Job — so
+    /// this is the honest path; <c>Terminating → Checkpointing</c> becomes reachable when that job lands
+    /// (SPEC §16.6).
+    /// </summary>
+    private static async Task<bool> FinishAsync(
+        AgentRun run,
+        DateTimeOffset now,
+        RunEventStream events,
+        CancellationToken cancellationToken)
+    {
+        if (!run.TryCompleteTermination(now))
+        {
+            return false;
+        }
+
+        await events.AppendAsync(
+            AgentEventNames.RunFinished,
+            now,
+            new
+            {
+                runId = run.RunId,
+                attemptId = run.AttemptId,
+                outcome = run.Outcome?.ToString(),
+                state = run.State.ToString(),
+                version = run.Version,
+                finishedAt = run.FinishedAt,
+            },
+            cancellationToken);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Records the cleanup of a finished run: <c>Pending|Failed → InProgress → Succeeded</c> in one step,
+    /// because there is nothing to delete yet and the reclaim is trivially successful. LC-13's failure path
+    /// is representable — <see cref="CleanupTransitions"/> admits <c>InProgress → Failed</c> and
+    /// <c>Failed → InProgress</c> — and a forced-failure test drives it; the reconciler never manufactures a
+    /// failure a real reclaim did not produce. Cleanup is independent of <see cref="AgentRun.Outcome"/>.
+    /// SPEC §11.2, LC-13.
+    /// </summary>
+    private static async Task<bool> CleanupAsync(
+        AgentRun run,
+        DateTimeOffset now,
+        RunEventStream events,
+        CancellationToken cancellationToken)
+    {
+        if (!run.TryAdvanceCleanup(CleanupStatus.InProgress)
+            || !run.TryAdvanceCleanup(CleanupStatus.Succeeded))
+        {
+            return false;
+        }
+
+        await events.AppendAsync(
+            AgentEventNames.CleanupCompleted,
+            now,
+            new
+            {
+                runId = run.RunId,
+                attemptId = run.AttemptId,
+                cleanupStatus = run.CleanupStatus.ToString(),
+                version = run.Version,
+            },
+            cancellationToken);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Withdraws every credential for an attempt once its run may no longer use one, and records that in
+    /// the same short transaction that clears the recorded expiry. A run whose revoke fails keeps the expiry,
+    /// so the next pass retries instead of assuming the credential is gone. Nothing here holds a run lock
+    /// while the Gateway is called (ADR-0011, ADR-0026).
+    /// </summary>
+    private async Task RevokeAsync(string runId, string attemptId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        RevocationOutcome outcome;
+        try
+        {
+            outcome = await gateway.RevokeAttemptAsync(attemptId, scope: null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
+        {
+            logger.LogWarning(ex, "Gateway unreachable while revoking credentials for attempt {AttemptId}; retrying next pass.", attemptId);
+            return;
+        }
+
+        if (!outcome.AttemptFound)
+        {
+            logger.LogWarning("The Gateway does not know attempt {AttemptId}; its credential cannot be revoked and will lapse at its own expiry.", attemptId);
+            return;
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var record = await RowLocks.LockRunAsync(db, runId, cancellationToken);
+        if (record is null || record.CredentialExpiresAt is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        record.CredentialExpiresAt = null;
+
+        if (outcome.RevokedCount > 0)
+        {
+            var sequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
+            AgentEventLog.Append(
+                db,
+                runId,
+                sequence,
+                AgentEventNames.CredentialRevoked,
+                AgentEventSource.Observed,
+                now,
+                new
+                {
+                    runId,
+                    attemptId,
+                    scope = "all",
+                    revokedCount = outcome.RevokedCount,
+                });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static void Save(AgentRunRecord record, AgentRun run)
+    {
+        record.State = run.State;
+        record.Outcome = run.Outcome;
+        record.CleanupStatus = run.CleanupStatus;
+        record.Version = run.Version;
+        record.LeaseEpoch = run.LeaseEpoch;
+        record.StartedAt = run.StartedAt;
+        record.FinishedAt = run.FinishedAt;
+        record.TerminationReason = run.TerminationReason;
+        record.GraceExpiresAt = run.GraceExpiresAt;
+    }
+
+    /// <summary>
+    /// The events one run's pass appends. The sequence is read once per stream and advanced in memory,
+    /// because rows staged in the current transaction are invisible to the query that computes the maximum.
+    /// SPEC §16.11, ADR-0023.
+    /// </summary>
+    private sealed class RunEventStream(ControlPlaneDbContext db, string runId)
+    {
+        private long? next;
+
+        public async Task AppendAsync(
+            string type,
+            DateTimeOffset occurredAt,
+            object payload,
+            CancellationToken cancellationToken)
+        {
+            next ??= await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
+            AgentEventLog.Append(db, runId, next.Value, type, AgentEventSource.Observed, occurredAt, payload);
+            next++;
+        }
+    }
+}

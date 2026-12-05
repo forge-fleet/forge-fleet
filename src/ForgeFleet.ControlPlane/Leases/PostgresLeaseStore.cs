@@ -83,12 +83,15 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         await ExpireLapsedLeasesAsync(now, cancellationToken);
 
-        // SKIP LOCKED is what separates two racing claims: the second one skips the run the first
-        // holds and, when that was the only run, finds nothing instead of serving it twice.
+        // A run past its deadline is not offered: the reconciler is about to end it, and a worker handed
+        // an already-expired run would start work the platform must then stop. SKIP LOCKED is what
+        // separates two racing claims: the second one skips the run the first holds and, when that was
+        // the only run, finds nothing instead of serving it twice.
         var candidates = await db.AgentRuns
             .FromSql($"""
                 SELECT r.* FROM control_plane.agent_runs r
                 WHERE r."State" = {AgentRunState.Pending.ToString()}
+                  AND r."Deadline" > {now}
                   AND NOT EXISTS (
                       SELECT 1 FROM control_plane.leases l
                       WHERE l."RunId" = r."RunId" AND l."EndedAt" IS NULL)
