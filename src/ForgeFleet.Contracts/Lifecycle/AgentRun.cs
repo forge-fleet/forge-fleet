@@ -248,12 +248,14 @@ public sealed class AgentRun
     }
 
     /// <summary>
-    /// Moves <c>Terminating → Finished</c> and stamps the outcome the recorded reason implies: a deadline
-    /// is <see cref="AgentRunOutcome.Lost"/>, an expired finalization grace is
-    /// <see cref="AgentRunOutcome.Failed"/>. An outcome an operator command already set — <c>Killed</c>
-    /// from <c>Kill</c>, <c>Cancelled</c> from <c>Cancel</c> — is never overwritten. A run whose
-    /// termination nothing recorded is reported as lost rather than left without an outcome, because a
-    /// finished run with no outcome is a state SPEC §11.2 does not describe. SPEC §11.2, §16.5.
+    /// Moves <c>Terminating → Finished</c> and settles the outcome. An outcome an operator command set —
+    /// <c>Killed</c> from <c>Kill</c>, <c>Cancelled</c> from <c>Cancel</c> — is final. A run the platform
+    /// stopped for a recorded reason takes that reason's outcome even when a command had pre-set a
+    /// provisional one: <c>Finalize</c> records <c>Completed</c> when it enters <c>Finalizing</c>, and only
+    /// the platform knows whether that finalization actually completed, so a deadline is
+    /// <see cref="AgentRunOutcome.Lost"/> and an expired grace is <see cref="AgentRunOutcome.Failed"/>.
+    /// A run whose termination nothing recorded is reported as lost rather than left without an outcome,
+    /// because a finished run with no outcome is a state SPEC §11.2 does not describe. SPEC §11.2, §16.5.
     /// </summary>
     public bool TryCompleteTermination(DateTimeOffset now)
     {
@@ -262,7 +264,12 @@ public sealed class AgentRun
             return false;
         }
 
-        Outcome ??= TerminationReason switch
+        if (Outcome is AgentRunOutcome.Killed or AgentRunOutcome.Cancelled)
+        {
+            return true;
+        }
+
+        Outcome = TerminationReason switch
         {
             RunTerminationReason.FinalizationGraceExpired => AgentRunOutcome.Failed,
             _ => AgentRunOutcome.Lost,

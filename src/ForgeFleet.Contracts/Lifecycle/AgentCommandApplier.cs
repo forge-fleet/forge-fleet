@@ -272,14 +272,16 @@ public static class AgentCommandApplier
     };
 
     /// <summary>
-    /// The outcome a command implies. Only commands that end the run have one; a non-terminal
-    /// command must not invent an outcome. SPEC §11.2.
+    /// The outcome a command implies. Only a command that ends the run outright has one — <c>Kill</c> and
+    /// <c>Cancel</c> stop it here, so their outcome is final. <c>Finalize</c> does not: it asks the agent to
+    /// finish, and only the platform knows whether it did, so the terminal step stamps
+    /// <c>Completed</c>/<c>Failed</c>/<c>Lost</c> from what actually happened. Stamping <c>Completed</c>
+    /// here would make a finalization whose grace expired read as a success. SPEC §11.2, §16.5.
     /// </summary>
     private static AgentRunOutcome? OutcomeFor(AgentCommandType type) => type switch
     {
         AgentCommandType.Kill => AgentRunOutcome.Killed,
         AgentCommandType.Cancel => AgentRunOutcome.Cancelled,
-        AgentCommandType.Finalize => AgentRunOutcome.Completed,
         _ => null,
     };
 }

@@ -203,6 +203,25 @@ public sealed class RunReconcilerTests
     }
 
     [Fact]
+    public void AProvisionalCompleted_IsReplacedByTheReasonsOutcome()
+    {
+        // Finalize no longer stamps Completed, but a row written by the previous code carries it. The
+        // terminal step must treat it as provisional: an expired grace means the finalization did not
+        // complete, so the run is Failed, not Completed.
+        var run = Run(AgentRunState.Finalizing, Now.AddMinutes(10));
+        run.BoundFinalizationGrace(Now, TimeSpan.FromMinutes(1));
+        run.SetOutcome(AgentRunOutcome.Completed);
+
+        Assert.True(run.TryTerminate(
+            RunTerminationReason.FinalizationGraceExpired,
+            Now.AddMinutes(1),
+            TimeSpan.Zero));
+        Assert.True(run.TryCompleteTermination(Now.AddMinutes(1)));
+
+        Assert.Equal(AgentRunOutcome.Failed, run.Outcome);
+    }
+
+    [Fact]
     public void OperatorOutcome_IsNeverOverwrittenByTheSweep()
     {
         var run = Run(AgentRunState.Running, Now.AddMinutes(10));

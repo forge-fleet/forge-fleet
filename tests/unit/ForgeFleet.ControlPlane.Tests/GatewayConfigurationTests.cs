@@ -19,7 +19,10 @@ public sealed class GatewayConfigurationTests(PostgresFixture fixture) : IClassF
                 ["LlmGateway:BaseUrl"] = "http://localhost:5099/",
             });
 
-        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        // Build the host rather than start a test server. The rule under test is startup validation, which
+        // runs during host construction; going through `CreateClient` adds the HTTP server to the path and
+        // makes a server problem look like a validation failure.
+        var exception = Assert.ThrowsAny<Exception>(() => _ = factory.Services);
         Assert.Contains("LlmGateway:OperatorToken", Flatten(exception), StringComparison.Ordinal);
     }
 
@@ -35,7 +38,7 @@ public sealed class GatewayConfigurationTests(PostgresFixture fixture) : IClassF
                 ["LlmGateway:OperatorToken"] = "operator-test-token",
             });
 
-        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        var exception = Assert.ThrowsAny<Exception>(() => _ = factory.Services);
         Assert.Contains("absolute LlmGateway:BaseUrl", Flatten(exception), StringComparison.Ordinal);
     }
 

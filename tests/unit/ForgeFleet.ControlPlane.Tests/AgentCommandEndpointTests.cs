@@ -100,6 +100,27 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
         Assert.Equal("VersionMismatch", problem!["reason"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task NonPositiveGracePeriod_Is400_Not500(int seconds)
+    {
+        // A zero or negative grace would make the bounded finalization unbounded; the pure contract rejects it
+        // deep in the store, so the endpoint must refuse it as the 400 it is before anything is persisted.
+        // SPEC §12.3, §16.3, §16.5.
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new
+            {
+                type = "Finalize",
+                idempotencyKey = $"finalize-grace-{seconds}",
+                expectedRunVersion = SeededRunVersion,
+                gracePeriodSeconds = seconds,
+            }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
     [Fact]
     public async Task ExtendBudget_Is422_WhenTheCallerLacksBudgetCapability()
     {
