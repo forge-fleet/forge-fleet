@@ -134,7 +134,9 @@ every change.
 **one comment per pull request**, which every run edits in place: it starts as a run notice with
 a link to the logs, and the reviewer replaces the body with its findings, whose **first visible
 line is `## AI review` followed by `❌` or `✅`** — two outcomes only, so the verdict is scannable
-from the PR list. `❌` means a P1 or a red gate; `✅` means neither. It is
+from the PR list. The finding body **ends with a `Run: [logs](…)` line** pointing back at the
+Actions run that produced it, so the acknowledgement's link survives the body being replaced and
+a reader can open the run and return to the PR. `❌` means a P1 or a red gate; `✅` means neither. It is
 **advisory and must never become a required check**: a model that posts a wrong
 finding cannot be allowed to block a merge, and a model that fails to run cannot be allowed to
 leave a required check pending. The deterministic gate above is what protects `main`.

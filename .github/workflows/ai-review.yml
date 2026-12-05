@@ -53,6 +53,10 @@ jobs:
     # "failed to run git: fatal: not a git repository" and every field comes back empty.
     env:
       GH_REPO: ${{ github.repository }}
+      # The run this review belongs to. It is in the acknowledgement so a reader arriving
+      # from the pull request can open the logs and come back, and it is handed to the
+      # reviewer so the review body can carry the same link after it replaces the comment.
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     # A single expression covering all three triggers, because each event carries the PR
     # number in a different field and only some carry a base ref:
     #   issue_comment    -> /ai-review on a PR
@@ -178,7 +182,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pr }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TRIGGER: ${{ github.event_name }}
           BASE: ${{ steps.pr.outputs.base }}
           HEAD: ${{ steps.pr.outputs.head }}
@@ -313,6 +316,9 @@ jobs:
         timeout-minutes: 20
         # The fallback step keys off this outcome, so a failure must not abort the job.
         continue-on-error: true
+        # The reviewer is told, in the prompt, to end the comment body with the link to
+        # `$RUN_URL`; that is what puts the run's address on the pull request and lets a
+        # reader get back to it after the comment has been replaced with the findings.
         env:
           # Copilot CLI authenticates to GitHub with the workflow's own token. No PAT,
           # nothing long-lived, nothing to rotate.
@@ -388,6 +394,9 @@ jobs:
             echo "review.</sub>"
             echo
             cat "$REVIEW_MD"
+            echo
+            echo "---"
+            echo "Run: [logs](${RUN_URL})"
           } > "$RUNNER_TEMP/comment.md"
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
             --method PATCH -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
@@ -410,7 +419,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pr }}
           COMMENT_ID: ${{ steps.ack.outputs.id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
           BASE: ${{ steps.pr.outputs.base }}
           HEAD: ${{ steps.pr.outputs.head }}
@@ -509,6 +517,7 @@ jobs:
             echo "| Review time | ${REVIEW_SECONDS:-?} s |"
             echo "| Base | \`${BASE_REF}\` |"
             echo "| Head | \`${HEAD_SHA:0:7}\` |"
+            echo "| Run | [logs](${RUN_URL}) |"
             echo
             echo "Advisory only — not a required check. The deterministic gate in"
             echo "[ci.yml](https://github.com/${GITHUB_REPOSITORY}/blob/main/.github/workflows/ci.yml) protects \`main\`."

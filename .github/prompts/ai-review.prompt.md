@@ -8,6 +8,7 @@ non-interactively in CI.
 - The working tree is the pull request's head commit.
 - `origin/<base>` is fetched; the base branch name is in the `BASE_REF` environment variable.
 - `PR_NUMBER` holds the pull request number.
+- `RUN_URL` is the address of the Actions run performing this review.
 - `gh` is authenticated as the workflow token.
 
 ## What to do
@@ -61,6 +62,27 @@ non-interactively in CI.
 
    Editing is what keeps a pull request to one comment. Never run `gh pr comment` in this
    job: a new comment per push is exactly what this step exists to avoid.
+
+7. **End the comment with a link to this run.** The comment replaced the acknowledgement
+   that carried the run's address, so put it back: after the findings and the
+   "what you could not verify" section, add a final section and use exactly this shape:
+
+   ```
+   ---
+   Run: [logs](<the value of $RUN_URL>)
+   ```
+
+   Three details make it work:
+
+   - **Only the first `##` line is the verdict.** The workflow reads the top of the body for
+     the emoji and the counts, so keep `## AI review ❌`/`✅` as the first heading and put the
+     link after a horizontal rule, not under a second `##` heading that could read as another
+     verdict.
+   - **Write it as plain Markdown**, not wrapped in a code fence — the link is part of the
+     body; only the shape above is illustrative.
+   - **Always write it.** The comment outlives the run and every later run replaces its whole
+     body, so each review must carry its own `$RUN_URL`; dropping it strands a reader who
+     arrived from the pull request with no way back to the logs.
 
 ## Hard rules
 
