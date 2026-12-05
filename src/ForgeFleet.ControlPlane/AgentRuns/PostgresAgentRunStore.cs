@@ -29,6 +29,27 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// </remarks>
 public sealed class PostgresAgentRunStore : IAgentRunStore
 {
+    private sealed class SubmissionPersistenceContext
+    {
+        public required AgentCommand Command { get; init; }
+
+        public required AgentRun Run { get; init; }
+
+        public required AgentRunRecord RunRecord { get; init; }
+
+        public required AgentCommand SequencedCommand { get; init; }
+
+        public required CommandApplyResult Result { get; init; }
+
+        public required long NextSequence { get; init; }
+
+        public required CredentialRevocation Revocation { get; init; }
+
+        public required DateTimeOffset Now { get; init; }
+
+        public required Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction Transaction { get; init; }
+    }
+
     private sealed record CommandProcessingResult(CommandApplyResult? Result, CommandSubmission? Failure);
 
     private sealed record CredentialRevocation(
@@ -168,15 +189,18 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         }
 
         return await PersistSubmissionAsync(
-            command,
-            run,
-            runRecord,
-            sequencedCommand,
-            result,
-            nextSequence,
-            revocation,
-            now,
-            transaction,
+            new SubmissionPersistenceContext
+            {
+                Command = command,
+                Run = run,
+                RunRecord = runRecord,
+                SequencedCommand = sequencedCommand,
+                Result = result,
+                NextSequence = nextSequence,
+                Revocation = revocation,
+                Now = now,
+                Transaction = transaction,
+            },
             cancellationToken);
     }
 
@@ -348,27 +372,29 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 : "The LLM Gateway could not revoke the attempt credentials before ending access.");
 
     private async Task<CommandSubmission> PersistSubmissionAsync(
-        AgentCommand command,
-        AgentRun run,
-        AgentRunRecord runRecord,
-        AgentCommand sequencedCommand,
-        CommandApplyResult result,
-        long nextSequence,
-        CredentialRevocation revocation,
-        DateTimeOffset now,
-        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        SubmissionPersistenceContext context,
         CancellationToken cancellationToken)
     {
-        UpdateRunRecord(runRecord, run, sequencedCommand, result);
-        var record = CommandRecord.FromDomain(command.WithSequence(nextSequence), result, nextSequence);
+        UpdateRunRecord(context.RunRecord, context.Run, context.SequencedCommand, context.Result);
+        var record = CommandRecord.FromDomain(
+            context.Command.WithSequence(context.NextSequence),
+            context.Result,
+            context.NextSequence);
         db.Commands.Add(record);
 
-        await AppendSubmissionEventsAsync(command, run, result, record, revocation, now, cancellationToken);
+        await AppendSubmissionEventsAsync(
+            context.Command,
+            context.Run,
+            context.Result,
+            record,
+            context.Revocation,
+            context.Now,
+            cancellationToken);
 
         try
         {
             await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await context.Transaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateConcurrencyException ex)
         {
@@ -378,18 +404,23 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             // Placed before the DbUpdateException handler because the concurrency exception derives
             // from it. Rollback means nothing is persisted: no command row, no event row, and no
             // sequence. SPEC §12.3, §16.3, ADR-0004.
-            await transaction.RollbackAsync(cancellationToken);
+            await context.Transaction.RollbackAsync(cancellationToken);
             db.ChangeTracker.Clear();
-            LogLostWrite(ex, command);
+            LogLostWrite(ex, context.Command);
 
-            return await RecoverLostWriteAsync(command, run, nextSequence, now, cancellationToken)
+            return await RecoverLostWriteAsync(
+                context.Command,
+                context.Run,
+                context.NextSequence,
+                context.Now,
+                cancellationToken)
                 ?? throw new InvalidOperationException(
-                    $"Run '{command.RunId}' lost its concurrency token but did not move; refusing to disguise the failure.");
+                    $"Run '{context.Command.RunId}' lost its concurrency token but did not move; refusing to disguise the failure.");
         }
         catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
         {
             // Lost the per-run event sequence. Rolled back and left for the caller to retry once.
-            await transaction.RollbackAsync(cancellationToken);
+            await context.Transaction.RollbackAsync(cancellationToken);
             db.ChangeTracker.Clear();
             throw;
         }
@@ -399,11 +430,16 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             // (RunId, IdempotencyKey) and must replay, not error. A distinct command loses
             // (RunId, Sequence) when both computed the same next number, which means another
             // command moved the run. Anything else is surfaced rather than disguised.
-            await transaction.RollbackAsync(cancellationToken);
+            await context.Transaction.RollbackAsync(cancellationToken);
             db.ChangeTracker.Clear();
-            LogLostWrite(ex, command);
+            LogLostWrite(ex, context.Command);
 
-            if (await RecoverLostWriteAsync(command, run, nextSequence, now, cancellationToken) is { } recovered)
+            if (await RecoverLostWriteAsync(
+                    context.Command,
+                    context.Run,
+                    context.NextSequence,
+                    context.Now,
+                    cancellationToken) is { } recovered)
             {
                 return recovered;
             }
@@ -413,7 +449,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         return new CommandSubmission(
             CommandSubmissionStatus.Submitted,
-            new CommandAcceptance(record.CommandId, record.RunId, result, record.Sequence));
+            new CommandAcceptance(record.CommandId, record.RunId, context.Result, record.Sequence));
     }
 
     private static void UpdateRunRecord(
