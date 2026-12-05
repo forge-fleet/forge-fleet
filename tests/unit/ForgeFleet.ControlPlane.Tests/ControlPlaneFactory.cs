@@ -36,6 +36,9 @@ public sealed class ControlPlaneFactory(
             {
                 ["ConnectionStrings:ControlPlane"] = connectionString,
                 ["ControlPlane:MigrateOnStartup"] = "false",
+                // A test that pins a run's state must not have a background sweep move it. The reconciler's
+                // own tests drive it directly (store tests) or boot a host with it enabled.
+                ["ControlPlane:Reconciler:Enabled"] = "false",
             };
 
             if (extraSettings is not null)

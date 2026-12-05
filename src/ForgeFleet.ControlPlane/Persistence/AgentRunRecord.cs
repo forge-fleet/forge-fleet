@@ -34,6 +34,20 @@ public sealed class AgentRunRecord
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? FinishedAt { get; set; }
+
+    /// <summary>
+    /// Why the platform ordered the run stopped, when it did so without an operator command. Null for a
+    /// run an operator ended, which already carries its own outcome. Stored so a later pass — possibly in
+    /// another instance — knows which outcome to stamp on <c>Finished</c>. SPEC §11.2, §16.5.
+    /// </summary>
+    public RunTerminationReason? TerminationReason { get; set; }
+
+    /// <summary>
+    /// The bound on a graceful shutdown, set when the run enters <c>Finalizing</c> or <c>Terminating</c>.
+    /// A pass that finds the bound passed finishes the run rather than waiting on an agent that may never
+    /// report back. SPEC §11.2.
+    /// </summary>
+    public DateTimeOffset? GraceExpiresAt { get; set; }
     public DateTimeOffset? CredentialExpiresAt { get; set; }
     public int? CredentialRequestLimit { get; set; }
     public int? CredentialMaxConcurrentRequests { get; set; }
@@ -66,6 +80,8 @@ public sealed class AgentRunRecord
         CreatedAt = CreatedAt,
         StartedAt = StartedAt,
         FinishedAt = FinishedAt,
+        TerminationReason = TerminationReason,
+        GraceExpiresAt = GraceExpiresAt,
     });
 
     public static AgentRunRecord FromDomain(AgentRun run) => FromDomain(run, createIdempotencyKey: null);
@@ -91,6 +107,8 @@ public sealed class AgentRunRecord
         CreatedAt = run.CreatedAt,
         StartedAt = run.StartedAt,
         FinishedAt = run.FinishedAt,
+        TerminationReason = run.TerminationReason,
+        GraceExpiresAt = run.GraceExpiresAt,
         CreateIdempotencyKey = createIdempotencyKey,
     };
 }

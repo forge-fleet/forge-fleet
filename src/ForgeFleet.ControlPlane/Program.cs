@@ -5,6 +5,7 @@ using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.ControlPlane.Reconciliation;
 using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -71,7 +72,20 @@ builder.Services.AddDbContext<ControlPlaneDbContext>(options =>
             // One database holds a schema per service, and each schema owns its own migration
             // history. Without this, EF keeps the history in public and two contexts share it.
             npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory", ControlPlaneDbContext.Schema)));
-builder.Services.AddScoped<IAgentRunStore, PostgresAgentRunStore>();
+// The graceful window a Finalize/Cancel uses when its command carries none. Policy owns the value, so
+// it is configuration rather than a constant inside the applier. SPEC §11.2, §16.5.
+builder.Services
+    .AddOptions<LifecycleOptions>()
+    .Bind(builder.Configuration.GetSection(LifecycleOptions.SectionName))
+    .Validate(
+        options => options.DefaultGracePeriod > TimeSpan.Zero,
+        "ControlPlane:Lifecycle:DefaultGracePeriod must be positive, or a finalizing run could never be forced to stop.")
+    .ValidateOnStart();
+builder.Services.AddScoped<IAgentRunStore>(sp => new PostgresAgentRunStore(
+    sp.GetRequiredService<ControlPlaneDbContext>(),
+    sp.GetRequiredService<ILogger<PostgresAgentRunStore>>(),
+    sp.GetRequiredService<ILifecycleGatewayClient>(),
+    sp.GetRequiredService<IOptions<LifecycleOptions>>().Value));
 
 // A lease is what makes Pending -> Starting reachable: the Worker claims one, renews it while it
 // holds the run, and gives it up on shutdown. SPEC §11.3, ADR-0021.
@@ -101,6 +115,23 @@ builder.Services.AddScoped<ICommandDeliveryStore, PostgresCommandDeliveryStore>(
 // A run's durable history: the platform's own record of what happened, read per request with no
 // in-process buffer. The writers in this service append to it in their own transaction. ADR-0011, ADR-0023.
 builder.Services.AddScoped<IAgentEventStore, PostgresAgentEventStore>();
+
+// The deadline reconciler: enforces every run's absolute deadline, drives a stopped run to Finished,
+// and records its cleanup. It is the background pass SPEC §3 ("every attempt has a bounded lifetime")
+// needs, without which a run that reaches Terminating sits there forever. SPEC §11.2, §16.5, ADR-0027.
+builder.Services
+    .AddOptions<ReconcilerOptions>()
+    .Bind(builder.Configuration.GetSection(ReconcilerOptions.SectionName))
+    .Validate(
+        options => options.Interval > TimeSpan.Zero && options.MaxRunsPerPass > 0,
+        "ControlPlane:Reconciler needs a positive Interval and MaxRunsPerPass, or the deadline would never be enforced.")
+    .ValidateOnStart();
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<ReconcilerOptions>>().Value);
+builder.Services.AddScoped<IRunReconcilerStore, PostgresRunReconcilerStore>();
+if (builder.Configuration.GetValue($"{ReconcilerOptions.SectionName}:Enabled", true))
+{
+    builder.Services.AddHostedService<RunReconcilerService>();
+}
 
 var app = builder.Build();
 

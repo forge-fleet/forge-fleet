@@ -43,6 +43,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             run.Property(r => r.State).HasConversion<string>().HasMaxLength(32);
             run.Property(r => r.Outcome).HasConversion<string>().HasMaxLength(32);
             run.Property(r => r.CleanupStatus).HasConversion<string>().HasMaxLength(32);
+            run.Property(r => r.TerminationReason).HasConversion<string>().HasMaxLength(48);
 
             // The concurrency token is a plain long the applier already treats as authoritative,
             // so we guard writes explicitly rather than adding a second, invisible token.

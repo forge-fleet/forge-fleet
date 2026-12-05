@@ -257,6 +257,23 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Claim_RefusesARunWhoseDeadlineHasPassed()
+    {
+        // The reconciler will end an expired run; a claim that served it would start work the platform must
+        // then stop, so the claim filters it out rather than racing the sweep for it. SPEC §3, §11.2.
+        await using var db = await CreateDbContextAsync();
+        var created = await CreatePendingRunAsync(db, "run-expired", Now);
+        var record = await db.AgentRuns.SingleAsync(r => r.RunId == created);
+        record.Deadline = Now.AddSeconds(-1);
+        await db.SaveChangesAsync();
+
+        var store = await CreateStoreAsync();
+        var claim = await store.ClaimAsync("worker-a", Now, default);
+
+        Assert.IsType<LeaseClaim.NothingAvailable>(claim);
+    }
+
+    [Fact]
     public async Task Claim_ForcedEventFailure_LeavesNoLeaseNoTransitionAndNoEpochAdvance()
     {
         await using (var setup = await CreateDbContextAsync())
