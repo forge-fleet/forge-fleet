@@ -1,0 +1,85 @@
+using System.Collections.Frozen;
+
+namespace ForgeFleet.Worker;
+
+/// <summary>
+/// Everything one attempt's workspace must contain, as plain records with no Kubernetes types. The Worker
+/// renders this to API objects and a test asserts it directly, so the security properties are checked
+/// against the model rather than inferred from a manifest (SPEC §16.8, §17 SEC-02, SEC-03, ADR-0028).
+/// </summary>
+/// <remarks>
+/// An immutable value: the template builds one, the reconciler compares it with what exists. Nothing on the
+/// path from a lease to this value takes a size, a label, or a policy from the request, so an attempt cannot
+/// widen its own quota or downgrade Pod Security.
+/// </remarks>
+public sealed record WorkspaceDesiredState
+{
+    /// <summary>The namespace, derived deterministically from the attempt id.</summary>
+    public required string Namespace { get; init; }
+
+    /// <summary>The labels every object carries. Always includes Pod Security <c>restricted</c>.</summary>
+    public required FrozenDictionary<string, string> Labels { get; init; }
+
+    public required WorkspacePvcSpec WorkspacePvc { get; init; }
+    public required WorkspaceQuotaSpec Quota { get; init; }
+    public required WorkspaceLimitRangeSpec LimitRange { get; init; }
+    public required WorkspaceServiceAccountSpec ServiceAccount { get; init; }
+
+    /// <summary>Ingress and egress are both denied by default; the allow policy re-opens exactly two peers.</summary>
+    public required WorkspaceNetworkSpec Network { get; init; }
+
+    private static readonly string[] RequiredPodSecurityLabels =
+    [
+        "pod-security.kubernetes.io/enforce",
+        "pod-security.kubernetes.io/enforce-version",
+        "pod-security.kubernetes.io/audit",
+        "pod-security.kubernetes.io/audit-version",
+        "pod-security.kubernetes.io/warn",
+        "pod-security.kubernetes.io/warn-version",
+    ];
+
+    /// <summary>
+    /// Asserts the model's negative controls before anything is applied: Pod Security is restricted and
+    /// complete, both policy types are present, and an allow list exists. The template is fixed, so failing
+    /// here is a bug rather than a configuration to work around (SPEC §17 SEC-02, SEC-03).
+    /// </summary>
+    public void Validate()
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(Namespace);
+
+        foreach (var (key, value) in Labels)
+        {
+            if (key.StartsWith("pod-security.kubernetes.io/", StringComparison.Ordinal)
+                && value is not WorkspaceLabels.PodSecurityLevel and not "latest")
+            {
+                throw new InvalidOperationException(
+                    $"Pod Security label '{key}' is '{value}', not '{WorkspaceLabels.PodSecurityLevel}'. A template may not downgrade Pod Security. SPEC §17 SEC-02.");
+            }
+        }
+
+        if (RequiredPodSecurityLabels.Any(required => !Labels.ContainsKey(required)))
+        {
+            throw new InvalidOperationException(
+                "A workspace namespace must carry every Pod Security label; a partial set is a silent downgrade. SPEC §17 SEC-02.");
+        }
+
+        if (!Network.PolicyTypes.Contains(NetworkPolicyType.Ingress, StringComparer.Ordinal)
+            || !Network.PolicyTypes.Contains(NetworkPolicyType.Egress, StringComparer.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "A workspace namespace must be default-deny for both ingress and egress. SPEC §17 SEC-03.");
+        }
+
+        if (ServiceAccount.AutomountServiceAccountToken)
+        {
+            throw new InvalidOperationException(
+                "A workspace ServiceAccount must not automount an API token. SPEC §17 SEC-02.");
+        }
+
+        if (Network.AllowedPeers.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "A workspace allow policy must name at least the proxy and DNS peers; an empty allow list would starve the workload. SPEC §17 SEC-03.");
+        }
+    }
+}

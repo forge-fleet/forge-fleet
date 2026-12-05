@@ -2,8 +2,9 @@
 One Namespace per entry under .Values.namespaces, each carrying Pod Security labels.
 
 Only long-lived platform namespaces are declared here. Attempt namespaces are created
-by the Worker at runtime from fixed templates (SPEC §6.1, §12.2) and must never appear
-in this chart — a namespace per workspace in Git would make every attempt a Git change.
+by the Worker at runtime from fixed templates (SPEC §6.1, §16.8; ADR-0028) and must
+never appear in this chart — a namespace per workspace in Git would make every attempt
+a Git change.
 */ -}}
 {{- range $key, $ns := .Values.namespaces }}
 ---

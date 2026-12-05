@@ -326,7 +326,10 @@ Namespace names are generated server-side, one namespace per attempt, for exampl
 `ff-ws-<id>-<attempt>` (the spec's conceptual name is `ws-per-attempt`,
 [SPEC §6.1](../../SPEC.md#61-what-runs-where)). The Worker validates the lease and idempotency key,
 then provisions the namespace, policy, quota, LimitRange, a ServiceAccount without automount, a PVC,
-and connectivity probes. Credentials are issued only after a successful gate. The Workspace API
+and connectivity probes. Credentials are issued only after a successful gate. The create/converge/delete of the namespace, PVC,
+quota, limits, ServiceAccount, and network policies is the Worker's `WorkspaceReconciler`
+([ADR-0028](../adr/0028-worker-workspace-reconciler.md)), and the egress probes in this sequence are not
+built yet. The Workspace API
 authorizes every request against workspace and run identity; names, ports, catalog entries, and
 build options are validated, never passed through as arbitrary PodSpec
 ([SPEC §12.2](../../SPEC.md#122-workspace-api-v1)).
@@ -477,16 +480,18 @@ It is out of scope for this chart and is not simulated.
 
 Implement initially as `BackgroundService`s in the modular Worker process, and split out a separate
 privileged component wherever a trust boundary requires it — especially credential issuance and
-namespace provisioning. The Worker registers, claims, renews, and releases a lease and creates nothing
-([ADR-0021](../adr/0021-lease-lifecycle-and-expiry.md),
-[ADR-0025](../adr/0025-worker-registration-and-readiness.md), [AGENTS.md](../../AGENTS.md)). The
+namespace provisioning. The Worker registers, claims, renews, and releases a lease, and provisions the
+attempt namespace from a fixed template ([ADR-0021](../adr/0021-lease-lifecycle-and-expiry.md),
+[ADR-0025](../adr/0025-worker-registration-and-readiness.md),
+[ADR-0028](../adr/0028-worker-workspace-reconciler.md), [AGENTS.md](../../AGENTS.md)). The
 registration contract `WorkerRegistration` will write into exists ([§12.3](../../SPEC.md#123-control-plane-api--agent-runs));
-the reconciler that *drives* activation from observed state does not.
+the reconciler that *drives* activation from observed state does not. No Job or Supervisor runs in the
+namespace yet.
 
 | Reconciler             | Responsibilities                              |
 | ---------------------- | --------------------------------------------- |
 | WorkerRegistration     | Identity, heartbeat, capabilities, activation — the **contract** exists (`/v1/workers/{id}`), the reconciler does not ([ADR-0025](../adr/0025-worker-registration-and-readiness.md)) |
-| WorkspaceReconciler    | Namespace/PVC/quota lifecycle                 |
+| WorkspaceReconciler    | Namespace/PVC/quota lifecycle — **implemented** for create/converge/delete, fenced by the lease ([ADR-0028](../adr/0028-worker-workspace-reconciler.md)) |
 | AgentRunReconciler     | Jobs, supervision, finalization, cancellation |
 | EgressPolicyReconciler | Desired vs applied ACL and probes             |
 | BuildReconciler        | Build jobs, result digest, deadline           |

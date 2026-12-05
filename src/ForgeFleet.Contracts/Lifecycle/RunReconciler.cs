@@ -38,11 +38,11 @@ public static class RunReconciler
 
         if (run.State is AgentRunState.Finished)
         {
-            // Cleanup is independent of the outcome (SPEC §11.2): a finished run is cleaned once and,
-            // because there is nothing to delete yet, cleanup is a no-op whose success is recorded.
-            return run.CleanupStatus is CleanupStatus.Pending
-                or CleanupStatus.InProgress
-                or CleanupStatus.Failed
+            // Cleanup is the Worker's for a run that was ever provisioned: it holds the cluster
+            // authority, the Control Plane does not (issue #33). A run that never got a workspace has
+            // nothing to delete, so recording success here is honest rather than a stub — and it keeps
+            // a deadline-terminated Pending run from sitting at Pending forever.
+            return run.WorkspaceId is null && run.CleanupStatus is CleanupStatus.Pending
                 ? RunReconciliationAction.Cleanup
                 : RunReconciliationAction.None;
         }

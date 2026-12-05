@@ -72,10 +72,12 @@ public sealed class PostgresRunReconcilerStore(
                 // row over or it would be the stranding this reconciler exists to end.
                 || (r.State == AgentRunState.Finalizing && (r.GraceExpiresAt == null || r.GraceExpiresAt <= now))
                 || r.State == AgentRunState.Terminating
+                // A provisioned run's cleanup belongs to the Worker, which reports each step through
+                // the workspace API; selecting it here would stamp success on resources that still
+                // exist. Only a run that never got a namespace is the Control Plane's to close out.
                 || (r.State == AgentRunState.Finished
-                    && (r.CleanupStatus == CleanupStatus.Pending
-                        || r.CleanupStatus == CleanupStatus.InProgress
-                        || r.CleanupStatus == CleanupStatus.Failed))
+                    && r.WorkspaceId == null
+                    && r.CleanupStatus == CleanupStatus.Pending)
                 || (r.CredentialExpiresAt != null
                     && (r.State == AgentRunState.Terminating
                         || r.State == AgentRunState.Checkpointing
@@ -320,12 +322,12 @@ public sealed class PostgresRunReconcilerStore(
     }
 
     /// <summary>
-    /// Records the cleanup of a finished run: <c>Pending|Failed → InProgress → Succeeded</c> in one step,
-    /// because there is nothing to delete yet and the reclaim is trivially successful. LC-13's failure path
-    /// is representable — <see cref="CleanupTransitions"/> admits <c>InProgress → Failed</c> and
-    /// <c>Failed → InProgress</c> — and a forced-failure test drives it; the reconciler never manufactures a
-    /// failure a real reclaim did not produce. Cleanup is independent of <see cref="AgentRun.Outcome"/>.
-    /// SPEC §11.2, LC-13.
+    /// Records the cleanup of a finished run that was never provisioned: it has no namespace, PVC, or
+    /// quota, so there is nothing to reclaim and <c>Pending → InProgress → Succeeded</c> is the honest
+    /// record. A run that <em>was</em> provisioned is the Worker's to clean, and its
+    /// <c>InProgress</c>/<c>Succeeded</c>/<c>Failed</c> steps arrive through
+    /// <see cref="Cleanup.ICleanupStore"/>, so this method never manufactures a success for resources it
+    /// did not delete. Cleanup is independent of <see cref="AgentRun.Outcome"/>. SPEC §11.2, LC-13.
     /// </summary>
     private static async Task<bool> CleanupAsync(
         AgentRun run,

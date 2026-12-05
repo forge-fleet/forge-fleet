@@ -143,7 +143,7 @@ no kubeconfig, and no provider key — and every external request it makes is fi
 | -------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
 | `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                               |
 | `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.      |
-| `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, pulls and acknowledges commands, drains and deregisters on shutdown.   |
+| `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, provisions the attempt namespace, pulls commands, drains and deregisters. |
 | `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                              |
 | `ForgeFleet.Workspace.Cli` | Cluster        | Agent-facing CLI. *(stub)*                                                                        |
 | `ForgeFleet.Integrations`  | Cloud          | GitHub App JWT → short-lived, allowlisted installation tokens.                                    |
@@ -160,7 +160,7 @@ platform; the table below is the honest snapshot, kept in sync with
 | Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                            |
 | Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed. |
 | LLM Gateway         | **PoC** — non-streaming `POST /v1/chat/completions` proxy, reservations, finalization credential, usage records. No streaming.                                      |
-| Worker              | **PoC** — register → claim → heartbeat → pull → drain → release → deregister. Creates no Job and applies no command.                                                |
+| Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command. |
 | GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                    |
 | Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                              |
 | Deployment          | **P1 foundation only** — Helm namespaces, Pod Security, quotas, default-deny networking, and an asserted egress chart. Nothing is deployed or verified.             |

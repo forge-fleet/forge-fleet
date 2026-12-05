@@ -32,7 +32,8 @@ public sealed class WorkerLoop(
     IWorkerClient workers,
     WorkerControlPlaneOptions options,
     TimeProvider timeProvider,
-    ILogger<WorkerLoop> logger) : BackgroundService
+    ILogger<WorkerLoop> logger,
+    WorkspaceReconciler? workspaces = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -41,13 +42,16 @@ public sealed class WorkerLoop(
             logger.LogInformation("Worker Controller started as {WorkerId}.", options.WorkerId);
         }
 
+        await CheckWorkspaceAuthorityAsync(stoppingToken);
         await RegisterAtStartupAsync(stoppingToken);
 
         // Due at once, so the loop checks the registration before its first claim rather than trusting
         // the startup answer for a whole interval. ADR-0025.
         var nextRegistrationBeat = timeProvider.GetUtcNow();
+        var nextWorkspacePass = timeProvider.GetUtcNow();
         WorkerLease? held = null;
         var cursor = 0L;
+        var authorityDenied = false;
 
         try
         {
@@ -73,6 +77,15 @@ public sealed class WorkerLoop(
                     nextRegistrationBeat = timeProvider.GetUtcNow() + options.HeartbeatInterval;
                 }
 
+                // Reclaiming a finished run's namespace is independent of holding a lease: an idle Worker
+                // still has cleanup work waiting, and holding reclaim behind a claim would let finished
+                // namespaces accumulate while the queue is empty. SPEC §11.2, LC-13.
+                if (workspaces is not null && timeProvider.GetUtcNow() >= nextWorkspacePass)
+                {
+                    await DrainCleanupAsync(stoppingToken);
+                    nextWorkspacePass = timeProvider.GetUtcNow() + workspaces.ReconcileInterval;
+                }
+
                 if (held is null)
                 {
                     held = await TryClaimAsync(stoppingToken);
@@ -81,6 +94,26 @@ public sealed class WorkerLoop(
                     // Plane decides what is still deliverable; a completed command is never repeated
                     // even when the cursor goes back to zero. SPEC §16.4.
                     cursor = 0;
+
+                    if (held is not null && workspaces is not null)
+                    {
+                        // Provision before treating the run as usable: a run whose namespace does not
+                        // exist has nowhere for its Job to run, and recording it only after the workspace
+                        // is applied is what keeps WorkspaceId truthful. SPEC §16.8, ADR-0028.
+                        var provision = await ProvisionWorkspaceAsync(held, stoppingToken);
+                        if (provision is ProvisionDecision.Drop)
+                        {
+                            held = null;
+                        }
+                        else if (provision is ProvisionDecision.FailClosed)
+                        {
+                            authorityDenied = true;
+                            await ReleaseAsync(held);
+                            held = null;
+                            break;
+                        }
+                    }
+
                     continue;
                 }
 
@@ -88,6 +121,28 @@ public sealed class WorkerLoop(
                 if (held is null)
                 {
                     continue;
+                }
+
+                if (workspaces is not null)
+                {
+                    // Converge the held run's namespace on every pass, not only when due: a run this Worker
+                    // claimed must have its workspace before commands are accepted, and re-applying is a
+                    // converging no-op once it exists. A fenced answer ends the hold exactly as a fenced
+                    // pull would. SPEC §16.8, ADR-0028.
+                    var converged = await ProvisionWorkspaceAsync(held, stoppingToken);
+                    if (converged is ProvisionDecision.Drop)
+                    {
+                        held = null;
+                        continue;
+                    }
+
+                    if (converged is ProvisionDecision.FailClosed)
+                    {
+                        authorityDenied = true;
+                        await ReleaseAsync(held);
+                        held = null;
+                        break;
+                    }
                 }
 
                 var (nextHeld, nextCursor) = await PollCommandsAsync(held, cursor, stoppingToken);
@@ -101,7 +156,31 @@ public sealed class WorkerLoop(
         }
         finally
         {
-            await ShutdownAsync(held);
+            await ShutdownAsync(held, authorityDenied);
+        }
+    }
+
+    /// <summary>
+    /// Stops the Worker when the cluster denies it the authority to manage attempt namespaces, before it
+    /// registers or claims anything. A Worker that looked healthy but could not provision would hold runs it
+    /// cannot start, and the alternative — falling back to another namespace — is the substitution the spec
+    /// forbids. SPEC §19, ADR-0028.
+    /// </summary>
+    private async Task CheckWorkspaceAuthorityAsync(CancellationToken stoppingToken)
+    {
+        if (workspaces is null)
+        {
+            return;
+        }
+
+        var refusal = await workspaces.CheckAuthorityAsync(stoppingToken);
+        if (refusal is not null)
+        {
+            logger.LogCritical(
+                "Workspace provisioning is enabled but the cluster will not let this Worker provision: {Refusal}. Refusing to start; it must not fall back to another namespace (SPEC §19, ADR-0028).",
+                refusal);
+            throw new InvalidOperationException(
+                $"Worker '{options.WorkerId}' cannot provision attempt workspaces: {refusal} It must not start and pretend to take work (SPEC §19, ADR-0028).");
         }
     }
 
@@ -180,13 +259,114 @@ public sealed class WorkerLoop(
         return RegistrationBeatOutcome.Ready;
     }
 
+    private enum ProvisionDecision
+    {
+        Keep,
+        Drop,
+        FailClosed,
+    }
+
+    /// <summary>
+    /// Provisions or converges the held run's workspace, mapping the reconciler's outcome onto what the loop
+    /// must do with the lease. A fenced answer is "drop the lease", not an exception: it is the ordinary case
+    /// the fence exists for. An authority denial is "fail closed" — the loop stops rather than falling back to
+    /// another namespace (SPEC §11.3, §19, ADR-0028).
+    /// </summary>
+    private async Task<ProvisionDecision> ProvisionWorkspaceAsync(
+        WorkerLease held,
+        CancellationToken stoppingToken)
+    {
+        var fence = LeaseFence(held, stoppingToken);
+        var outcome = await workspaces!.EnsureAsync(held, fence, stoppingToken);
+
+        switch (outcome)
+        {
+            case WorkspaceProvisionOutcome.Provisioned or WorkspaceProvisionOutcome.Unrecorded:
+                // Unrecorded still means the namespace exists; the next pass records it. The loop keeps the
+                // lease so it can keep converging rather than giving up a run it provisioned.
+                return ProvisionDecision.Keep;
+
+            case WorkspaceProvisionOutcome.Fenced:
+                logger.LogWarning(
+                    "Lost run {RunId} while provisioning its workspace; dropping the lease.",
+                    held.RunId);
+                return ProvisionDecision.Drop;
+
+            case WorkspaceProvisionOutcome.AuthorityDenied:
+                return ProvisionDecision.FailClosed;
+
+            case WorkspaceProvisionOutcome.Retry:
+                // A transient cluster failure: keep the lease and retry next pass, exactly as an unreachable
+                // Control Plane during a pull leaves the hold in place. SPEC §19 LC-09.
+                return ProvisionDecision.Keep;
+
+            default:
+                throw new InvalidOperationException($"Unhandled workspace outcome {outcome}.");
+        }
+    }
+
+    /// <summary>
+    /// The fence between the workspace apply and the record: a lease heartbeat. The Control Plane decides with
+    /// <c>Lease.CheckWrite</c> whether the epoch is still current, so the two sides cannot disagree about who
+    /// holds the run. A fenced or unconfirmed beat is reported as "no longer held" — the safe direction for a
+    /// mutation that is about to be recorded. SPEC §11.3.
+    /// </summary>
+    private WorkspaceFence LeaseFence(WorkerLease held, CancellationToken stoppingToken) =>
+        async _ =>
+        {
+            if (stoppingToken.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            var (outcome, _) = await leases.HeartbeatAsync(held, stoppingToken);
+            return outcome is LeaseCallOutcome.Accepted;
+        };
+
+    /// <summary>
+    /// Reclaims finished runs' namespaces, bounded per pass. A failure is logged and left for the next pass: the
+    /// run keeps its outcome and its Failed cleanup status, and the reconciler retries, which is LC-13's retry
+    /// path rather than an error that ends the loop. SPEC §11.2, LC-13.
+    /// </summary>
+    private async Task DrainCleanupAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await workspaces!.CleanupAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Workspace cleanup pass failed; the next pass retries. SPEC §11.2, LC-13.");
+        }
+    }
+
+    /// <summary>
+    /// Releases a lease the loop is abandoning, using a token that cannot cancel so a stopping Worker does not
+    /// leave a live lease behind. SPEC §11.3, §19.
+    /// </summary>
+    private async Task ReleaseAsync(WorkerLease held) =>
+        await leases.ReleaseAsync(held, CancellationToken.None);
+
     /// <summary>
     /// Marks the Worker draining, gives up any lease, then deregisters — with a token that cannot
     /// cancel, so a stopping Worker does not leave a live lease or a ready registration behind.
     /// SPEC §11.3, §19, ADR-0025.
     /// </summary>
-    private async Task ShutdownAsync(WorkerLease? held)
+    private async Task ShutdownAsync(WorkerLease? held, bool authorityDenied)
     {
+        // A Worker that was refused authority reports Draining like any other shutdown, but it stops for a
+        // different reason: it could not provision, so it takes no new work until an operator restores its
+        // permission. The log says which, so an alert keyed on the two is not fooled. SPEC §19, ADR-0028.
+        if (authorityDenied)
+        {
+            logger.LogError(
+                "Stopping because the cluster denied this Worker the authority to manage attempt namespaces. It must not fall back to another namespace; restore its RBAC and restart. SPEC §19, ADR-0028.");
+        }
+
         await workers.RegisterAsync(WorkerState.Draining, CancellationToken.None);
 
         if (held is not null)
