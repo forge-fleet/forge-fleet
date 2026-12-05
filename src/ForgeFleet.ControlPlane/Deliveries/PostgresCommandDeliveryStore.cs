@@ -107,23 +107,25 @@ public sealed class PostgresCommandDeliveryStore(
         if (candidates.Count > 0)
         {
             var existing = await ExistingDeliveriesAsync(request, candidates, cancellationToken);
+            var handOverContext = new HandOverContext(
+                request,
+                existing,
+                delivered,
+                run,
+                now,
+                cancellationToken);
 
             foreach (var candidate in candidates)
             {
                 eventSequence = await HandOverAsync(
-                    request,
+                    handOverContext,
                     candidate,
-                    existing,
-                    delivered,
-                    run,
-                    now,
-                    eventSequence,
-                    cancellationToken);
+                    eventSequence);
 
                 // The cursor advances past a command only once this grant has delivered it, so a
                 // command that could not be handed over is offered again next poll instead of being
                 // skipped forever. SPEC §16.4.
-                if (existing.TryGetValue(candidate.CommandId, out var row)
+                if (handOverContext.Existing.TryGetValue(candidate.CommandId, out var row)
                     && row.LeaseEpoch == request.LeaseEpoch
                     && row.Status == CommandDeliveryStatus.Delivered)
                 {
@@ -332,23 +334,17 @@ public sealed class PostgresCommandDeliveryStore(
     /// decorative. SPEC §16.4.
     /// </summary>
     /// <remarks>
-    /// Synchronous by design: it mutates tracked entities and stages an event row, and the single
-    /// <c>SaveChangesAsync</c> at the end of <see cref="PullAsync"/> is what commits them. An
-    /// <c>async</c> signature here would promise I/O that never happens, and would force a
-    /// <see cref="CancellationToken"/> the method has no use for.
+    /// The first delivery of a finalization command awaits Gateway credential minting and passes
+    /// through the pull's <see cref="CancellationToken"/>. Entity changes and event rows are still
+    /// committed together by the single <c>SaveChangesAsync</c> at the end of <see cref="PullAsync"/>.
     /// </remarks>
     private async Task<long> HandOverAsync(
-        CommandPullRequest request,
+        HandOverContext context,
         CommandRecord candidate,
-        Dictionary<string, CommandDeliveryRecord> existing,
-        List<PulledCommand> delivered,
-        AgentRunRecord run,
-        DateTimeOffset now,
-        long eventSequence,
-        CancellationToken cancellationToken)
+        long eventSequence)
     {
         var command = candidate.ToDomain();
-        existing.TryGetValue(candidate.CommandId, out var record);
+        context.Existing.TryGetValue(candidate.CommandId, out var record);
 
         if (record is null)
         {
@@ -356,13 +352,13 @@ public sealed class PostgresCommandDeliveryStore(
             {
                 CommandId = candidate.CommandId,
                 RunId = candidate.RunId,
-                LeaseEpoch = request.LeaseEpoch,
+                LeaseEpoch = context.Request.LeaseEpoch,
                 Status = CommandDeliveryStatus.Accepted,
                 Attempt = 0,
             };
 
             db.CommandDeliveries.Add(record);
-            existing[candidate.CommandId] = record;
+            context.Existing[candidate.CommandId] = record;
         }
 
         var delivery = record.ToDomain();
@@ -370,12 +366,12 @@ public sealed class PostgresCommandDeliveryStore(
         // The submitter's window is enforced on every hand-over, not only the first. A command past
         // its ExpiresAt is reported Expired and never delivered again, so a window cannot be outlived
         // by a redelivery loop. SPEC §16.4.
-        if (command.IsExpired(now))
+        if (command.IsExpired(context.Now))
         {
-            if (delivery.TryAdvance(CommandDeliveryStatus.Expired, now))
+            if (delivery.TryAdvance(CommandDeliveryStatus.Expired, context.Now))
             {
                 record.Apply(delivery);
-                WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now, ref eventSequence);
+                WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, context.Request.LeaseId, delivery, context.Now, ref eventSequence);
             }
 
             return eventSequence;
@@ -385,7 +381,7 @@ public sealed class PostgresCommandDeliveryStore(
         // it, which is the at-least-once behaviour SPEC §16.4 names and never exactly-once. A row in a
         // state no hand-over may leave — Acknowledged, which the worker already has and owes an
         // outcome for — is skipped rather than forced.
-        if (!delivery.TryAdvance(CommandDeliveryStatus.Delivered, now))
+        if (!delivery.TryAdvance(CommandDeliveryStatus.Delivered, context.Now))
         {
             return eventSequence;
         }
@@ -396,12 +392,12 @@ public sealed class PostgresCommandDeliveryStore(
             try
             {
                 finalizationCredential = await gateway.MintAsync(
-                    run.AttemptId,
+                    context.Run.AttemptId,
                     GrantScope.Finalization,
-                    cancellationToken);
+                    context.CancellationToken);
             }
             catch (Exception ex) when (ex is HttpRequestException
-                || ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+                || ex is TaskCanceledException && !context.CancellationToken.IsCancellationRequested)
             {
                 throw new LifecycleGatewayUnavailableException(
                     "The LLM Gateway could not mint the finalization credential for Worker delivery.",
@@ -416,18 +412,26 @@ public sealed class PostgresCommandDeliveryStore(
 
             // Metadata is safe to persist; the opaque token is carried only by this response and
             // never copied to a run, command, or event row.
-            run.CredentialExpiresAt = finalizationCredential.ExpiresAt;
-            run.CredentialRequestLimit = finalizationCredential.RequestLimit;
-            run.CredentialMaxConcurrentRequests = finalizationCredential.MaxConcurrentRequests;
-            run.CredentialInputTokenLimit = finalizationCredential.InputTokenLimit;
-            run.CredentialOutputTokenLimit = finalizationCredential.OutputTokenLimit;
+            context.Run.CredentialExpiresAt = finalizationCredential.ExpiresAt;
+            context.Run.CredentialRequestLimit = finalizationCredential.RequestLimit;
+            context.Run.CredentialMaxConcurrentRequests = finalizationCredential.MaxConcurrentRequests;
+            context.Run.CredentialInputTokenLimit = finalizationCredential.InputTokenLimit;
+            context.Run.CredentialOutputTokenLimit = finalizationCredential.OutputTokenLimit;
         }
 
         record.Apply(delivery);
-        WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, request.LeaseId, delivery, now, ref eventSequence);
-        delivered.Add(new PulledCommand(command, delivery, finalizationCredential));
+        WriteDeliveryEvent(candidate.CommandId, candidate.RunId, candidate.Sequence, context.Request.LeaseId, delivery, context.Now, ref eventSequence);
+        context.Delivered.Add(new PulledCommand(command, delivery, finalizationCredential));
         return eventSequence;
     }
+
+    private sealed record HandOverContext(
+        CommandPullRequest Request,
+        Dictionary<string, CommandDeliveryRecord> Existing,
+        List<PulledCommand> Delivered,
+        AgentRunRecord Run,
+        DateTimeOffset Now,
+        CancellationToken CancellationToken);
 
     /// <summary>
     /// Writes the event for one delivery transition in the same transaction as the row. The caller
