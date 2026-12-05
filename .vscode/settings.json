@@ -18,6 +18,7 @@
     "CKPT",
     "coredump",
     "crds",
+    "creds",
     "daddr",
     "daemonless",
     "daemonset",
