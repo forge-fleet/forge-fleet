@@ -101,7 +101,7 @@ so the next poll retries the first delivery and re-mints. A retry that mints a s
 credential supersedes the first — the Gateway withdraws the attempt's earlier finalization credential and
 recomputes the attempt-wide request ceiling from the **live** credentials only — so a re-mint never
 compounds the ceiling ([`PostgresGrantStore.RegisterAsync`](../../src/ForgeFleet.LlmGateway/Persistence/PostgresGrantStore.cs));
-`RemintedFinalizationCredentialDoesNotCompoundTheRequestCeiling` fails without it.
+`RepeatedFinalizationMintDoesNotCompoundTheRequestCeiling` fails without it.
 
 ### Revocation follows the transition, and only a real revoke emits an event
 
@@ -232,7 +232,7 @@ without a second Gateway call.
   — a failed revoke persists neither the command nor the successful event.
 - `FinalizationCredentialIsDeliveredOnceAndNeverPersistedOrLogged` — the first pull carries the token, a
   retry carries none, the Gateway is minted exactly once, and no persisted row or event contains the
-  token string. `PostgresGrantStoreTests.RemintedFinalizationCredentialDoesNotCompoundTheRequestCeiling` —
+  token string. `PostgresGrantStoreTests.RepeatedFinalizationMintDoesNotCompoundTheRequestCeiling` —
   a re-mint supersedes the earlier finalization credential, so the attempt-wide request ceiling does not
   grow.
 - `FinalizeSupersededByKill_IsNotDelivered_AndMintsNoCredential` — the stale `Finalize` is `Superseded`

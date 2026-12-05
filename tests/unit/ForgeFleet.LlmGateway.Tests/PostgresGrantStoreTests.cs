@@ -192,7 +192,7 @@ public sealed class PostgresGrantStoreTests(PostgresGrantFixture fixture) : IAsy
     }
 
     [Fact]
-    public async Task RemintedFinalizationCredentialDoesNotCompoundTheRequestCeiling()
+    public async Task RepeatedFinalizationMintDoesNotCompoundTheRequestCeiling()
     {
         // A pull that retries after its delivery commit collided mints a second finalization credential.
         // The earlier one is superseded and stops counting, so the attempt-wide request ceiling stays
