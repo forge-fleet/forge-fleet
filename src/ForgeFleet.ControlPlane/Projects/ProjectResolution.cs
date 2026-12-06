@@ -1,5 +1,3 @@
-using Microsoft.AspNetCore.Http;
-
 namespace ForgeFleet.ControlPlane.Projects;
 
 /// <summary>
@@ -18,8 +16,4 @@ public abstract record ProjectResolution
 
     /// <summary>The refusal to return to the caller.</summary>
     public sealed record Refused(IResult Refusal) : ProjectResolution;
-
-    public static ProjectResolution Resolve(long projectId) => new Resolved(projectId);
-
-    public static ProjectResolution Reject(IResult refusal) => new Refused(refusal);
 }

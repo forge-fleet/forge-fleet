@@ -23,7 +23,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     public Task DisposeAsync() => Task.CompletedTask;
 
     private ControlPlaneFactory FactoryFor(long project, string owner) =>
-        new(fixture.ConnectionString, subject: owner, project: project, seedProject: false);
+        new(fixture.ConnectionString, subject: owner, scoping: ProjectScopingOptions.For(project, owner));
 
     [Fact]
     public async Task TwoProjects_WithTwoOwners_CanBeCreated_AndEachReadsOnlyItsOwnRun()
@@ -32,10 +32,10 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         // another run" expressible at all. SPEC §20.2 (LC-08). Project creation needs no project claim;
         // runs do, so the owners' tokens are built once each project's id is known.
         using var bootstrapA = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
         using var bootstrapAClient = bootstrapA.CreateClient();
         using var bootstrapB = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-b", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-b", scoping: ProjectScopingOptions.NoClaim);
         using var bootstrapBClient = bootstrapB.CreateClient();
 
         var projectA = await CreateProjectAsync(bootstrapAClient);
@@ -77,14 +77,14 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     public async Task TokenWithNoProjectClaim_Is403_RatherThanDefaulted()
     {
         using var owner = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
         using var ownerClient = owner.CreateClient();
         await CreateProjectAsync(ownerClient);
 
         // A token issued before projects existed names none. Defaulting it into some project would file
         // one caller's run under another's visibility, so it is refused. ADR-0030.
         using var noClaim = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
         using var client = noClaim.CreateClient();
 
         var response = await PostRunAsync(client);
@@ -99,10 +99,10 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         // A's attempt id must not receive A's run — with the key it is a cross-tenant leak, with a fresh
         // key it is an existence oracle. Both answers are the same 409 a duplicate gets. ADR-0030.
         using var bootstrapA = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
         using var bootstrapAClient = bootstrapA.CreateClient();
         using var bootstrapB = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-b", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-b", scoping: ProjectScopingOptions.NoClaim);
         using var bootstrapBClient = bootstrapB.CreateClient();
 
         var projectA = await CreateProjectAsync(bootstrapAClient);
@@ -130,7 +130,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     public async Task TokenNamingTwoProjects_Is403_RatherThanPickingOne()
     {
         using var owner = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
         using var ownerClient = owner.CreateClient();
         var projectA = await CreateProjectAsync(ownerClient);
 
@@ -139,9 +139,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         using var ambiguous = new ControlPlaneFactory(
             fixture.ConnectionString,
             subject: "owner-a",
-            project: projectA,
-            seedProject: false,
-            extraProjectClaims: ["999999"]);
+            scoping: ProjectScopingOptions.For(projectA) with { ExtraClaims = ["999999"] });
         using var client = ambiguous.CreateClient();
 
         Assert.Equal(HttpStatusCode.Forbidden, (await PostRunAsync(client)).StatusCode);
@@ -151,14 +149,14 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     public async Task TokenNamingAnotherActorsProject_Is403()
     {
         using var owner = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
         using var ownerClient = owner.CreateClient();
         var projectA = await CreateProjectAsync(ownerClient);
 
         // The claim is a request; ownership is what grants it. An actor naming a project it does not own
         // learns the same 403 an unknown project gets. SPEC §9.1.
         using var impostor = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-b", project: projectA, seedProject: false);
+            fixture.ConnectionString, subject: "owner-b", scoping: ProjectScopingOptions.For(projectA));
         using var client = impostor.CreateClient();
 
         Assert.Equal(HttpStatusCode.Forbidden, (await PostRunAsync(client)).StatusCode);
@@ -168,7 +166,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     public async Task TokenNamingAnUnknownProject_Is403()
     {
         using var factory = new ControlPlaneFactory(
-            fixture.ConnectionString, subject: "owner-a", project: 987_654, seedProject: false);
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.For(987_654));
         using var client = factory.CreateClient();
 
         Assert.Equal(HttpStatusCode.Forbidden, (await PostRunAsync(client)).StatusCode);
