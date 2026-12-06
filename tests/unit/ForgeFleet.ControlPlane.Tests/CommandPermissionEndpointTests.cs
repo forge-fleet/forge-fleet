@@ -209,6 +209,11 @@ public sealed class CommandPermissionEndpointTests(PostgresFixture fixture)
 
         var modes = delivery["modes"]!.AsObject();
         Assert.Equal(Enum.GetValues<DeliveryMode>().Length, modes.Count);
+        // The keys are the mode names, like every other enum on this API, so a client branches on
+        // "Immediate" rather than on an ordinal it would have to map back.
+        Assert.Equal(
+            Enum.GetValues<DeliveryMode>().Select(mode => mode.ToString()).ToHashSet(),
+            modes.Select(pair => pair.Key).ToHashSet());
         // Every mode is explicitly unknown, never true and never a silent default. LC-02, §16.3.
         Assert.All(modes, pair => Assert.Null(pair.Value));
     }

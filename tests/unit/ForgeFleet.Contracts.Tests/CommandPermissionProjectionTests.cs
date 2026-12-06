@@ -213,11 +213,25 @@ public sealed class CommandPermissionProjectionTests
     [InlineData(AgentCommandType.ExtendBudget, CommandConfirmation.Required)]
     [InlineData(AgentCommandType.Steer, CommandConfirmation.NotRequired)]
     [InlineData(AgentCommandType.RequestStatus, CommandConfirmation.NotRequired)]
+    [InlineData(AgentCommandType.Pause, CommandConfirmation.NotRequired)]
+    [InlineData(AgentCommandType.Resume, CommandConfirmation.NotRequired)]
+    [InlineData(AgentCommandType.Checkpoint, CommandConfirmation.NotRequired)]
     public void Confirmation_IsData_WithTheKillIncidentExemption(
         AgentCommandType type,
         CommandConfirmation expected)
     {
         Assert.Equal(expected, CommandPermissionProjection.ConfirmationFor(type));
+    }
+
+    [Fact]
+    public void Confirmation_DefaultsToRequired_ForATypeWithNoPolicy()
+    {
+        // The arm exists for the day a command type ships without an entry: it must be treated as
+        // consequential, never silently safe. A value outside the enum models that type without
+        // inventing a contract member, so flipping the default to NotRequired fails here.
+        Assert.Equal(
+            CommandConfirmation.Required,
+            CommandPermissionProjection.ConfirmationFor((AgentCommandType)int.MaxValue));
     }
 
     [Fact]
