@@ -16,13 +16,17 @@ spends 5–10× the output tokens for the same result.
 
 1. Read the issue, then only the files the change touches. Retrieve SPEC sections by heading
    (`grep -n '^## 11' SPEC.md`), not by reading the whole file.
-2. Write the design as at most three bullets, in chat, before editing. If a real decision
+2. **Stop reading at eight files.** If you have opened eight and edited none, stop and write the
+   design with what you have; the first build or test run names the file you missed. Do not read
+   another issue, another feature's test class, or an ADR index — a sibling task is not context.
+   Read a file once: `cat` and then `view` of the same path is a wasted read.
+3. Write the design as at most three bullets, in chat, before editing. If a real decision
    remains, state your choice in one sentence and proceed.
-3. **Then edit.** Do not return to reading after the first edit unless a test or compiler
+4. **Then edit.** Do not return to reading after the first edit unless a test or compiler
    failure points at a specific file.
-4. Run `dotnet build ForgeFleet.sln -warnaserror` and the narrowest `dotnet test` filter that
+5. Run `dotnet build ForgeFleet.sln -warnaserror` and the narrowest `dotnet test` filter that
    covers your change. Fix what you broke; leave unrelated failures alone.
-5. Report: files changed, the SPEC requirement each change serves, and the exact commands you
+6. Report: files changed, the SPEC requirement each change serves, and the exact commands you
    ran with their result. Say plainly if something is unverified. When you open the pull request,
    write its body from [the template](../pull_request_template.md): every criterion mapped to the
    test that proves it, the gate output pasted, and the excluded parts stated.
