@@ -18,7 +18,10 @@ public sealed class AuditEventRecord
     /// </summary>
     public long? ProjectId { get; set; }
 
-    /// <summary>The authenticated actor, or <see langword="null"/> when the caller was anonymous.</summary>
+    /// <summary>
+    /// The authenticated actor. An unauthenticated caller is challenged `401` before any decision and
+    /// writes no row, so every writer supplies this (ADR-0034).
+    /// </summary>
     public string? ActorId { get; set; }
 
     /// <summary>The capability the action required, or <see langword="null"/> when no policy was mapped.</summary>

@@ -74,7 +74,10 @@ therefore "every capability refusal is audited, and so is every allow that persi
 allow paths persist nothing and write no row: a capability-gated read, a command replayed from a stored
 idempotency key (`ReplayCommandAsync`), and a command the applier answers `409`
 (`CommandApplyResult.Conflict`). A `403` that is not a capability decision — the project-claim refusal of
-[ADR-0030](0030-project-binding-and-scoped-run-reads.md) — is not audited.
+[ADR-0030](0030-project-binding-and-scoped-run-reads.md) — is not audited. Neither is an **anonymous**
+attempt: the command gate and the authorization pipeline answer a `401` (or a challenge) before any
+decision is made, so there is no verdict to record and the trail never holds an anonymous row. That is
+why every writer supplies an `ActorId`.
 
 A command a caller *is* authorized to submit but aimed at a run in another project passes the capability
 gate and is answered `RunNotFound` (`404`, [ADR-0030](0030-project-binding-and-scoped-run-reads.md)) by
