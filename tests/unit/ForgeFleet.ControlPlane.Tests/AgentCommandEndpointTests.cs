@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Json;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -123,15 +123,165 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task ExtendBudget_Is422_WhenTheCallerLacksBudgetCapability()
+    public async Task ExtendBudget_Is403_WhenTheCallerLacksBudgetCapability_AndTheHandlerNeverRuns()
     {
-        var response = await _client.PostAsync(
+        // A missing capability is an authorization decision, so it is refused 403 by the pipeline rather
+        // than 422 by the handler. SPEC §9.1, §12.3, LC-08, ADR-0031 (superseding ADR-0026's 422).
+        using var noBudgetFactory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.Steer]);
+        using var client = noBudgetFactory.CreateClient();
+
+        var response = await client.PostAsync(
             $"/v1/agent-runs/{RunId}/commands",
             Json(new { type = "ExtendBudget", idempotencyKey = "budget-1", expectedRunVersion = SeededRunVersion }));
 
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("BudgetCapabilityRequired", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("CapabilityRequired", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("budget", problem["capability"]!.GetValue<string>());
+
+        // The refusal happened before the handler: nothing was persisted and the run did not move.
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
+        Assert.Equal(
+            SeededRunVersion,
+            (await db.AgentRuns.SingleAsync(r => r.RunId == RunId)).Version);
+    }
+
+    [Fact]
+    public async Task Kill_Is403_WhenTheCallerLacksKillCapability()
+    {
+        using var noKillFactory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.Steer]);
+        using var client = noKillFactory.CreateClient();
+
+        var response = await client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { type = "Kill", idempotencyKey = "kill-1", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("kill", problem!["capability"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task TokenWithoutAnyCapabilityClaim_Is403_RatherThanAnonymousAccess()
+    {
+        using var noCapabilitiesFactory = new ControlPlaneFactory(fixture.ConnectionString, capabilities: []);
+        using var client = noCapabilitiesFactory.CreateClient();
+
+        var response = await client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(Steer(SeededRunVersion)));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CommandTypeWithNoPolicyMapping_Is403_FailsClosed()
+    {
+        // A command type added to the contract without a policy must not inherit anonymous access. The
+        // substitute policy maps nothing, which is the state a missing mapping produces. SPEC §9.1, ADR-0031.
+        using var unmappedFactory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            commandPolicy: new UnmappedCommandCapabilityPolicy());
+        using var client = unmappedFactory.CreateClient();
+
+        var response = await client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(Steer(SeededRunVersion)));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("CapabilityPolicyMissing", problem!["reason"]!.GetValue<string>());
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task UndefinedCommandType_Is403_NotAStateRejection()
+    {
+        // An out-of-range enum value is not a command this build can authorize, so it is refused by the
+        // pipeline instead of reaching the applier as a state error. SPEC §9.1, §16.3, ADR-0031.
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { type = 9999, idempotencyKey = "bogus-type", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("CapabilityPolicyMissing", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task BodyWithNoContentLength_IsStillRead_AndAuthorized()
+    {
+        // A chunked request has ContentLength == null. The middleware must not treat that as "no body"
+        // and skip the capability check, nor throw when it reads the stream. A token without `budget`
+        // proves the check ran: an unread body would have let ExtendBudget through to the handler.
+        // SPEC §9.1, ADR-0031.
+        using var noBudgetFactory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.Steer]);
+        using var client = noBudgetFactory.CreateClient();
+
+        var content = new ChunkedJsonContent(JsonSerializer.Serialize(new
+        {
+            type = "ExtendBudget",
+            expectedRunVersion = SeededRunVersion,
+            inputTokenLimit = 1,
+            outputTokenLimit = 1,
+            requestLimit = 1,
+            maxConcurrentRequests = 1,
+        }));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{RunId}/commands")
+        {
+            Content = content,
+        };
+        request.Headers.Add("Idempotency-Key", "chunked-key");
+        request.Headers.TransferEncodingChunked = true;
+
+        var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("CapabilityRequired", problem!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task EmptyChunkedBody_Is400_Not500()
+    {
+        // An empty body with no Content-Length reaches the parser rather than the ContentLength == 0
+        // short-circuit; the parse failure must be an ordinary 400, not an unhandled 500. SPEC §16.3.
+        var content = new ChunkedJsonContent(string.Empty);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{RunId}/commands")
+        {
+            Content = content,
+        };
+        request.Headers.Add("Idempotency-Key", "empty-chunked");
+        request.Headers.TransferEncodingChunked = true;
+
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task BodyThatIsNotJson_IsRefusedByTheEndpoint_Not500()
+    {
+        // The middleware cannot parse a malformed body, so it leaves the answer to the endpoint, which
+        // reports the malformed request as a 400 rather than a 500. SPEC §16.3, ADR-0031.
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{RunId}/commands")
+        {
+            Content = new StringContent("{ not json", Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("Idempotency-Key", "malformed-key");
+
+        var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]

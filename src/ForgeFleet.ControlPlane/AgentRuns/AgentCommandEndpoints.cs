@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
 
@@ -17,7 +18,8 @@ public static class AgentCommandEndpoints
 
     public static IEndpointRouteBuilder MapAgentRunCommandEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapPost("/v1/agent-runs/{runId}/commands", SubmitCommandAsync);
+        endpoints.MapPost("/v1/agent-runs/{runId}/commands", SubmitCommandAsync)
+            .WithMetadata(RequireCommandCapabilityMetadata.Instance);
         return endpoints;
     }
 
@@ -26,13 +28,11 @@ public static class AgentCommandEndpoints
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         SubmitCommandRequest? request,
         ClaimsPrincipal user,
-        IAgentRunStore store,
-        IProjectStore projects,
-        TimeProvider timeProvider,
+        [FromServices] CommandSubmissionServices services,
         CancellationToken cancellationToken)
     {
-        // The actor comes from the authenticated identity, never from the body. Refusing
-        // anonymous callers keeps command authority tied to validated authentication. SPEC §9.1.
+        // The actor comes from the authenticated identity, never from the body. Refusing anonymous
+        // callers keeps command authority tied to validated authentication. SPEC §9.1.
         if (OperatorIdentity.ActorIdOf(user) is not { } actorId)
         {
             return Results.Problem(
@@ -46,16 +46,19 @@ public static class AgentCommandEndpoints
             return Invalid("A command body is required.");
         }
 
-        if (request.UnknownFields is { Count: > 0 } unknown)
+        var body = ValidateBody(request);
+        if (body is not CommandBody.Valid validated)
         {
-            // Silently dropping these would let a client believe it set its own actor, command id,
-            // or sequence. SPEC §9.1.
-            return Invalid($"Unsupported command field(s): {string.Join(", ", unknown.Keys)}.");
+            return body switch
+            {
+                CommandBody.Refused refused => refused.Refusal,
+                _ => throw new InvalidOperationException($"Unhandled command body {body.GetType().Name}."),
+            };
         }
 
         // The command's run must be in the caller's project: a Steer aimed at another project's run is
         // reported RunNotFound, not applied. This is the same boundary the read side uses. ADR-0030.
-        var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
+        var resolution = await ProjectIdentity.ResolveAsync(user, services.Projects, cancellationToken);
         if (resolution is not ProjectResolution.Resolved project)
         {
             return resolution switch
@@ -65,54 +68,12 @@ public static class AgentCommandEndpoints
             };
         }
 
-        if (request.Type is not { } type)
-        {
-            return Invalid("A command 'type' is required.");
-        }
-
         if (ResolveIdempotencyKey(idempotencyKey, request.IdempotencyKey, out var resolvedKey) is { } keyRefusal)
         {
             return keyRefusal;
         }
 
-        // A grace period is a duration the server must be able to apply; a zero or negative one would make
-        // the bounded finalization unbounded (or negative), and the pure contract rejects it deep inside the
-        // store as an unhandled fault. Reject it here as the 400 it is, before anything is persisted.
-        // SPEC §12.3, §16.3, §16.5.
-        if (request.GracePeriodSeconds is <= 0)
-        {
-            return Invalid("'gracePeriodSeconds' must be positive; omit it to use the server's default.");
-        }
-
-        var now = timeProvider.GetUtcNow();
-        BudgetExtension? budgetExtension = null;
-        if (type == AgentCommandType.ExtendBudget)
-        {
-            if (!OperatorIdentity.HasCapability(user, "budget"))
-            {
-                return Rejected(
-                    StatusCodes.Status422UnprocessableEntity,
-                    "Command rejected",
-                    "ExtendBudget requires the budget capability.",
-                    new CommandAcceptance(0, runId, new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState), 0),
-                    "BudgetCapabilityRequired");
-            }
-
-            if (request.InputTokenLimit is null
-                || request.OutputTokenLimit is null
-                || request.RequestLimit is null
-                || request.MaxConcurrentRequests is null)
-            {
-                return Invalid("ExtendBudget requires inputTokenLimit, outputTokenLimit, requestLimit, and maxConcurrentRequests.");
-            }
-
-            budgetExtension = new BudgetExtension(
-                request.InputTokenLimit.Value,
-                request.OutputTokenLimit.Value,
-                request.RequestLimit.Value,
-                request.MaxConcurrentRequests.Value);
-        }
-
+        var now = services.TimeProvider.GetUtcNow();
         var command = new AgentCommand
         {
             // Database-assigned on insert, never client-supplied. SPEC §9.1.
@@ -121,36 +82,89 @@ public static class AgentCommandEndpoints
             Sequence = 0,
             ActorId = actorId,
             IdempotencyKey = resolvedKey,
-            Type = type,
+            Type = validated.Type,
             ExpectedRunVersion = request.ExpectedRunVersion,
             Mode = request.Mode,
             Message = request.Message,
             GracePeriod = request.GracePeriodSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
             FinalizationActions = request.Actions ?? [],
-            BudgetExtension = budgetExtension,
+            BudgetExtension = validated.BudgetExtension,
             CreatedAt = now,
             ExpiresAt = now + (request.ExpiresInSeconds is { } lifetime
                 ? TimeSpan.FromSeconds(lifetime)
                 : DefaultCommandLifetime),
         };
 
-        var submission = await store.SubmitAsync(command, project.ProjectId, now, cancellationToken);
+        var submission = await services.Store.SubmitAsync(command, project.ProjectId, now, cancellationToken);
 
-        return submission switch
-        {
-            { Status: CommandSubmissionStatus.RunNotFound } => Results.Problem(
-                title: "Run not found",
-                detail: $"No agent run '{runId}' is visible to this caller.",
-                statusCode: StatusCodes.Status404NotFound),
-            { Status: CommandSubmissionStatus.GatewayFailure } => Results.Problem(
-                title: "Credential operation failed",
-                detail: submission.GatewayDetail ?? "The LLM Gateway was unreachable while applying the command.",
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                extensions: new Dictionary<string, object?> { ["reason"] = "CredentialOperationFailed" }),
-            { Acceptance: { } acceptance } => MapAcceptance(acceptance),
-            { Status: var status } => throw new InvalidOperationException($"Unhandled submission status {status}."),
-        };
+        return MapSubmission(runId, submission);
     }
+
+    /// <summary>
+    /// The body checks a submission needs before any store is touched: a known set of fields, a command
+    /// type, a positive grace period, and the limits an <see cref="AgentCommandType.ExtendBudget"/>
+    /// requires. Returns the values the command is built from, or the refusal to send. SPEC §9.1, §12.3,
+    /// §16.2, §16.5.
+    /// </summary>
+    private static CommandBody ValidateBody(SubmitCommandRequest request)
+    {
+        if (request.UnknownFields is { Count: > 0 } unknown)
+        {
+            // Silently dropping these would let a client believe it set its own actor, command id,
+            // or sequence. SPEC §9.1.
+            return new CommandBody.Refused(
+                Invalid($"Unsupported command field(s): {string.Join(", ", unknown.Keys)}."));
+        }
+
+        if (request.Type is not { } type)
+        {
+            return new CommandBody.Refused(Invalid("A command 'type' is required."));
+        }
+
+        // A grace period is a duration the server must be able to apply; a zero or negative one would make
+        // the bounded finalization unbounded (or negative), and the pure contract rejects it deep inside the
+        // store as an unhandled fault. Reject it here as the 400 it is, before anything is persisted.
+        // SPEC §12.3, §16.3, §16.5.
+        if (request.GracePeriodSeconds is <= 0)
+        {
+            return new CommandBody.Refused(
+                Invalid("'gracePeriodSeconds' must be positive; omit it to use the server's default."));
+        }
+
+        return type == AgentCommandType.ExtendBudget ? ResolveBudgetExtension(request) : new CommandBody.Valid(type, null);
+    }
+
+    private static CommandBody ResolveBudgetExtension(SubmitCommandRequest request)
+    {
+        if (request.InputTokenLimit is not { } input
+            || request.OutputTokenLimit is not { } output
+            || request.RequestLimit is not { } requests
+            || request.MaxConcurrentRequests is not { } concurrent)
+        {
+            return new CommandBody.Refused(
+                Invalid("ExtendBudget requires inputTokenLimit, outputTokenLimit, requestLimit, and maxConcurrentRequests."));
+        }
+
+        return new CommandBody.Valid(
+            AgentCommandType.ExtendBudget,
+            new BudgetExtension(input, output, requests, concurrent));
+    }
+
+    /// <summary>The response for the store's answer, so the handler reads as validation, then one call. SPEC §12.3.</summary>
+    private static IResult MapSubmission(long runId, CommandSubmission submission) => submission switch
+    {
+        { Status: CommandSubmissionStatus.RunNotFound } => Results.Problem(
+            title: "Run not found",
+            detail: $"No agent run '{runId}' is visible to this caller.",
+            statusCode: StatusCodes.Status404NotFound),
+        { Status: CommandSubmissionStatus.GatewayFailure } => Results.Problem(
+            title: "Credential operation failed",
+            detail: submission.GatewayDetail ?? "The LLM Gateway was unreachable while applying the command.",
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            extensions: new Dictionary<string, object?> { ["reason"] = "CredentialOperationFailed" }),
+        { Acceptance: { } acceptance } => MapAcceptance(acceptance),
+        { Status: var status } => throw new InvalidOperationException($"Unhandled submission status {status}."),
+    };
 
     /// <summary>
     /// The idempotency key for a command, resolved from the two places a client may put it. The
@@ -246,16 +260,4 @@ public static class AgentCommandEndpoints
 
     private static IResult Invalid(string detail) =>
         Results.Problem(title: "Invalid command", detail: detail, statusCode: StatusCodes.Status400BadRequest);
-}
-
-/// <summary>
-/// The 202 body from SPEC §12.3. <see cref="Status"/> is <c>Accepted</c>, which means only that
-/// the command was recorded and will be delivered — not that the agent acted on it.
-/// </summary>
-public sealed record CommandAcceptedResponse(long CommandId, long RunId, string Status, long Sequence)
-{
-    public CommandAcceptedResponse(long commandId, long runId, long sequence)
-        : this(commandId, runId, nameof(CommandDeliveryStatus.Accepted), sequence)
-    {
-    }
 }
