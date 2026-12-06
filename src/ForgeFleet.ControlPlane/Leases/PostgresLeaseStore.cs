@@ -119,29 +119,26 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         await SaveLeaseAndAnnounceAsync(candidate, lease, run, workerId, now, transaction, cancellationToken);
 
-        if (gateway is DisabledLifecycleGatewayClient)
-        {
-            return new LeaseClaim.Granted(lease.ToDomain(), candidate.TaskId);
-        }
+        return gateway is DisabledLifecycleGatewayClient
+            ? new LeaseClaim.Granted(lease.ToDomain(), candidate.TaskId)
+            : await GrantCredentialAsync(candidate, lease, cancellationToken);
+    }
 
-        if (candidate.CredentialExpiresAt is not null)
+    /// <summary>
+    /// Mints the attempt's ordinary credential and records its metadata on the run, withdrawing any
+    /// previous credential first so a re-claim cannot carry two live grants. Every Gateway failure is
+    /// answered with the documented 503 and a requeue rather than escaping as a <c>500</c> that would
+    /// strand the committed lease. SPEC §15.2, ADR-0026.
+    /// </summary>
+    private async Task<LeaseClaim> GrantCredentialAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        CancellationToken cancellationToken)
+    {
+        if (candidate.CredentialExpiresAt is not null
+            && await WithdrawPreviousCredentialAsync(candidate, lease, cancellationToken) is { } withdrawal)
         {
-            RevocationOutcome withdrawal;
-            try
-            {
-                withdrawal = await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
-            }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
-            {
-                logger.LogWarning(ex, "Gateway unreachable while withdrawing credential for attempt {AttemptId}.", candidate.AttemptId);
-                return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
-            }
-
-            // A missing attempt is a failure; a known attempt with nothing live is already withdrawn.
-            if (!withdrawal.AttemptFound)
-            {
-                return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
-            }
+            return withdrawal;
         }
 
         MintedCredential? credential;
@@ -160,34 +157,9 @@ public sealed class PostgresLeaseStore : ILeaseStore
             return await GatewayFailureAsync(candidate, lease, "The LLM Gateway refused or failed to mint the attempt credential.", cancellationToken);
         }
 
-        try
+        if (await RecordCredentialAsync(candidate, lease, credential, cancellationToken) is { } failure)
         {
-            await using var credentialTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            candidate.CredentialExpiresAt = credential.ExpiresAt;
-            candidate.CredentialRequestLimit = credential.RequestLimit;
-            candidate.CredentialMaxConcurrentRequests = credential.MaxConcurrentRequests;
-            candidate.CredentialInputTokenLimit = credential.InputTokenLimit;
-            candidate.CredentialOutputTokenLimit = credential.OutputTokenLimit;
-            await db.SaveChangesAsync(cancellationToken);
-            await credentialTransaction.CommitAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex)
-        {
-            // The minted credential must not outlive the failed metadata write: withdraw it. A Gateway
-            // failure here must not escape unguarded — that would be a 500 and would skip ending the
-            // committed lease and requeuing the run. The compensating revoke is best-effort; if it also
-            // fails, the credential still expires by TTL and the caller gets the documented 503.
-            try
-            {
-                await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
-            }
-            catch (Exception gatewayEx) when (gatewayEx is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
-            {
-                logger.LogWarning(gatewayEx, "Could not withdraw the unrecorded credential for attempt {AttemptId}; it will lapse at its TTL.", candidate.AttemptId);
-            }
-
-            logger.LogWarning(ex, "Could not persist credential metadata for attempt {AttemptId}; the minted credential was withdrawn.", candidate.AttemptId);
-            return await GatewayFailureAsync(candidate, lease, "The minted credential could not be persisted.", cancellationToken);
+            return failure;
         }
 
         return new LeaseClaim.Granted(
@@ -199,6 +171,79 @@ public sealed class PostgresLeaseStore : ILeaseStore
             credential.MaxConcurrentRequests,
             credential.InputTokenLimit,
             credential.OutputTokenLimit);
+    }
+
+    /// <summary>
+    /// Withdraws the credential a previous claim left on the attempt. A Gateway that cannot answer, or an
+    /// attempt it no longer knows, is a failure to re-claim: the new grant must not coexist with an old.
+    /// </summary>
+    /// <returns>The refusal to return, or <see langword="null"/> when the withdrawal succeeded.</returns>
+    private async Task<LeaseClaim?> WithdrawPreviousCredentialAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        CancellationToken cancellationToken)
+    {
+        RevocationOutcome withdrawal;
+        try
+        {
+            withdrawal = await gateway.RevokeAttemptAsync(candidate.AttemptId, null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
+        {
+            logger.LogWarning(ex, "Gateway unreachable while withdrawing credential for attempt {AttemptId}.", candidate.AttemptId);
+            return await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
+        }
+
+        // A missing attempt is a failure; a known attempt with nothing live is already withdrawn.
+        return withdrawal.AttemptFound
+            ? null
+            : await GatewayFailureAsync(candidate, lease, "The previous credential could not be withdrawn.", cancellationToken);
+    }
+
+    /// <summary>
+    /// Persists the minted credential's metadata in its own transaction. A metadata write that fails
+    /// withdraws the token it could not record, best effort; if that also fails the credential still
+    /// lapses at its TTL and the caller still gets the documented 503 rather than a <c>500</c>.
+    /// </summary>
+    /// <returns>The refusal to return, or <see langword="null"/> when the metadata was recorded.</returns>
+    private async Task<LeaseClaim?> RecordCredentialAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        MintedCredential credential,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var credentialTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            candidate.CredentialExpiresAt = credential.ExpiresAt;
+            candidate.CredentialRequestLimit = credential.RequestLimit;
+            candidate.CredentialMaxConcurrentRequests = credential.MaxConcurrentRequests;
+            candidate.CredentialInputTokenLimit = credential.InputTokenLimit;
+            candidate.CredentialOutputTokenLimit = credential.OutputTokenLimit;
+            await db.SaveChangesAsync(cancellationToken);
+            await credentialTransaction.CommitAsync(cancellationToken);
+            return null;
+        }
+        catch (DbUpdateException ex)
+        {
+            await WithdrawUnrecordedCredentialAsync(candidate, ex);
+            return await GatewayFailureAsync(candidate, lease, "The minted credential could not be persisted.", cancellationToken);
+        }
+    }
+
+    /// <summary>Best-effort withdrawal of a token whose metadata write failed. A failure is logged, not thrown.</summary>
+    private async Task WithdrawUnrecordedCredentialAsync(AgentRunRecord candidate, DbUpdateException cause)
+    {
+        try
+        {
+            await gateway.RevokeAttemptAsync(candidate.AttemptId, null, CancellationToken.None);
+        }
+        catch (Exception gatewayEx) when (gatewayEx is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
+        {
+            logger.LogWarning(gatewayEx, "Could not withdraw the unrecorded credential for attempt {AttemptId}; it will lapse at its TTL.", candidate.AttemptId);
+        }
+
+        logger.LogWarning(cause, "Could not persist credential metadata for attempt {AttemptId}; the minted credential was withdrawn.", candidate.AttemptId);
     }
 
     /// <summary>

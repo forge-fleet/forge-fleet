@@ -1,7 +1,5 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
-using ForgeFleet.ControlPlane.Workers;
-using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.Leases;
 
