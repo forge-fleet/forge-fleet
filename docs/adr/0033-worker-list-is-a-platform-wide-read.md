@@ -51,8 +51,9 @@ The gate is a named authorization policy, the mechanism
 than an `if` in the handler: `MapGet(...).RequireAuthorization(workers)` marks the endpoint, the pipeline
 makes the decision, and only a successful decision reaches the handler. It is registered in
 `ControlPlaneCapabilities` beside the five command capabilities so the token vocabulary and the policy
-vocabulary stay one list. A `workers` token is therefore refused `403` with `reason=CapabilityRequired`
-and `capability=workers`, exactly as a command without its capability is. The wiring is proven by a test
+vocabulary stay one list. A token **without** `workers` is therefore refused `403` with
+`reason=CapabilityRequired` and `capability=workers`, exactly as a command without its capability is; a
+token that carries it is served. The wiring is proven by a test
 that asserts the endpoint carries the `workers` policy in its metadata — an in-handler `if` leaves that
 metadata empty — rather than by a response, which the handler could produce either way.
 
