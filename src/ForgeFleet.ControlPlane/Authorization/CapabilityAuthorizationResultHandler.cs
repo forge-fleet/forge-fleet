@@ -68,8 +68,7 @@ public sealed class CapabilityAuthorizationResultHandler(IAuthenticationSchemePr
                 context.User,
                 failed.Capability,
                 AuditRefusalReason.ForMissingCapability(failed.Capability),
-                AuditTarget.None,
-                context.RequestAborted);
+                AuditTarget.None);
 
             // The detail cites the mechanism only: which requirement made the capability necessary is
             // the command table (SPEC §9.1) for one capability and ADR-0033 for `workers`, and a generic

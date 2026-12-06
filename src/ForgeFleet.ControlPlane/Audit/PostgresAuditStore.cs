@@ -10,8 +10,6 @@ namespace ForgeFleet.ControlPlane.Audit;
 /// </summary>
 public sealed class PostgresAuditStore(ControlPlaneDbContext db) : IAuditStore
 {
-    public void Stage(NewAuditEvent auditEvent) => AuditLog.Stage(db, auditEvent);
-
     public async Task<AuditEvent> RecordAsync(NewAuditEvent auditEvent, CancellationToken cancellationToken)
     {
         var record = AuditLog.Stage(db, auditEvent);

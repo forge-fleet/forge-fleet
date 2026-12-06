@@ -22,8 +22,7 @@ public sealed class RecordingAuthorizationAudit : IAuthorizationAudit
         ClaimsPrincipal user,
         string? capability,
         string reason,
-        AuditTarget target,
-        CancellationToken cancellationToken)
+        AuditTarget target)
     {
         Refusals.Add(new RecordedRefusal(OperatorIdentity.ActorIdOf(user), capability, reason, target));
         return Task.CompletedTask;
