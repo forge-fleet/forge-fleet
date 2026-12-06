@@ -15,7 +15,7 @@ internal static class RowLocks
 {
     public static async Task<AgentRunRecord?> LockRunAsync(
         ControlPlaneDbContext db,
-        string runId,
+        long runId,
         CancellationToken cancellationToken)
     {
         var rows = await db.AgentRuns

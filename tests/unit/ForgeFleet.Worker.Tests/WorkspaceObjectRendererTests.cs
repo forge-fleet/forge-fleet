@@ -17,7 +17,7 @@ public sealed class WorkspaceObjectRendererTests
             StorageClass = "local-path",
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
-        }).Render("run-1", "attempt-1");
+        }).Render(1, "attempt-1");
 
     [Fact]
     public void TheNamespaceCarriesEveryRestrictedPodSecurityLabel()

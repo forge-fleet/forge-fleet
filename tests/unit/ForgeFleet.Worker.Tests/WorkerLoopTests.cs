@@ -21,7 +21,7 @@ public sealed class WorkerLoopTests
         HeartbeatInterval = heartbeatInterval ?? TimeSpan.FromSeconds(15),
     };
 
-    private static WorkerLease Lease() => new("lease-1", "run-1", 3, Now.AddSeconds(60));
+    private static WorkerLease Lease() => new("lease-1", 1, 3, Now.AddSeconds(60));
 
     private static WorkerLoop CreateLoop(ILeaseClient client, out AutoAdvancingTimeProvider clock) =>
         CreateLoop(client, new FakeCommandClient(), new FakeWorkerClient(), out clock);
@@ -57,7 +57,7 @@ public sealed class WorkerLoopTests
     }
 
     private static WorkerCommand Command(string id, long sequence) =>
-        new(id, "run-1", sequence, Contracts.Lifecycle.AgentCommandType.Steer, Attempt: 1);
+        new(id, 1, sequence, Contracts.Lifecycle.AgentCommandType.Steer, Attempt: 1);
 
 
     /// <summary>

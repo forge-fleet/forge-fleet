@@ -35,9 +35,9 @@ public sealed partial record WorkspaceLabels
     public required string AttemptLabel { get; init; }
 
     /// <summary>The bounded label values for an attempt, derived deterministically from its identifiers.</summary>
-    public static WorkspaceLabels For(string runId, string attemptId) => new()
+    public static WorkspaceLabels For(long runId, string attemptId) => new()
     {
-        RunLabel = LabelValue(runId, nameof(runId)),
+        RunLabel = LabelValue(runId.ToString(CultureInfo.InvariantCulture), nameof(runId)),
         AttemptLabel = LabelValue(attemptId, nameof(attemptId)),
     };
 

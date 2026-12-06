@@ -16,9 +16,9 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options)
     /// The desired state for <paramref name="attemptId"/> on <paramref name="runId"/>, validated before it is
     /// returned so a model that fails a negative control is never rendered or applied.
     /// </summary>
-    public WorkspaceDesiredState Render(string runId, string attemptId)
+    public WorkspaceDesiredState Render(long runId, string attemptId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
         ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
 
         var labels = WorkspaceLabels.For(runId, attemptId);

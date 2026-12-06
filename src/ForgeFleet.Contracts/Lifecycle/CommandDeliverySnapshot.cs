@@ -8,7 +8,7 @@ namespace ForgeFleet.Contracts.Lifecycle;
 public sealed record CommandDeliverySnapshot
 {
     public required string CommandId { get; init; }
-    public required string RunId { get; init; }
+    public required long RunId { get; init; }
     public required long LeaseEpoch { get; init; }
 
     public CommandDeliveryStatus Status { get; init; } = CommandDeliveryStatus.Accepted;

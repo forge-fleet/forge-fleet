@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Events;
@@ -22,9 +23,19 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        // The run row references a project; these tests seed runs directly rather than through the
+        // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private static long _projectId;
 
     [Fact]
     public async Task ADeadlineRun_IsFinishedAsLost_AndItsEventsReadBackInOrder()
@@ -42,12 +53,12 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
             await store.ReconcileAsync(DateTimeOffset.UtcNow, 100, CancellationToken.None);
         }
 
-        var inspection = await client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId}");
+        var inspection = await client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}");
         Assert.Equal("Finished", inspection!["state"]!.GetValue<string>());
         Assert.Equal("Lost", inspection["outcome"]!.GetValue<string>());
         Assert.Equal("Succeeded", inspection["cleanupStatus"]!.GetValue<string>());
 
-        var events = await client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId}/events");
+        var events = await client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/events");
         var types = events!["events"]!.AsArray()
             .Select(e => e!["type"]!.GetValue<string>())
             .ToList();
@@ -62,7 +73,7 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
     [Fact]
     public async Task TheSweep_DoesNotHoldTheRunLock_AcrossTheGatewayCall()
     {
-        var runId = $"run-{Guid.NewGuid():n}";
+        var runId = Random.Shared.NextInt64(1, long.MaxValue);
         await using (var seed = await fixture.CreateDbContextAsync())
         {
             var record = AgentRunRecord.FromDomain(TerminatingRun(runId));
@@ -103,14 +114,15 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         await pass;
     }
 
-    private static AgentRun TerminatingRun(string runId)
+    private static AgentRun TerminatingRun(long runId)
     {
         var run = new AgentRun
         {
             RunId = runId,
+            ProjectId = _projectId,
             TaskId = "task-1",
             AgentId = "developer",
-            AttemptId = $"attempt-{runId}",
+            AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = Now.AddSeconds(-1),
             CreatedAt = Now,
         };
@@ -123,7 +135,7 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         return run;
     }
 
-    private static async Task<string> CreateRunAsync(HttpClient client)
+    private static async Task<long> CreateRunAsync(HttpClient client)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -141,11 +153,11 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        return body!["runId"]!.GetValue<string>();
+        return body!["runId"]!.GetValue<long>();
     }
 
     /// <summary>Moves the stored deadline into the past, which the create endpoint would refuse to accept.</summary>
-    private async Task ExpireAsync(string runId)
+    private async Task ExpireAsync(long runId)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var record = await db.AgentRuns.SingleAsync(r => r.RunId == runId);

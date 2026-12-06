@@ -1,5 +1,4 @@
 using ForgeFleet.Contracts.Lifecycle;
-using ForgeFleet.ControlPlane.Persistence;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
@@ -9,7 +8,8 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// SPEC §12.3.
 /// </summary>
 public sealed record AgentRunCreatedResponse(
-    string RunId,
+    long RunId,
+    long ProjectId,
     string TaskId,
     string AgentId,
     string AttemptId,
@@ -21,16 +21,17 @@ public sealed record AgentRunCreatedResponse(
     DateTimeOffset Deadline,
     DateTimeOffset CreatedAt)
 {
-    public static AgentRunCreatedResponse FromRecord(AgentRunRecord record) => new(
-        record.RunId,
-        record.TaskId,
-        record.AgentId,
-        record.AttemptId,
-        record.State,
-        record.Outcome,
-        record.CleanupStatus,
-        record.Version,
-        record.LeaseEpoch,
-        record.Deadline,
-        record.CreatedAt);
+    public static AgentRunCreatedResponse FromDomain(AgentRun run) => new(
+        run.RunId,
+        run.ProjectId,
+        run.TaskId,
+        run.AgentId,
+        run.AttemptId,
+        run.State,
+        run.Outcome,
+        run.CleanupStatus,
+        run.Version,
+        run.LeaseEpoch,
+        run.Deadline,
+        run.CreatedAt);
 }

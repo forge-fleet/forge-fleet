@@ -44,14 +44,28 @@ The host applies EF Core migrations at startup and does not seed sample runs. A 
 through the API rather than by hand; it stays `Pending` until the Worker claims a lease for it,
 and a claimed run sits at `Starting` because nothing creates a Job yet:
 
-Development command requests use bearer JWTs. From the project directory, create a local token:
+Development command requests use bearer JWTs. A run is bound to a project, so create one first — a
+project is owned by the actor that creates it, and only its owner can act in it
+([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). Start the Control Plane, create a
+project, and note the `projectId` in the response:
 
 ```bash
-dotnet user-jwts create --name local-operator --audience forgefleet-control-plane --valid-for 1h
+curl -s http://localhost:5031/v1/projects \
+  -H "Authorization: Bearer $OPERATOR_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"displayName":"local"}'
+# {"projectId":1,"ownerActorId":"local-operator","displayName":"local","createdAt":"…"}
+```
+
+Then mint a token that names that project, because a token with no `project` claim is refused `403`
+rather than defaulted into some project:
+
+```bash
+dotnet user-jwts create --name local-operator --audience forgefleet-control-plane \
+  --claim project=1 --valid-for 1h
 ```
 
 The tool stores the signing key in .NET user-secrets and prints the token. Send it as
-`Authorization: Bearer <token>`.
+`Authorization: Bearer <token>`. A token naming a project its actor does not own is also `403`.
 
 With a token in `$OPERATOR_TOKEN`, create a run and read it back:
 
@@ -63,12 +77,16 @@ curl -s -i http://localhost:5031/v1/agent-runs \
   -d '{"taskId":"task-42","agentId":"dotnet-developer","attemptId":"attempt-42","durationMinutes":90}'
 ```
 
-The `201` carries `Location: /v1/agent-runs/<id>`. Repeating the same request with the same
+The `201` carries `Location: /v1/agent-runs/<id>`, where `<id>` is an integer: the run id is assigned by
+the database, so a create body never contains one and an id in the body is a `400` for an unknown field. Repeating the same request with the same
 `Idempotency-Key` answers `200` with the original run and creates nothing; reusing the attempt id
 under a different key is `409`, and so is a retry of a run that has already passed its deadline.
 Identifiers and the key are capped at 200 characters, and the lifetime at 90 minutes, so an
 oversized value is a `400` rather than a `500`. `GET /v1/agent-runs/<id>` reports the stored state
-(`Pending` until the Worker claims it, then `Starting`), and an unknown id is `404`.
+(`Pending` until the Worker claims it, then `Starting`), and an unknown id is `404`. A run created by
+another project is also `404`, never `403`: the read is filtered by the caller's project, so a `403`
+would confirm the id exists ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). Naming a
+project in the run body is a `400` for an unknown field, because the project comes from the token.
 
 Outside Development, no authentication scheme is configured, so run and command requests fail
 closed with `401` until a production issuer is selected. See the

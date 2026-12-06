@@ -9,37 +9,38 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 [SPEC.md](../../SPEC.md); the status of every contract is tracked in
 [§27](../../SPEC.md#27-contract-status).
 
-| ADR                                                        | Title                                                                                 | Status                                     |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------ |
-| [0001](0001-dotnet-modular-monolith.md)                    | .NET modular monolith with Contracts as the shared boundary                           | Accepted                                   |
-| 0002                                                       | Sandbox runtime (Kubernetes Job + namespace templates)                                | Pending                                    |
-| [0003](0003-development-jwt-authentication.md)             | Development JWT authentication; production issuer deferred                            | Accepted                                   |
-| [0004](0004-postgresql-storage.md)                         | PostgreSQL storage: schema, optimistic concurrency, transactional outbox              | Accepted                                   |
-| 0005                                                       | Policy ownership (versioned Control Plane policy → K3s)                               | Pending                                    |
-| 0006                                                       | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway        | Unblocked; open                            |
-| [0007](0007-command-application-layer.md)                  | Command application as one Contracts function                                         | Accepted                                   |
-| [0008](0008-attempt-scoped-llm-tokens.md)                  | Attempt-scoped LLM tokens; provider key confined to one client                        | Accepted (PoC)                             |
-| [0009](0009-buildkit-sandbox-profile.md)                   | BuildKit sandbox profile for untrusted project builds                                 | Accepted (PoC)                             |
-| [0010](0010-github-app-installation-tokens.md)             | GitHub App installation tokens, minted outside the agent                              | Accepted (PoC)                             |
-| [0011](0011-stateless-services-and-grant-persistence.md)   | Stateless services; grant and budget state in PostgreSQL                              | Accepted                                   |
-| [0012](0012-crash-safe-in-flight-request-accounting.md)    | Crash-safe in-flight request accounting: leases with heartbeat and expiry             | Accepted (PoC)                             |
-| [0013](0013-argocd-gitops.md)                              | Argo CD as the reference GitOps controller; controller-independent charts             | Proposed                                   |
-| [0014](0014-bounded-research-gateway.md)                   | Bounded research gateway; untrusted content fetched without agent credentials         | Proposed                                   |
-| [0015](0015-claim-scoped-budget-reservations.md)           | Claim-scoped budget reservations; released when the claim expires                     | Accepted (PoC), superseded in part by 0017 |
-| [0016](0016-cancel-and-failure-charge-the-reservation.md)  | A cancelled or failed request charges its reservation instead of returning it         | Accepted (PoC)                             |
-| [0017](0017-lapsed-lease-holds-the-reservation.md)         | A lapsed lease reclaims the slot, not the reservation                                 | Accepted (PoC)                             |
-| [0018](0018-finalization-credential-spends-the-reserve.md) | The finalization reserve is reachable only through a separate finalization credential | Accepted (PoC)                             |
-| [0019](0019-per-credential-request-counting.md)            | The request allowance is per credential, over one attempt-wide ceiling                | Accepted (PoC)                             |
-| [0020](0020-one-run-per-attempt.md)                        | A run exists once per attempt, guarded by a unique index                              | Accepted                                   |
-| [0021](0021-lease-lifecycle-and-expiry.md)                 | The lease lifecycle, its expiry trigger, and the expired-`Starting` requeue           | Accepted (PoC)                             |
-| [0022](0022-command-delivery-pull.md)                      | Command delivery: a pull over the command table, fenced by the lease                  | Accepted (PoC)                             |
-| [0023](0023-durable-agent-event-log.md)                    | The durable event log: `agent_events` replaces the outbox; history endpoint           | Accepted (PoC)                             |
-| [0024](0024-egress-proxy-chart-and-single-policy.md)       | The egress proxy is a separate chart that serves one designated policy                | Accepted (PoC)                             |
-| [0025](0025-worker-registration-and-readiness.md)          | A worker is a row; readiness is a stored verdict judged on every read                 | Accepted (PoC)                             |
-| [0026](0026-control-plane-attempt-credential-lifecycle.md) | The Control Plane owns the attempt credential: mint at claim, revoke per transition    | Accepted (PoC)                             |
-| [0027](0027-run-deadline-reconciler.md)                     | A deadline reconciler terminates a run; finalization is bounded by a grace            | Accepted (PoC)                             |
-| [0028](0028-worker-workspace-reconciler.md)                | The Worker provisions the attempt namespace from a fixed template; the Control Plane records | Accepted (PoC)                       |
-| [0029](0029-supervisor-fake-runtime-adapter.md)            | The Supervisor, a fake runtime adapter, and the fenced start report                    | Accepted (PoC)                       |
+| ADR                                                        | Title                                                                                        | Status                                     |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| [0001](0001-dotnet-modular-monolith.md)                    | .NET modular monolith with Contracts as the shared boundary                                  | Accepted                                   |
+| 0002                                                       | Sandbox runtime (Kubernetes Job + namespace templates)                                       | Pending                                    |
+| [0003](0003-development-jwt-authentication.md)             | Development JWT authentication; production issuer deferred                                   | Accepted                                   |
+| [0004](0004-postgresql-storage.md)                         | PostgreSQL storage: schema, optimistic concurrency, transactional outbox                     | Accepted                                   |
+| 0005                                                       | Policy ownership (versioned Control Plane policy → K3s)                                      | Pending                                    |
+| 0006                                                       | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway               | Unblocked; open                            |
+| [0007](0007-command-application-layer.md)                  | Command application as one Contracts function                                                | Accepted                                   |
+| [0008](0008-attempt-scoped-llm-tokens.md)                  | Attempt-scoped LLM tokens; provider key confined to one client                               | Accepted (PoC)                             |
+| [0009](0009-buildkit-sandbox-profile.md)                   | BuildKit sandbox profile for untrusted project builds                                        | Accepted (PoC)                             |
+| [0010](0010-github-app-installation-tokens.md)             | GitHub App installation tokens, minted outside the agent                                     | Accepted (PoC)                             |
+| [0011](0011-stateless-services-and-grant-persistence.md)   | Stateless services; grant and budget state in PostgreSQL                                     | Accepted                                   |
+| [0012](0012-crash-safe-in-flight-request-accounting.md)    | Crash-safe in-flight request accounting: leases with heartbeat and expiry                    | Accepted (PoC)                             |
+| [0013](0013-argocd-gitops.md)                              | Argo CD as the reference GitOps controller; controller-independent charts                    | Proposed                                   |
+| [0014](0014-bounded-research-gateway.md)                   | Bounded research gateway; untrusted content fetched without agent credentials                | Proposed                                   |
+| [0015](0015-claim-scoped-budget-reservations.md)           | Claim-scoped budget reservations; released when the claim expires                            | Accepted (PoC), superseded in part by 0017 |
+| [0016](0016-cancel-and-failure-charge-the-reservation.md)  | A cancelled or failed request charges its reservation instead of returning it                | Accepted (PoC)                             |
+| [0017](0017-lapsed-lease-holds-the-reservation.md)         | A lapsed lease reclaims the slot, not the reservation                                        | Accepted (PoC)                             |
+| [0018](0018-finalization-credential-spends-the-reserve.md) | The finalization reserve is reachable only through a separate finalization credential        | Accepted (PoC)                             |
+| [0019](0019-per-credential-request-counting.md)            | The request allowance is per credential, over one attempt-wide ceiling                       | Accepted (PoC)                             |
+| [0020](0020-one-run-per-attempt.md)                        | A run exists once per attempt, guarded by a unique index                                     | Accepted                                   |
+| [0021](0021-lease-lifecycle-and-expiry.md)                 | The lease lifecycle, its expiry trigger, and the expired-`Starting` requeue                  | Accepted (PoC)                             |
+| [0022](0022-command-delivery-pull.md)                      | Command delivery: a pull over the command table, fenced by the lease                         | Accepted (PoC)                             |
+| [0023](0023-durable-agent-event-log.md)                    | The durable event log: `agent_events` replaces the outbox; history endpoint                  | Accepted (PoC)                             |
+| [0024](0024-egress-proxy-chart-and-single-policy.md)       | The egress proxy is a separate chart that serves one designated policy                       | Accepted (PoC)                             |
+| [0025](0025-worker-registration-and-readiness.md)          | A worker is a row; readiness is a stored verdict judged on every read                        | Accepted (PoC)                             |
+| [0026](0026-control-plane-attempt-credential-lifecycle.md) | The Control Plane owns the attempt credential: mint at claim, revoke per transition          | Accepted (PoC)                             |
+| [0027](0027-run-deadline-reconciler.md)                    | A deadline reconciler terminates a run; finalization is bounded by a grace                   | Accepted (PoC)                             |
+| [0028](0028-worker-workspace-reconciler.md)                | The Worker provisions the attempt namespace from a fixed template; the Control Plane records | Accepted (PoC)                             |
+| [0029](0029-supervisor-fake-runtime-adapter.md)            | The Supervisor, a fake runtime adapter, and the fenced start report                          | Accepted (PoC)                             |
+| [0030](0030-project-binding-and-scoped-run-reads.md)       | A project is a row with an owner; a run is bound to it and reads are scoped                  | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

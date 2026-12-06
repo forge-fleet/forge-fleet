@@ -5,6 +5,7 @@ using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.ControlPlane.Projects;
 using ForgeFleet.ControlPlane.Reconciliation;
 using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.ControlPlane.Workspaces;
@@ -82,6 +83,9 @@ builder.Services
         options => options.DefaultGracePeriod > TimeSpan.Zero,
         "ControlPlane:Lifecycle:DefaultGracePeriod must be positive, or a finalizing run could never be forced to stop.")
     .ValidateOnStart();
+// A project is what a run is bound to, and its owner is the membership a token is proved against.
+// SPEC §10, §9.1, ADR-0030.
+builder.Services.AddScoped<IProjectStore, PostgresProjectStore>();
 builder.Services.AddScoped<IAgentRunStore>(sp => new PostgresAgentRunStore(
     sp.GetRequiredService<ControlPlaneDbContext>(),
     sp.GetRequiredService<ILogger<PostgresAgentRunStore>>(),
@@ -149,6 +153,7 @@ app.UseAuthentication();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
+app.MapProjectEndpoints();
 app.MapAgentRunEndpoints();
 app.MapAgentRunCommandEndpoints();
 app.MapWorkerEndpoints();

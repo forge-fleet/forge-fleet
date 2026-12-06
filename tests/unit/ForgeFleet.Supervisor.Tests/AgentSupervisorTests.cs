@@ -21,7 +21,7 @@ public sealed class AgentSupervisorTests
     private static RuntimeCommand Steer(DeliveryMode mode) => new()
     {
         CommandId = "cmd-1",
-        RunId = "run-1",
+        RunId = 1,
         Type = AgentCommandType.Steer,
         Mode = mode,
         Message = "Use PostgreSQL.",
@@ -29,7 +29,7 @@ public sealed class AgentSupervisorTests
 
     private static AgentRunAssignment Assignment() => new()
     {
-        RunId = "run-1",
+        RunId = 1,
         TaskId = "task-1",
         AttemptId = "attempt-1",
         LeaseEpoch = 1,
@@ -67,7 +67,7 @@ public sealed class AgentSupervisorTests
         await supervisor.StartAsync(Assignment(), CancellationToken.None);
         Assert.True(runtime.HasSession("fake-session-1"));
 
-        await supervisor.StopAsync("run-1", CancellationToken.None);
+        await supervisor.StopAsync(1, CancellationToken.None);
 
         // The stop path reaches the adapter, not only the Supervisor's dictionary. SPEC §16.7.
         Assert.False(runtime.HasSession("fake-session-1"));
@@ -79,7 +79,7 @@ public sealed class AgentSupervisorTests
         var (supervisor, runtime) = Create();
         await supervisor.StartAsync(Assignment(), CancellationToken.None);
 
-        var application = await supervisor.DispatchAsync("run-1", Steer(DeliveryMode.Immediate), CancellationToken.None);
+        var application = await supervisor.DispatchAsync(1, Steer(DeliveryMode.Immediate), CancellationToken.None);
 
         Assert.Equal(CommandApplicationOutcome.Refused, application.Outcome);
         Assert.Equal(RuntimeErrorCodes.UnsupportedDeliveryMode, application.ErrorCode);
@@ -93,7 +93,7 @@ public sealed class AgentSupervisorTests
         var (supervisor, runtime) = Create();
         await supervisor.StartAsync(Assignment(), CancellationToken.None);
 
-        var application = await supervisor.DispatchAsync("run-1", Steer(DeliveryMode.Enqueue), CancellationToken.None);
+        var application = await supervisor.DispatchAsync(1, Steer(DeliveryMode.Enqueue), CancellationToken.None);
 
         Assert.Equal(CommandApplicationOutcome.Applied, application.Outcome);
         Assert.Single(runtime.QueuedInstructions());
@@ -104,7 +104,7 @@ public sealed class AgentSupervisorTests
     {
         var (supervisor, _) = Create();
 
-        var application = await supervisor.DispatchAsync("run-unknown", Steer(DeliveryMode.Enqueue), CancellationToken.None);
+        var application = await supervisor.DispatchAsync(1209, Steer(DeliveryMode.Enqueue), CancellationToken.None);
 
         Assert.Equal(CommandApplicationOutcome.Refused, application.Outcome);
         Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, application.ErrorCode);
@@ -125,12 +125,12 @@ public sealed class AgentSupervisorTests
         var command = new RuntimeCommand
         {
             CommandId = "cmd-2",
-            RunId = "run-1",
+            RunId = 1,
             Type = type,
             Mode = DeliveryMode.Enqueue,
         };
 
-        var application = await supervisor.DispatchAsync("run-1", command, CancellationToken.None);
+        var application = await supervisor.DispatchAsync(1, command, CancellationToken.None);
 
         // Applied means the adapter confirmed applying the instruction. A command with no adapter path is Failed with
         // a code, never reported as applied on a guess. SPEC §16.3.
@@ -148,12 +148,12 @@ public sealed class AgentSupervisorTests
         var status = new RuntimeCommand
         {
             CommandId = "cmd-3",
-            RunId = "run-1",
+            RunId = 1,
             Type = AgentCommandType.RequestStatus,
             Mode = DeliveryMode.Enqueue,
         };
 
-        var application = await supervisor.DispatchAsync("run-1", status, CancellationToken.None);
+        var application = await supervisor.DispatchAsync(1, status, CancellationToken.None);
 
         Assert.Equal(CommandApplicationOutcome.Applied, application.Outcome);
     }

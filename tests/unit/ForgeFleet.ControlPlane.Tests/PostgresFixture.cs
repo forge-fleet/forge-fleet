@@ -61,6 +61,6 @@ public sealed class PostgresFixture : IAsyncLifetime
     {
         await using var db = await CreateDbContextAsync();
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE TABLE control_plane.agent_events, control_plane.command_deliveries, control_plane.leases, control_plane.workers, control_plane.commands, control_plane.agent_runs RESTART IDENTITY CASCADE;");
+            "TRUNCATE TABLE control_plane.agent_events, control_plane.command_deliveries, control_plane.leases, control_plane.workers, control_plane.commands, control_plane.agent_runs, control_plane.projects RESTART IDENTITY CASCADE;");
     }
 }

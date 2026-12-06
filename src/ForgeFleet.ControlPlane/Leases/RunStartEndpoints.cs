@@ -30,7 +30,7 @@ public static class RunStartEndpoints
     /// </summary>
     private static async Task<IResult> ReportStartedAsync(
         string workerId,
-        string runId,
+        long runId,
         RunStartedRequest? request,
         ClaimsPrincipal user,
         IRunStartStore store,

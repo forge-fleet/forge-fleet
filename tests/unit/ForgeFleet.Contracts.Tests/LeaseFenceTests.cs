@@ -13,7 +13,7 @@ public sealed class LeaseFenceTests
     private static Lease CreateLease(long epoch = 3, DateTimeOffset? expiresAt = null) => new()
     {
         LeaseId = "lease-1",
-        RunId = "run-1",
+        RunId = 1,
         AttemptId = "attempt-1",
         WorkerId = "worker-a",
         LeaseEpoch = epoch,

@@ -7,7 +7,7 @@ public sealed class CommandDeliveryTests
     private static CommandDelivery CreateDelivery() => new()
     {
         CommandId = "cmd-1",
-        RunId = "run-1",
+        RunId = 1,
         LeaseEpoch = 3,
     };
 
@@ -121,7 +121,7 @@ public sealed class CommandDeliveryTests
         var snapshot = new CommandDeliverySnapshot
         {
             CommandId = "cmd-9",
-            RunId = "run-9",
+            RunId = 9,
             LeaseEpoch = 4,
             Status = CommandDeliveryStatus.Acknowledged,
             Attempt = 2,
@@ -134,7 +134,7 @@ public sealed class CommandDeliveryTests
         var delivery = CommandDelivery.Restore(snapshot);
 
         Assert.Equal("cmd-9", delivery.CommandId);
-        Assert.Equal("run-9", delivery.RunId);
+        Assert.Equal(9, delivery.RunId);
         Assert.Equal(4, delivery.LeaseEpoch);
         Assert.Equal(CommandDeliveryStatus.Acknowledged, delivery.Status);
         Assert.Equal(2, delivery.Attempt);

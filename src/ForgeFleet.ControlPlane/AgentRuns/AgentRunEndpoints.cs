@@ -1,5 +1,7 @@
 using System.Security.Claims;
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
@@ -44,6 +46,7 @@ public static class AgentRunEndpoints
         CreateAgentRunRequest? request,
         ClaimsPrincipal user,
         IAgentRunStore store,
+        IProjectStore projects,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
@@ -103,6 +106,29 @@ public static class AgentRunEndpoints
             return invalidKey;
         }
 
+        // Normalized once here, so the initializer reads the stored form rather than re-asserting
+        // non-null on an optional request property. ValidateIdentifier already refused a non-normalizable
+        // value, so a null here is unreachable; the checks keep that a compiler-visible fact.
+        if (IdentifierRules.Normalize(request.TaskId, out _) is not { } taskId
+            || IdentifierRules.Normalize(request.AgentId, out _) is not { } agentId
+            || IdentifierRules.Normalize(request.AttemptId, out _) is not { } attemptId)
+        {
+            return Invalid("A run must name a task, an agent, and an attempt.", AgentRunErrorCode.RequiredFieldMissing);
+        }
+
+        var createKey = idempotencyKey.Trim();
+
+        // The project is derived from the authenticated identity and proved against its ownership, never
+        // taken from the body: a caller with no project claim, or one naming a project it does not own,
+        // is refused 403 rather than defaulted into some project. SPEC §9.1, ADR-0030.
+        var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
+        if (resolution is ProjectResolution.Refused refused)
+        {
+            return refused.Refusal;
+        }
+
+        var project = (ProjectResolution.Resolved)resolution;
+
         var now = timeProvider.GetUtcNow();
         if (ResolveDeadline(request, now, out var deadline) is { } deadlineError)
         {
@@ -111,16 +137,16 @@ public static class AgentRunEndpoints
 
         var newRun = new NewAgentRun
         {
-            // Server-assigned, never client-supplied. SPEC §9.1.
-            RunId = $"run-{Guid.NewGuid():n}",
-            TaskId = request.TaskId!.Trim(),
-            AgentId = request.AgentId!.Trim(),
+            // The run id is assigned by the database on insert, never here. SPEC §9.1.
+            ProjectId = project.ProjectId,
+            TaskId = taskId,
+            AgentId = agentId,
             // A run is one attempt, so a retry under a fresh key still collides on the attempt
             // rather than minting a second run for work that was already accepted. SPEC §10, §16.4.
-            AttemptId = request.AttemptId!.Trim(),
+            AttemptId = attemptId,
             Deadline = deadline,
             CreatedAt = now,
-            IdempotencyKey = idempotencyKey.Trim(),
+            IdempotencyKey = createKey,
             ActorId = actorId,
         };
 
@@ -135,9 +161,10 @@ public static class AgentRunEndpoints
     }
 
     private static async Task<IResult> InspectAsync(
-        string runId,
+        long runId,
         ClaimsPrincipal user,
         IAgentRunStore store,
+        IProjectStore projects,
         CancellationToken cancellationToken)
     {
         // Inspection is authorized like submission: an anonymous caller learns nothing about runs.
@@ -149,20 +176,29 @@ public static class AgentRunEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        var record = await store.FindAsync(runId, cancellationToken);
-        return record is null
+        // A caller whose token names no project it owns has nothing to inspect; it is refused rather
+        // than shown an empty result. SPEC §9.1, ADR-0030.
+        var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
+        if (resolution is ProjectResolution.Refused refused)
+        {
+            return refused.Refusal;
+        }
+
+        var project = (ProjectResolution.Resolved)resolution;
+
+        var run = await store.FindAsync(runId, project.ProjectId, cancellationToken);
+        return run is null
             ? NotFound(runId)
-            : Results.Ok(AgentRunInspectionResponse.FromRecord(record));
+            : Results.Ok(AgentRunInspectionResponse.FromDomain(run));
     }
 
     /// <summary>
-    /// <c>404</c> for an unknown run. The detail says only that no such run exists: this build has
-    /// no project or owner scoping, so it would be false to imply the caller merely cannot see a run
-    /// that is there. §12.3 lists <c>404</c> for "run not accessible", which becomes accurate when
-    /// scoping lands; until then the text does not claim an authorization check that is not
-    /// implemented. SPEC §9.1, §12.3.
+    /// <c>404</c> for an unknown run <em>or one in another project</em>. Both are one answer on
+    /// purpose: §12.3 lists <c>404</c> for "run not accessible", and a <c>403</c> would confirm that
+    /// the id exists, which is the enumeration oracle the project scoping closes. SPEC §9.1, §12.3,
+    /// ADR-0030.
     /// </summary>
-    private static IResult NotFound(string runId) =>
+    private static IResult NotFound(long runId) =>
         Results.Problem(
             title: "Run not found",
             detail: $"No agent run '{runId}' exists.",
@@ -228,10 +264,10 @@ public static class AgentRunEndpoints
     }
 
     /// <summary><c>201</c> with the stored run and a <c>Location</c> header pointing at it.</summary>
-    private static Created<AgentRunCreatedResponse> Created(AgentRunRecord record) =>
+    private static Created<AgentRunCreatedResponse> Created(AgentRun run) =>
         TypedResults.Created(
-            $"/v1/agent-runs/{record.RunId}",
-            AgentRunCreatedResponse.FromRecord(record));
+            $"/v1/agent-runs/{run.RunId}",
+            AgentRunCreatedResponse.FromDomain(run));
 
     /// <summary>
     /// <c>200</c> for a retry. Nothing was created on this request, so answering <c>201</c> would
@@ -239,8 +275,8 @@ public static class AgentRunEndpoints
     /// <c>Location</c>; the run id in the body is where the caller gets the address in this case.
     /// SPEC §16.4.
     /// </summary>
-    private static Ok<AgentRunCreatedResponse> Replay(AgentRunRecord record) =>
-        TypedResults.Ok(AgentRunCreatedResponse.FromRecord(record));
+    private static Ok<AgentRunCreatedResponse> Replay(AgentRun run) =>
+        TypedResults.Ok(AgentRunCreatedResponse.FromDomain(run));
 
     /// <summary>
     /// <c>409</c> for a create that contradicts the run the attempt already has. §12.3 lists

@@ -19,9 +19,19 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        // The run row references a project; these tests seed runs directly rather than through the
+        // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private static long _projectId;
 
     private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
 
@@ -34,7 +44,8 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
         await using var seed = await CreateDbContextAsync();
         seed.AgentRuns.Add(AgentRunRecord.FromDomain(new AgentRun
         {
-            RunId = "run-1",
+            RunId = 1,
+            ProjectId = _projectId,
             TaskId = "task-1",
             AgentId = "developer",
             AttemptId = "attempt-1",
@@ -49,7 +60,7 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
             db.AgentEvents.Add(new AgentEventRecord
             {
                 EventId = $"evt-{Guid.NewGuid():n}",
-                RunId = "run-1",
+                RunId = 1,
                 Sequence = 1,
                 Type = AgentEventNames.RunStarted,
                 Source = AgentEventSource.Observed,
@@ -90,7 +101,7 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
         var created = await store.CreateAsync(
             new NewAgentRun
             {
-                RunId = "run-1",
+                ProjectId = _projectId,
                 TaskId = "task-1",
                 AgentId = "developer",
                 AttemptId = "attempt-1",
@@ -106,7 +117,7 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
 
         await using (var db = await CreateDbContextAsync())
         {
-            var run = await db.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+            var run = await db.AgentRuns.SingleAsync(r => r.RunId == 1);
             run.State = AgentRunState.Running;
             await db.SaveChangesAsync();
         }
@@ -116,7 +127,7 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
             new AgentCommand
             {
                 CommandId = "cmd-1",
-                RunId = "run-1",
+                RunId = 1,
                 Sequence = 0,
                 Type = AgentCommandType.Steer,
                 ActorId = "owner-1",
@@ -133,7 +144,7 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
 
         await using var verify = await CreateDbContextAsync();
         var events = await verify.AgentEvents
-            .Where(e => e.RunId == "run-1")
+            .Where(e => e.RunId == 1)
             .OrderBy(e => e.Sequence)
             .ToListAsync();
 
@@ -148,6 +159,6 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
     {
         var store = new PostgresAgentEventStore(await CreateDbContextAsync());
 
-        Assert.Null(await store.ReadAsync("run-missing", 0, 10, default));
+        Assert.Null(await store.ReadAsync(7544, _projectId, 0, 10, CancellationToken.None));
     }
 }

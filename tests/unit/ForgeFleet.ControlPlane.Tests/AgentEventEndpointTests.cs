@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Events;
@@ -33,10 +34,10 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
         return Task.CompletedTask;
     }
 
-    private Task<HttpResponseMessage> GetAsync(string runId, string? query = null) =>
-        _client.GetAsync($"/v1/agent-runs/{runId}/events{query}");
+    private Task<HttpResponseMessage> GetAsync(long runId, string? query = null) =>
+        _client.GetAsync($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/events{query}");
 
-    private async Task<string> CreateRunAsync()
+    private async Task<long> CreateRunAsync()
     {
         var attemptId = $"attempt-{Guid.NewGuid():n}";
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
@@ -49,7 +50,7 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        return body!["runId"]!.GetValue<string>();
+        return body!["runId"]!.GetValue<long>();
     }
 
     /// <summary>
@@ -57,7 +58,7 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
     /// event history of its own only after the create and command writers have run, so the version is
     /// read back rather than assumed.
     /// </summary>
-    private async Task SendSteerAsync(string runId)
+    private async Task SendSteerAsync(long runId)
     {
         // Steer is only acceptable in Running or Paused. Nothing executes a run yet, so the run is
         // moved to Running directly; the command path, which is what this test exercises, is real.
@@ -70,7 +71,7 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
             await db.SaveChangesAsync();
         }
 
-        var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands")
         {
             Content = JsonContent.Create(new { type = "Steer", message = "Use PostgreSQL", expectedRunVersion = 2L }),
         };
@@ -151,7 +152,7 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task AnUnknownRun_Is404()
     {
-        var response = await GetAsync("run-does-not-exist");
+        var response = await GetAsync(7062);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
@@ -160,9 +161,9 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
     public async Task AnExistingRunWithNoEvents_IsAnEmptyPage()
     {
         // Seeding through the database bypasses the create writer, so the run exists with no events.
-        _factory.SeedRun("run-empty");
+        _factory.SeedRun(5193);
 
-        var response = await GetAsync("run-empty");
+        var response = await GetAsync(5193);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var page = await response.Content.ReadFromJsonAsync<JsonObject>();
@@ -179,7 +180,7 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
         using var anonymousFactory = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
         using var anonymous = anonymousFactory.CreateClient();
 
-        var response = await anonymous.GetAsync($"/v1/agent-runs/{runId}/events");
+        var response = await anonymous.GetAsync($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/events");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }

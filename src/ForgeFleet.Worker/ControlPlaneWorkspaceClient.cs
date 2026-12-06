@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -25,14 +26,14 @@ public sealed class ControlPlaneWorkspaceClient(
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public async Task<bool> RecordWorkspaceAsync(
-        string runId,
+        long runId,
         string workspaceId,
         long leaseEpoch,
         CancellationToken cancellationToken)
     {
         using var request = CreateRequest(
             HttpMethod.Put,
-            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{Uri.EscapeDataString(runId)}/workspace");
+            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/workspace");
         request.Content = JsonContent.Create(new { leaseEpoch, workspaceId });
 
         try
@@ -61,7 +62,7 @@ public sealed class ControlPlaneWorkspaceClient(
     }
 
     public async Task<bool> ReportCleanupAsync(
-        string runId,
+        long runId,
         CleanupStatus status,
         long leaseEpoch,
         string? detail,
@@ -69,7 +70,7 @@ public sealed class ControlPlaneWorkspaceClient(
     {
         using var request = CreateRequest(
             HttpMethod.Put,
-            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{Uri.EscapeDataString(runId)}/cleanup");
+            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/cleanup");
         request.Content = JsonContent.Create(new { leaseEpoch, status = status.ToString(), detail });
 
         try
@@ -130,5 +131,5 @@ public sealed class ControlPlaneWorkspaceClient(
 
     private sealed record PendingCleanupBody(IReadOnlyList<PendingCleanupRun>? Runs);
 
-    private sealed record PendingCleanupRun(string RunId, string AttemptId, string WorkspaceId, long LeaseEpoch);
+    private sealed record PendingCleanupRun(long RunId, string AttemptId, string WorkspaceId, long LeaseEpoch);
 }

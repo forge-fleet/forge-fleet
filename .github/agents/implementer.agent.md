@@ -31,10 +31,29 @@ spends 5–10× the output tokens for the same result.
    write its body from [the template](../pull_request_template.md): every criterion mapped to the
    test that proves it, the gate output pasted, and the excluded parts stated.
 
+## The database is not an afterthought
+
+Read [Working with the database](../../AGENTS.md#working-with-the-database) before you touch a store,
+a migration, or an entity. It is binding, not advice. The three that bite:
+
+1. **Never return a persistence class from a service.** A store returns a domain type; map at the
+   store's edge in both directions. If you find yourself adding `using …Persistence` to an endpoint,
+   the mapping is in the wrong place.
+2. **The field type is the contract.** `long` for a key this platform mints, `string` for an external
+   identity, and the migration, the EF property, the domain value, and the DTO agree. Do not widen a
+   column to `string` because it is easier, and do not add an index "later".
+3. **A migration that alters a live table must survive its rows.** Adding a required column means
+   backfill-then-tighten; reshaping a column means recreating the indexes and constraints that
+   referenced it. Do not squash or delete migration history once any database has run it — append a new
+   migration instead.
+
 ## Hard limits
 
 - One public type per file. File-scoped namespaces. No package versions in `.csproj`.
   `ForgeFleet.Contracts` takes no `PackageReference`.
+- No `!` to silence a nullable that encodes an invariant. Pattern-match it, or return a closed
+  result (an abstract record with one case per outcome) so the caller cannot read the payload
+  without proving the case. EF `= null!` initializers are the one exception.
 - Never claim a capability works unless a test exercises it. Do not update the SPEC §27 status
   table for work that has no test.
 - Do not write an ADR unless the change makes a decision the

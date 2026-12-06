@@ -5,7 +5,14 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// </summary>
 public sealed class AgentRun
 {
-    public required string RunId { get; init; }
+    public required long RunId { get; init; }
+
+    /// <summary>
+    /// The project this run belongs to. Every resource in SPEC §10 is bound to a project, and the
+    /// Control Plane derives this from the authenticated identity rather than the request body.
+    /// </summary>
+    public required long ProjectId { get; init; }
+
     public required string TaskId { get; init; }
     public required string AgentId { get; init; }
     public required string AttemptId { get; init; }
@@ -53,6 +60,12 @@ public sealed class AgentRun
     /// </summary>
     public DateTimeOffset? GraceExpiresAt { get; private set; }
 
+    /// <summary>
+    /// What the Control Plane records about this attempt's credential, or <see langword="null"/> when no
+    /// credential has been minted. It is metadata only; the raw token is never persisted (ADR-0026).
+    /// </summary>
+    public AttemptCredentialMetadata? Credential { get; init; }
+
     public RunBudget Budget { get; init; } = RunBudget.Unlimited;
 
     /// <summary>
@@ -67,14 +80,16 @@ public sealed class AgentRun
     /// SPEC §3.
     /// </exception>
     public static AgentRun Create(
-        string runId,
+        long runId,
+        long projectId,
         string taskId,
         string agentId,
         string attemptId,
         DateTimeOffset deadline,
         DateTimeOffset createdAt)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(projectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
@@ -90,6 +105,7 @@ public sealed class AgentRun
         return new AgentRun
         {
             RunId = runId,
+            ProjectId = projectId,
             TaskId = taskId,
             AgentId = agentId,
             AttemptId = attemptId,
@@ -110,6 +126,7 @@ public sealed class AgentRun
         return new AgentRun
         {
             RunId = snapshot.RunId,
+            ProjectId = snapshot.ProjectId,
             TaskId = snapshot.TaskId,
             AgentId = snapshot.AgentId,
             AttemptId = snapshot.AttemptId,
@@ -126,6 +143,7 @@ public sealed class AgentRun
             FinishedAt = snapshot.FinishedAt,
             TerminationReason = snapshot.TerminationReason,
             GraceExpiresAt = snapshot.GraceExpiresAt,
+            Credential = snapshot.Credential,
             Budget = budget ?? RunBudget.Unlimited,
         };
     }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane;
@@ -19,9 +20,19 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        // The run row references a project; these tests seed runs directly rather than through the
+        // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private static long _projectId;
 
     private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
 
@@ -43,7 +54,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
     }
 
     private static AgentRun LiveRun(
-        string runId,
+        long runId,
         AgentRunState target = AgentRunState.Running,
         DateTimeOffset? deadline = null,
         DateTimeOffset? now = null)
@@ -52,9 +63,10 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var run = new AgentRun
         {
             RunId = runId,
+            ProjectId = _projectId,
             TaskId = "task-1",
             AgentId = "developer",
-            AttemptId = $"attempt-{runId}",
+            AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = deadline ?? at.AddHours(1),
             CreatedAt = at,
         };
@@ -83,10 +95,10 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         return run;
     }
 
-    private static async Task<AgentRunRecord> ReadAsync(ControlPlaneDbContext db, string runId) =>
+    private static async Task<AgentRunRecord> ReadAsync(ControlPlaneDbContext db, long runId) =>
         await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == runId);
 
-    private static async Task<IReadOnlyList<AgentEventRecord>> EventsAsync(ControlPlaneDbContext db, string runId) =>
+    private static async Task<IReadOnlyList<AgentEventRecord>> EventsAsync(ControlPlaneDbContext db, long runId) =>
         await db.AgentEvents
             .AsNoTracking()
             .Where(e => e.RunId == runId)
@@ -100,7 +112,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         // outcome: only the platform knows whether finalization completed. This drives that path rather
         // than seeding Finalizing directly, so the outcome is the one a client would actually read.
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", AgentRunState.Running));
+        await SeedAsync(db, LiveRun(1, AgentRunState.Running));
 
         var commands = new PostgresAgentRunStore(
             db,
@@ -111,7 +123,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var finalize = new AgentCommand
         {
             CommandId = "cmd-finalize",
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 0,
             Type = AgentCommandType.Finalize,
             ActorId = "owner-1",
@@ -131,7 +143,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now.AddMinutes(1), 100, default));
         db.ChangeTracker.Clear();
 
-        var run = await ReadAsync(db, "run-1");
+        var run = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, run.State);
         Assert.Equal(AgentRunOutcome.Failed, run.Outcome);
     }
@@ -140,7 +152,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
     public async Task ADefaultDeadlineThatHitsWhileFinalizing_FinishesLost_NotCompleted()
     {
         await using var db = await CreateDbContextAsync();
-        var run = LiveRun("run-1", AgentRunState.Finalizing, deadline: Now.AddMinutes(10));
+        var run = LiveRun(1, AgentRunState.Finalizing, deadline: Now.AddMinutes(10));
         run.BoundFinalizationGrace(Now, TimeSpan.FromMinutes(30));
         await SeedAsync(db, run);
 
@@ -148,7 +160,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now.AddMinutes(10), 100, default));
         db.ChangeTracker.Clear();
 
-        var stored = await ReadAsync(db, "run-1");
+        var stored = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, stored.State);
         Assert.Equal(AgentRunOutcome.Lost, stored.Outcome);
     }
@@ -159,13 +171,13 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         // A run mid-finalization when the GraceExpiresAt column arrived keeps null. The decision treats that as
         // expired, and the query must hand the row over — otherwise it is the stranding this PR removes.
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", AgentRunState.Finalizing));
-        Assert.Null((await ReadAsync(db, "run-1")).GraceExpiresAt);
+        await SeedAsync(db, LiveRun(1, AgentRunState.Finalizing));
+        Assert.Null((await ReadAsync(db, 1)).GraceExpiresAt);
 
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 100, default));
         db.ChangeTracker.Clear();
 
-        var stored = await ReadAsync(db, "run-1");
+        var stored = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, stored.State);
         Assert.Equal(AgentRunOutcome.Failed, stored.Outcome);
     }
@@ -178,37 +190,37 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         await using var db = await CreateDbContextAsync();
         for (var i = 0; i < 3; i++)
         {
-            var finished = LiveRun($"old-{i}", now: Now.AddDays(-1));
+            var finished = LiveRun(100 + i, now: Now.AddDays(-1));
             finished.TryTransition(AgentRunState.Terminating, Now.AddDays(-1));
             finished.TryTerminate(RunTerminationReason.Deadline, Now.AddDays(-1), TimeSpan.Zero);
             finished.TryCompleteTermination(Now.AddDays(-1));
             await SeedAsync(db, finished, credentialExpiresAt: Now.AddHours(3));
         }
 
-        await SeedAsync(db, LiveRun("due", deadline: Now.AddSeconds(-1)));
+        await SeedAsync(db, LiveRun(200, deadline: Now.AddSeconds(-1)));
 
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 1, default));
         db.ChangeTracker.Clear();
 
-        Assert.Equal(AgentRunState.Finished, (await ReadAsync(db, "due")).State);
+        Assert.Equal(AgentRunState.Finished, (await ReadAsync(db, 200L)).State);
     }
 
     [Fact]
     public async Task RunPastItsDeadline_ReachesFinishedAsLost_AndEmitsTheTerminalEventsInOrder()
     {
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", deadline: Now.AddSeconds(-1)));
+        await SeedAsync(db, LiveRun(1, deadline: Now.AddSeconds(-1)));
 
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 100, default));
         db.ChangeTracker.Clear();
 
-        var run = await ReadAsync(db, "run-1");
+        var run = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, run.State);
         Assert.Equal(AgentRunOutcome.Lost, run.Outcome);
         Assert.Equal(CleanupStatus.Succeeded, run.CleanupStatus);
         Assert.Equal(Now, run.FinishedAt);
 
-        var events = await EventsAsync(db, "run-1");
+        var events = await EventsAsync(db, 1);
         Assert.Equal(
             [AgentEventNames.AgentTerminated, AgentEventNames.RunFinished, AgentEventNames.CleanupCompleted],
             events.Select(e => e.Type));
@@ -220,7 +232,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
     public async Task ASecondPass_FindsNothingToDo()
     {
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", deadline: Now.AddSeconds(-1)));
+        await SeedAsync(db, LiveRun(1, deadline: Now.AddSeconds(-1)));
 
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 100, default));
         db.ChangeTracker.Clear();
@@ -231,14 +243,14 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
             NullLogger<PostgresRunReconcilerStore>.Instance);
 
         Assert.Equal(0, await second.ReconcileAsync(Now, 100, default));
-        Assert.Equal(3, (await EventsAsync(db, "run-1")).Count);
+        Assert.Equal(3, (await EventsAsync(db, 1)).Count);
     }
 
     [Fact]
     public async Task RunKilledWhileStarting_FinishesRatherThanStranding()
     {
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", AgentRunState.Starting));
+        await SeedAsync(db, LiveRun(1, AgentRunState.Starting));
 
         // A Kill arrives through the real command path while the run is still Starting: it moves the run to
         // Terminating and records Killed. The sweep must then finish it rather than leave it stranded.
@@ -246,7 +258,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var kill = new AgentCommand
         {
             CommandId = "cmd-kill",
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 0,
             Type = AgentCommandType.Kill,
             ActorId = "owner-1",
@@ -262,18 +274,18 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         await CreateStore(db).ReconcileAsync(Now, 100, default);
         db.ChangeTracker.Clear();
 
-        var stored = await ReadAsync(db, "run-1");
+        var stored = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, stored.State);
         // The operator's outcome is not overwritten by the sweep.
         Assert.Equal(AgentRunOutcome.Killed, stored.Outcome);
-        Assert.Contains(await EventsAsync(db, "run-1"), e => e.Type == AgentEventNames.RunFinished);
+        Assert.Contains(await EventsAsync(db, 1), e => e.Type == AgentEventNames.RunFinished);
     }
 
     [Fact]
     public async Task FinalizingRunPastItsGrace_IsForcedToTerminate_ThenFinishes()
     {
         await using var db = await CreateDbContextAsync();
-        var run = LiveRun("run-1", AgentRunState.Finalizing);
+        var run = LiveRun(1, AgentRunState.Finalizing);
         run.BoundFinalizationGrace(Now, TimeSpan.FromMinutes(1));
         await SeedAsync(db, run);
 
@@ -284,7 +296,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now.AddMinutes(1), 100, default));
         db.ChangeTracker.Clear();
 
-        var stored = await ReadAsync(db, "run-1");
+        var stored = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, stored.State);
         Assert.Equal(AgentRunOutcome.Failed, stored.Outcome);
         Assert.Equal(RunTerminationReason.FinalizationGraceExpired, stored.TerminationReason);
@@ -294,7 +306,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
     public async Task TwoInstancesSweepingOneRun_AdvanceItExactlyOnce()
     {
         await using var seed = await CreateDbContextAsync();
-        await SeedAsync(seed, LiveRun("run-1", deadline: Now.AddSeconds(-1)));
+        await SeedAsync(seed, LiveRun(1, deadline: Now.AddSeconds(-1)));
 
         var first = new PostgresRunReconcilerStore(
             new ControlPlaneDbContext(fixture.BuildOptions()),
@@ -315,33 +327,33 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.All(results, count => Assert.InRange(count, 0, 1));
 
         await using var verify = await CreateDbContextAsync();
-        Assert.Single(await verify.AgentEvents.Where(e => e.RunId == "run-1" && e.Type == AgentEventNames.RunFinished).ToListAsync());
-        Assert.Single(await verify.AgentEvents.Where(e => e.RunId == "run-1" && e.Type == AgentEventNames.CleanupCompleted).ToListAsync());
-        Assert.Single(await verify.AgentEvents.Where(e => e.RunId == "run-1" && e.Type == AgentEventNames.AgentTerminated).ToListAsync());
+        Assert.Single(await verify.AgentEvents.Where(e => e.RunId == 1 && e.Type == AgentEventNames.RunFinished).ToListAsync());
+        Assert.Single(await verify.AgentEvents.Where(e => e.RunId == 1 && e.Type == AgentEventNames.CleanupCompleted).ToListAsync());
+        Assert.Single(await verify.AgentEvents.Where(e => e.RunId == 1 && e.Type == AgentEventNames.AgentTerminated).ToListAsync());
     }
 
     [Fact]
     public async Task ADeadlineTermination_RevokesTheCredential_AfterTheLockIsReleased()
     {
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", deadline: Now.AddSeconds(-1)), credentialExpiresAt: Now.AddHours(3));
+        await SeedAsync(db, LiveRun(1, deadline: Now.AddSeconds(-1)), credentialExpiresAt: Now.AddHours(3));
 
         var gateway = new RecordingLifecycleGatewayClient { RevokeOutcome = RevocationOutcome.Withdrawn(2) };
         await CreateStore(db, gateway).ReconcileAsync(Now, 100, default);
         db.ChangeTracker.Clear();
 
-        Assert.Contains("revoke:attempt-run-1:all", gateway.Calls);
+        Assert.Contains("revoke:attempt-1:all", gateway.Calls);
 
-        var run = await ReadAsync(db, "run-1");
+        var run = await ReadAsync(db, 1);
         Assert.Null(run.CredentialExpiresAt);
-        Assert.Contains(await EventsAsync(db, "run-1"), e => e.Type == AgentEventNames.CredentialRevoked);
+        Assert.Contains(await EventsAsync(db, 1), e => e.Type == AgentEventNames.CredentialRevoked);
     }
 
     [Fact]
     public async Task AnUnreachableGateway_DoesNotBlockTheTermination_AndIsRetriedNextPass()
     {
         await using var db = await CreateDbContextAsync();
-        await SeedAsync(db, LiveRun("run-1", deadline: Now.AddSeconds(-1)), credentialExpiresAt: Now.AddHours(3));
+        await SeedAsync(db, LiveRun(1, deadline: Now.AddSeconds(-1)), credentialExpiresAt: Now.AddHours(3));
 
         var gateway = new RecordingLifecycleGatewayClient { RevokeThrows = new HttpRequestException("unreachable") };
         Assert.Equal(1, await CreateStore(db, gateway).ReconcileAsync(Now, 100, default));
@@ -349,7 +361,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
 
         // The run still ended; only the revoke is outstanding, and the recorded expiry is kept so the
         // next pass retries it rather than assuming the credential is gone.
-        var run = await ReadAsync(db, "run-1");
+        var run = await ReadAsync(db, 1);
         Assert.Equal(AgentRunState.Finished, run.State);
         Assert.NotNull(run.CredentialExpiresAt);
 
@@ -357,7 +369,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         await CreateStore(db, gateway).ReconcileAsync(Now.AddSeconds(30), 100, default);
         db.ChangeTracker.Clear();
 
-        Assert.Null((await ReadAsync(db, "run-1")).CredentialExpiresAt);
+        Assert.Null((await ReadAsync(db, 1)).CredentialExpiresAt);
     }
 
     [Fact]
@@ -367,7 +379,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         // the Control Plane records Pending -> InProgress -> Succeeded and the outcome is unchanged. A run with a
         // WorkspaceId is not selected here; its reclaim is the Worker's. SPEC §11.2, LC-13, ADR-0028.
         await using var db = await CreateDbContextAsync();
-        var run = LiveRun("run-1", deadline: Now.AddSeconds(-1));
+        var run = LiveRun(1, deadline: Now.AddSeconds(-1));
         run.TryTerminate(RunTerminationReason.Deadline, Now, TimeSpan.Zero);
         run.TryCompleteTermination(Now);
         await SeedAsync(db, run);
@@ -375,7 +387,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.Equal(1, await CreateStore(db).ReconcileAsync(Now, 100, default));
         db.ChangeTracker.Clear();
 
-        var stored = await ReadAsync(db, "run-1");
+        var stored = await ReadAsync(db, 1);
         Assert.Equal(CleanupStatus.Succeeded, stored.CleanupStatus);
         Assert.Equal(AgentRunOutcome.Lost, stored.Outcome);
     }
@@ -386,7 +398,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         // The Control Plane cannot delete a namespace, so it must not mark a provisioned run's cleanup done. The
         // Worker records each step through the workspace API instead. SPEC §16.8, LC-13, ADR-0028.
         await using var db = await CreateDbContextAsync();
-        var run = LiveRun("run-1", deadline: Now.AddSeconds(-1));
+        var run = LiveRun(1, deadline: Now.AddSeconds(-1));
         run.TryTerminate(RunTerminationReason.Deadline, Now, TimeSpan.Zero);
         run.TryCompleteTermination(Now);
         var record = AgentRunRecord.FromDomain(run);
@@ -397,7 +409,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.Equal(0, await CreateStore(db).ReconcileAsync(Now, 100, default));
         db.ChangeTracker.Clear();
 
-        var stored = await ReadAsync(db, "run-1");
+        var stored = await ReadAsync(db, 1);
         Assert.Equal(CleanupStatus.Pending, stored.CleanupStatus);
     }
 
@@ -407,7 +419,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         await using var db = await CreateDbContextAsync();
         for (var i = 1; i <= 3; i++)
         {
-            await SeedAsync(db, LiveRun($"run-{i}", deadline: Now.AddSeconds(-1), now: Now.AddMinutes(i)));
+            await SeedAsync(db, LiveRun(i, deadline: Now.AddSeconds(-1), now: Now.AddMinutes(i)));
         }
 
         var store = CreateStore(db);

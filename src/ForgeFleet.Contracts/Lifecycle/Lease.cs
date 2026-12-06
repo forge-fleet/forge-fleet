@@ -13,7 +13,7 @@ namespace ForgeFleet.Contracts.Lifecycle;
 public sealed record Lease
 {
     public required string LeaseId { get; init; }
-    public required string RunId { get; init; }
+    public required long RunId { get; init; }
     public required string AttemptId { get; init; }
     public required string WorkerId { get; init; }
 
@@ -58,7 +58,7 @@ public sealed record Lease
         DateTimeOffset now)
     {
         // Ownership first: a different worker learns nothing about the run's epoch from this answer.
-        if (!string.Equals(WorkerId, workerId, StringComparison.Ordinal))
+        if (WorkerId != workerId)
         {
             return LeaseFence.WrongWorker;
         }

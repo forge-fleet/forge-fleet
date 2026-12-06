@@ -13,7 +13,7 @@ public sealed class AgentRunCreateTests
     [Fact]
     public void Create_StartsPending_AtVersionZero_WithNoLease()
     {
-        var run = AgentRun.Create("run-1", "task-1", "developer", "attempt-1", Now.AddHours(1), Now);
+        var run = AgentRun.Create(1, 1, "task-1", "developer", "attempt-1", Now.AddHours(1), Now);
 
         Assert.Equal(AgentRunState.Pending, run.State);
         Assert.Equal(0, run.Version);
@@ -32,24 +32,23 @@ public sealed class AgentRunCreateTests
         // A run that is born expired is a caller bug, not a state: every attempt has a bounded
         // lifetime that starts when it is created. SPEC §3.
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => AgentRun.Create("run-1", "task-1", "developer", "attempt-1", Now, Now));
+            () => AgentRun.Create(1, 1, "task-1", "developer", "attempt-1", Now, Now));
     }
 
     [Fact]
     public void Create_DeadlineBeforeCreationTime_IsRefused()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => AgentRun.Create("run-1", "task-1", "developer", "attempt-1", Now.AddMinutes(-1), Now));
+            () => AgentRun.Create(1, 1, "task-1", "developer", "attempt-1", Now.AddMinutes(-1), Now));
     }
 
     [Theory]
-    [InlineData("", "task-1", "developer", "attempt-1")]
-    [InlineData("run-1", "", "developer", "attempt-1")]
-    [InlineData("run-1", "task-1", "", "attempt-1")]
-    [InlineData("run-1", "task-1", "developer", "")]
-    public void Create_MissingIdentity_IsRefused(string runId, string taskId, string agentId, string attemptId)
+    [InlineData("", "developer", "attempt-1")]
+    [InlineData("task-1", "", "attempt-1")]
+    [InlineData("task-1", "developer", "")]
+    public void Create_MissingIdentity_IsRefused(string taskId, string agentId, string attemptId)
     {
         Assert.ThrowsAny<ArgumentException>(
-            () => AgentRun.Create(runId, taskId, agentId, attemptId, Now.AddHours(1), Now));
+            () => AgentRun.Create(1, 1, taskId, agentId, attemptId, Now.AddHours(1), Now));
     }
 }

@@ -1,5 +1,4 @@
 using ForgeFleet.Contracts.Lifecycle;
-using ForgeFleet.ControlPlane.Persistence;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
@@ -10,7 +9,8 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// second copy here would drift (ADR-0004).
 /// </summary>
 public sealed record AgentRunInspectionResponse(
-    string RunId,
+    long RunId,
+    long ProjectId,
     string TaskId,
     string AgentId,
     string AttemptId,
@@ -35,24 +35,25 @@ public sealed record AgentRunInspectionResponse(
     /// expiry for the run. The Gateway remains the authority for budget counters; this response
     /// carries metadata only, not a second copy of its ledger. ADR-0004.
     /// </summary>
-    public static AgentRunInspectionResponse FromRecord(AgentRunRecord record) => new(
-        record.RunId,
-        record.TaskId,
-        record.AgentId,
-        record.AttemptId,
-        record.State,
-        record.Outcome,
-        record.CleanupStatus,
-        record.Version,
-        record.LeaseEpoch,
-        record.Deadline,
-        record.CreatedAt,
-        record.StartedAt,
-        record.FinishedAt,
-        HasBudget: record.CredentialExpiresAt is not null,
-        record.CredentialExpiresAt,
-        record.CredentialRequestLimit,
-        record.CredentialMaxConcurrentRequests,
-        record.CredentialInputTokenLimit,
-        record.CredentialOutputTokenLimit);
+    public static AgentRunInspectionResponse FromDomain(AgentRun run) => new(
+        run.RunId,
+        run.ProjectId,
+        run.TaskId,
+        run.AgentId,
+        run.AttemptId,
+        run.State,
+        run.Outcome,
+        run.CleanupStatus,
+        run.Version,
+        run.LeaseEpoch,
+        run.Deadline,
+        run.CreatedAt,
+        run.StartedAt,
+        run.FinishedAt,
+        HasBudget: run.Credential is not null,
+        run.Credential?.ExpiresAt,
+        run.Credential?.RequestLimit,
+        run.Credential?.MaxConcurrentRequests,
+        run.Credential?.InputTokenLimit,
+        run.Credential?.OutputTokenLimit);
 }

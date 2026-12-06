@@ -8,7 +8,7 @@ namespace ForgeFleet.ControlPlane.Leases;
 /// </summary>
 public sealed record LeaseResponse(
     string LeaseId,
-    string RunId,
+    long RunId,
     string TaskId,
     string AttemptId,
     string WorkerId,

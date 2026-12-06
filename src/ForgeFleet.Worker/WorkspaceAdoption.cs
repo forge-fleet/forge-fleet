@@ -27,7 +27,7 @@ public sealed record WorkspaceAdoption
         ArgumentNullException.ThrowIfNull(desired);
 
         string? existingAttemptId = existingLabels?
-            .FirstOrDefault(pair => string.Equals(pair.Key, AttemptIdLabel, StringComparison.Ordinal))
+            .FirstOrDefault(pair => pair.Key == AttemptIdLabel)
             .Value;
 
         if (existingAttemptId is null)

@@ -14,7 +14,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 public sealed class CommandRecord
 {
     public string CommandId { get; set; } = null!;
-    public string RunId { get; set; } = null!;
+    public long RunId { get; set; }
     public long Sequence { get; set; }
 
     public string IdempotencyKey { get; set; } = null!;
@@ -103,13 +103,15 @@ public sealed class CommandRecord
         Message = Message,
         GracePeriod = GracePeriodTicks is { } ticks ? TimeSpan.FromTicks(ticks) : null,
         FinalizationActions = [.. FinalizationActions],
-        BudgetExtension = ExtensionInputTokenLimit is { } input
-            ? new BudgetExtension(
-                input,
-                ExtensionOutputTokenLimit!.Value,
-                ExtensionRequestLimit!.Value,
-                ExtensionMaxConcurrentRequests!.Value)
-            : null,
+        // A budget extension is written as a complete tuple, so all five columns are set together or
+        // none are. Matching the tuple rather than asserting each member keeps that invariant checked.
+        BudgetExtension =
+            ExtensionInputTokenLimit is { } input
+            && ExtensionOutputTokenLimit is { } output
+            && ExtensionRequestLimit is { } requests
+            && ExtensionMaxConcurrentRequests is { } concurrent
+                ? new BudgetExtension(input, output, requests, concurrent)
+                : null,
         CreatedAt = CreatedAt,
         ExpiresAt = ExpiresAt,
     };

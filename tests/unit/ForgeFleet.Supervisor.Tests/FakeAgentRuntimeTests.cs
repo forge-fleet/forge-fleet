@@ -20,7 +20,7 @@ public sealed class FakeAgentRuntimeTests
 
     private static AgentTask Task() => new()
     {
-        RunId = "run-1",
+        RunId = 1,
         TaskId = "task-1",
         AttemptId = "attempt-1",
         RequirementsRevision = 1,

@@ -37,6 +37,6 @@ public sealed class PostgresUsageRecorder(IDbContextFactory<GrantDbContext> cont
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return rows.Select(r => r.ToDomain()).ToArray();
+        return [.. rows.Select(r => r.ToDomain())];
     }
 }

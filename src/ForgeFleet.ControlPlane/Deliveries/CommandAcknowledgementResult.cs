@@ -13,6 +13,30 @@ public sealed record CommandAcknowledgementResult(
     CommandDelivery? Delivery = null,
     LeaseFence? Fence = null)
 {
+    /// <summary>
+    /// True only for <see cref="CommandAcknowledgementOutcome.Recorded"/>, where
+    /// <see cref="RecordedDelivery"/> is set. A caller matches this instead of asserting non-null on the
+    /// optional payload.
+    /// </summary>
+    public bool TryGetRecorded(out CommandDeliveryResult? recorded)
+    {
+        recorded = RecordedDelivery;
+        return Outcome == CommandAcknowledgementOutcome.Recorded && recorded is not null;
+    }
+
+    /// <summary>True only for <see cref="CommandAcknowledgementOutcome.Refused"/>, with the fence set.</summary>
+    public bool TryGetFence(out LeaseFence fence)
+    {
+        if (Outcome == CommandAcknowledgementOutcome.Refused && Fence is { } refused)
+        {
+            fence = refused;
+            return true;
+        }
+
+        fence = default;
+        return false;
+    }
+
     public static CommandAcknowledgementResult Recorded(CommandDeliveryResult delivery) =>
         new(CommandAcknowledgementOutcome.Recorded, RecordedDelivery: delivery);
 

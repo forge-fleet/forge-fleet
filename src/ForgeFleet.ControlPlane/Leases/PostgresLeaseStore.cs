@@ -299,7 +299,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
             return LeaseHeartbeatResult.Refused(LeaseFence.Lapsed);
         }
 
-        var run = await LockRunAsync(runId, cancellationToken);
+        var run = await LockRunAsync(runId.Value, cancellationToken);
         var leaseRecord = await LockLeaseAsync(leaseId, cancellationToken);
         if (run is null || leaseRecord is null)
         {
@@ -353,7 +353,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
             return new LeaseReleaseResult(LeaseReleaseOutcome.LeaseNotFound, null);
         }
 
-        var run = await LockRunAsync(runId, cancellationToken);
+        var run = await LockRunAsync(runId.Value, cancellationToken);
         var leaseRecord = await LockLeaseAsync(leaseId, cancellationToken);
         if (run is null || leaseRecord is null)
         {
@@ -363,7 +363,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         // Ownership is judged before liveness so a stranger learns nothing about the run, and a
         // stale epoch is refused rather than treated as a release it did not make. SPEC §11.3.
-        if (!string.Equals(leaseRecord.WorkerId, workerId, StringComparison.Ordinal))
+        if (leaseRecord.WorkerId != workerId)
         {
             await transaction.CommitAsync(cancellationToken);
             return new LeaseReleaseResult(LeaseReleaseOutcome.WrongWorker, leaseRecord.ToDomain());
@@ -479,14 +479,14 @@ public sealed class PostgresLeaseStore : ILeaseStore
         runRecord.Version = run.Version;
     }
 
-    private async Task<string?> FindRunIdAsync(string leaseId, CancellationToken cancellationToken) =>
+    private async Task<long?> FindRunIdAsync(string leaseId, CancellationToken cancellationToken) =>
         await db.Leases
             .AsNoTracking()
             .Where(l => l.LeaseId == leaseId)
             .Select(l => l.RunId)
             .FirstOrDefaultAsync(cancellationToken);
 
-    private async Task<AgentRunRecord?> LockRunAsync(string runId, CancellationToken cancellationToken)
+    private async Task<AgentRunRecord?> LockRunAsync(long runId, CancellationToken cancellationToken)
     {
         var rows = await db.AgentRuns
             .FromSql($"""SELECT * FROM control_plane.agent_runs WHERE "RunId" = {runId} FOR UPDATE""")

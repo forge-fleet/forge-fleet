@@ -55,7 +55,7 @@ public static class AgentCommandApplier
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(command);
 
-        if (!string.Equals(run.RunId, command.RunId, StringComparison.Ordinal))
+        if (run.RunId != command.RunId)
         {
             throw new ArgumentException(
                 $"Command '{command.CommandId}' targets run '{command.RunId}', not '{run.RunId}'.",
@@ -82,7 +82,7 @@ public static class AgentCommandApplier
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(extension);
 
-        if (!string.Equals(run.RunId, command.RunId, StringComparison.Ordinal))
+        if (run.RunId != command.RunId)
         {
             throw new ArgumentException(
                 $"Command '{command.CommandId}' targets run '{command.RunId}', not '{run.RunId}'.",
@@ -123,7 +123,7 @@ public static class AgentCommandApplier
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(extension);
 
-        if (!string.Equals(run.RunId, command.RunId, StringComparison.Ordinal))
+        if (run.RunId != command.RunId)
         {
             throw new ArgumentException(
                 $"Command '{command.CommandId}' targets run '{command.RunId}', not '{run.RunId}'.",
@@ -184,13 +184,13 @@ public static class AgentCommandApplier
     /// </summary>
     public static bool IsSameIntent(AgentCommand recorded, AgentCommand candidate) =>
         ReferenceEquals(recorded, candidate)
-        || (string.Equals(recorded.RunId, candidate.RunId, StringComparison.Ordinal)
-            && string.Equals(recorded.IdempotencyKey, candidate.IdempotencyKey, StringComparison.Ordinal)
-            && string.Equals(recorded.ActorId, candidate.ActorId, StringComparison.Ordinal)
+        || (recorded.RunId == candidate.RunId
+            && recorded.IdempotencyKey == candidate.IdempotencyKey
+            && recorded.ActorId == candidate.ActorId
             && recorded.Type == candidate.Type
             && recorded.ExpectedRunVersion == candidate.ExpectedRunVersion
             && recorded.Mode == candidate.Mode
-            && string.Equals(recorded.Message, candidate.Message, StringComparison.Ordinal)
+            && recorded.Message == candidate.Message
             && recorded.GracePeriod == candidate.GracePeriod
             && Equals(recorded.BudgetExtension, candidate.BudgetExtension)
             && recorded.FinalizationActions.SequenceEqual(candidate.FinalizationActions));

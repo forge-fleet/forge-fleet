@@ -15,7 +15,8 @@ public sealed class RunReconcilerTests
     {
         var run = new AgentRun
         {
-            RunId = "run-1",
+            RunId = 1,
+            ProjectId = 1,
             TaskId = "task-1",
             AgentId = "developer",
             AttemptId = "attempt-1",
@@ -160,6 +161,7 @@ public sealed class RunReconcilerTests
         var provisioned = AgentRun.Restore(new AgentRunSnapshot
         {
             RunId = run.RunId,
+            ProjectId = run.ProjectId,
             TaskId = run.TaskId,
             AgentId = run.AgentId,
             AttemptId = run.AttemptId,

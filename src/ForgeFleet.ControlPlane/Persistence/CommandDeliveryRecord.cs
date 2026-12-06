@@ -15,7 +15,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 public sealed class CommandDeliveryRecord
 {
     public string CommandId { get; set; } = null!;
-    public string RunId { get; set; } = null!;
+    public long RunId { get; set; }
     public long LeaseEpoch { get; set; }
 
     public CommandDeliveryStatus Status { get; set; }

@@ -27,6 +27,11 @@ public interface IAgentRunStore
     /// </param>
     Task<CreateRunResult> CreateAsync(NewAgentRun run, DateTimeOffset now, CancellationToken cancellationToken);
 
-    /// <summary>The run as persisted, or <see langword="null"/> when no such run exists. SPEC §12.3 (404).</summary>
-    Task<AgentRunRecord?> FindAsync(string runId, CancellationToken cancellationToken);
+    /// <summary>
+    /// The run as persisted, or <see langword="null"/> when no such run exists <em>in the caller's
+    /// project</em>. The project is filtered in the query rather than checked afterwards, so a run in
+    /// another project is one answer with an unknown id: <c>404</c>, never <c>403</c>, because a
+    /// <c>403</c> would confirm the id exists. SPEC §12.3, ADR-0030.
+    /// </summary>
+    Task<AgentRun?> FindAsync(long runId, long projectId, CancellationToken cancellationToken);
 }

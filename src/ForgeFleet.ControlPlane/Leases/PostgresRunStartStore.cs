@@ -22,14 +22,14 @@ public sealed class PostgresRunStartStore(
 {
     public async Task<RunStartResult> ReportRunningAsync(
         string workerId,
-        string runId,
+        long runId,
         string leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
         ArgumentException.ThrowIfNullOrWhiteSpace(leaseId);
 
         try
@@ -53,7 +53,7 @@ public sealed class PostgresRunStartStore(
 
     private async Task<RunStartResult> ReportOnceAsync(
         string workerId,
-        string runId,
+        long runId,
         string leaseId,
         long leaseEpoch,
         DateTimeOffset now,
@@ -69,7 +69,7 @@ public sealed class PostgresRunStartStore(
         }
 
         var leaseRecord = await RowLocks.LockLeaseAsync(db, leaseId, cancellationToken);
-        if (leaseRecord is null || !string.Equals(leaseRecord.RunId, runId, StringComparison.Ordinal))
+        if (leaseRecord is null || leaseRecord.RunId != runId)
         {
             await transaction.CommitAsync(cancellationToken);
             return new RunStartResult.Refused(LeaseFence.Lapsed);

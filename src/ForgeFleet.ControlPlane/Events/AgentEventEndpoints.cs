@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.Events;
@@ -24,11 +25,12 @@ public static class AgentEventEndpoints
     }
 
     private static async Task<IResult> ReadAsync(
-        string runId,
+        long runId,
         [FromQuery] long? after,
         [FromQuery] int? max,
         ClaimsPrincipal user,
         IAgentEventStore store,
+        IProjectStore projects,
         CancellationToken cancellationToken)
     {
         // The same authorization as the rest of the run API: an anonymous caller is refused, not
@@ -53,16 +55,25 @@ public static class AgentEventEndpoints
             return Invalid("'max' must be positive when supplied.");
         }
 
+        // A caller whose token names no project it owns has nothing to read. SPEC §9.1, ADR-0030.
+        var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
+        if (resolution is ProjectResolution.Refused refused)
+        {
+            return refused.Refusal;
+        }
+
+        var project = (ProjectResolution.Resolved)resolution;
+
         var page = await store.ReadAsync(
             runId,
+            project.ProjectId,
             after ?? 0,
             Math.Clamp(max ?? DefaultPageSize, 1, MaxPageSize),
             cancellationToken);
 
         if (page is null)
         {
-            // §12.3 lists 404 for "run not accessible"; this build has no project or owner scoping,
-            // so the text does not claim an authorization check that is not implemented.
+            // §12.3 lists 404 for "run not accessible": another project's run is a miss, not a 403.
             return Results.Problem(
                 title: "Run not found",
                 detail: $"No agent run '{runId}' exists.",

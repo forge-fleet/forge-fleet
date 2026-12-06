@@ -19,7 +19,7 @@ public sealed class AgentSupervisor(
     ILogger<AgentSupervisor> logger) : IAgentRunHost, IAgentCommandDispatcher
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, string> _sessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, string> _sessions = [];
 
     /// <summary>The adapter's advertised capabilities, so a caller can inspect what this Supervisor can offer.</summary>
     public RuntimeCapabilities Capabilities => runtime.Capabilities;
@@ -76,7 +76,7 @@ public sealed class AgentSupervisor(
         DispatchAsync(command.RunId, command, cancellationToken);
 
     public async Task<CommandApplication> DispatchAsync(
-        string runId,
+        long runId,
         RuntimeCommand command,
         CancellationToken cancellationToken)
     {
@@ -113,7 +113,7 @@ public sealed class AgentSupervisor(
         };
     }
 
-    public async Task StopAsync(string runId, CancellationToken cancellationToken)
+    public async Task StopAsync(long runId, CancellationToken cancellationToken)
     {
         string? sessionId;
         lock (_gate)

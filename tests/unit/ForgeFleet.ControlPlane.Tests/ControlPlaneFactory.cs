@@ -1,3 +1,4 @@
+using System.Globalization;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
@@ -5,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace ForgeFleet.ControlPlane.Tests;
 
@@ -17,9 +19,27 @@ public sealed class ControlPlaneFactory(
     string connectionString,
     bool authenticated = true,
     string subject = TestAuthHandler.Subject,
-    IReadOnlyDictionary<string, string?>? extraSettings = null)
+    IReadOnlyDictionary<string, string?>? extraSettings = null,
+    long? project = null,
+    string? projectOwner = null,
+    bool seedProject = true)
     : WebApplicationFactory<Program>
 {
+    private long _seededProjectId;
+
+    /// <summary>
+    /// The identity of the project every seed uses, available once the host has seeded it. The token's
+    /// project claim is proved against this row, so a test that creates runs through the endpoint needs
+    /// it to exist. SPEC §10, ADR-0030.
+    /// </summary>
+    public long ProjectId => _seededProjectId;
+
+    /// <summary>
+    /// The project the token names, or <see langword="null"/> when the token carries no claim. Set once
+    /// the seeded project's identity is known, because the claim is a string and the id is a number.
+    /// </summary>
+    private string? Project { get; set; } = project?.ToString(CultureInfo.InvariantCulture);
+
     /// <summary>
     /// The clock the host resolves. Only the replay-expiry test moves it; every other test reads it
     /// as it stands. Created here rather than in the host so the test owns the same instance the
@@ -67,7 +87,11 @@ public sealed class ControlPlaneFactory(
                 // length without a static that a parallel test class would share.
                 authentication.AddScheme<TestAuthOptions, TestAuthHandler>(
                     TestAuthHandler.SchemeName,
-                    options => options.Subject = subject);
+                    options =>
+                    {
+                        options.Subject = subject;
+                        options.Project = Project;
+                    });
             }
             else
             {
@@ -79,11 +103,45 @@ public sealed class ControlPlaneFactory(
     }
 
     /// <summary>
+    /// Seeds the project the token names, owned by <paramref name="subject"/> unless <paramref name="projectOwner"/>
+    /// says otherwise, once the host is built. A subject longer than the owner column models an invalid
+    /// token, so it is skipped: seeding would fail the insert and mask the behaviour under test.
+    /// </summary>
+    protected override IHost CreateHost(IHostBuilder builder)
+    {
+        var host = base.CreateHost(builder);
+
+        if (seedProject && subject.Length <= ControlPlaneDbContext.MaxIdentifierLength)
+        {
+            using var scope = host.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var owner = projectOwner ?? subject;
+            var existing = db.Projects.FirstOrDefault(p => p.OwnerActorId == owner);
+            if (existing is null)
+            {
+                existing = new ProjectRecord
+                {
+                    OwnerActorId = owner,
+                    DisplayName = "Test project",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                };
+                db.Projects.Add(existing);
+                db.SaveChanges();
+            }
+
+            _seededProjectId = existing.ProjectId;
+            Project ??= _seededProjectId.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return host;
+    }
+
+    /// <summary>
     /// Seeds a run directly through the database, bypassing the create endpoint. Only the command
     /// tests use this; the create tests go through HTTP so the insert path is covered. The attempt id
     /// derives from the run id because a run is now unique per attempt.
     /// </summary>
-    public void SeedRun(string runId, Contracts.Lifecycle.AgentRunState target = Contracts.Lifecycle.AgentRunState.Running)
+    public void SeedRun(long runId, Contracts.Lifecycle.AgentRunState target = Contracts.Lifecycle.AgentRunState.Running)
     {
         using var scope = Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -92,9 +150,10 @@ public sealed class ControlPlaneFactory(
         var run = new Contracts.Lifecycle.AgentRun
         {
             RunId = runId,
+            ProjectId = this.ProjectId,
             TaskId = "task-1",
             AgentId = "developer",
-            AttemptId = $"attempt-{runId}",
+            AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = now.AddHours(1),
             CreatedAt = now,
         };
@@ -117,7 +176,7 @@ public sealed class ControlPlaneFactory(
     /// Seeds <paramref name="count"/> extra events after any the run already has, one per sequence, so a
     /// test can pin the endpoint's page-size bound without driving that many writes through the API.
     /// </summary>
-    public void SeedEvents(string runId, int count)
+    public void SeedEvents(long runId, int count)
     {
         using var scope = Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();

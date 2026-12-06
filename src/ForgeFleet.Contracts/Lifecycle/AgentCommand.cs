@@ -8,7 +8,7 @@ namespace ForgeFleet.Contracts.Lifecycle;
 public sealed class AgentCommand
 {
     public required string CommandId { get; init; }
-    public required string RunId { get; init; }
+    public required long RunId { get; init; }
     public required long Sequence { get; init; }
     public required AgentCommandType Type { get; init; }
     public required string ActorId { get; init; }

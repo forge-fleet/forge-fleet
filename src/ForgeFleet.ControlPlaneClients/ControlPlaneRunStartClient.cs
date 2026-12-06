@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -29,7 +30,7 @@ public sealed class ControlPlaneRunStartClient(
             HttpMethod.Post,
             EndpointUrl.Resolve(
                 options.BaseUrl!,
-                $"v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{Uri.EscapeDataString(lease.RunId)}/started"));
+                $"v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{lease.RunId.ToString(CultureInfo.InvariantCulture)}/started"));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.Token);
         request.Content = JsonContent.Create(new { leaseId = lease.LeaseId, leaseEpoch = lease.LeaseEpoch });
 

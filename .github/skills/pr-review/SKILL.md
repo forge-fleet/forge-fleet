@@ -127,6 +127,15 @@ deliberately:
   claim behaviour that nothing tests.
 - **Explicit failure over silent substitution.** An unsupported mode, capability, or action must return an
   explicit error ([§16.3][163-steering-modes]), never a downgrade.
+- **Persistence boundary.** A store that returns an EF class (`AgentRunRecord`, `CommandRecord`, …) is a
+  finding: the row must be mapped to a domain type at the store's edge
+  ([AGENTS.md](../../../AGENTS.md#working-with-the-database), SPEC §10).
+- **A silenced nullable.** A `!` on a domain or request member hides an invariant the compiler cannot
+  see; prefer a pattern match or a closed result type
+  ([AGENTS.md](../../../AGENTS.md#style)). EF `= null!` initializers are fine.
+- **Schema contract.** A key typed `string` where this platform mints it, a missing foreign key, an
+  index dropped or not recreated by a migration, or a required column added without a backfill is a
+  finding rather than a style choice — each is a silent conversion or a failed migration on real data.
 
 Do not list nits as findings. Prefer one real, proven defect over ten style opinions.
 

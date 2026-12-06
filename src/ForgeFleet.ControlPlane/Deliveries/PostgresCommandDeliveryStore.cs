@@ -78,7 +78,7 @@ public sealed class PostgresCommandDeliveryStore(
             return new CommandPullResult.Refused(LeaseFence.Lapsed);
         }
 
-        if (!string.Equals(lease.RunId, request.RunId, StringComparison.Ordinal))
+        if (lease.RunId != request.RunId)
         {
             // The lease is real but for another run: a caller that mixes them is refused rather than
             // handed a run it does not hold. SPEC §11.3.
@@ -162,7 +162,7 @@ public sealed class PostgresCommandDeliveryStore(
 
     public async Task<CommandAcknowledgementResult> AcknowledgeAsync(
         string workerId,
-        string runId,
+        long runId,
         string commandId,
         CommandAcknowledgementRequest request,
         DateTimeOffset now,
@@ -192,7 +192,7 @@ public sealed class PostgresCommandDeliveryStore(
 
     private async Task<CommandAcknowledgementResult> AcknowledgeOnceAsync(
         string workerId,
-        string runId,
+        long runId,
         string commandId,
         CommandAcknowledgementRequest request,
         CommandDeliveryStatus status,
@@ -208,14 +208,14 @@ public sealed class PostgresCommandDeliveryStore(
             return CommandAcknowledgementResult.RunNotFound();
         }
 
-        var lease = await RowLocks.LockLeaseAsync(db, request.LeaseId!, cancellationToken);
+        var lease = await RowLocks.LockLeaseAsync(db, request.LeaseId, cancellationToken);
         if (lease is null)
         {
             await transaction.CommitAsync(cancellationToken);
             return CommandAcknowledgementResult.Refused(LeaseFence.Lapsed);
         }
 
-        if (!string.Equals(lease.RunId, runId, StringComparison.Ordinal))
+        if (lease.RunId != runId)
         {
             await transaction.CommitAsync(cancellationToken);
             return CommandAcknowledgementResult.Refused(LeaseFence.WrongWorker);
@@ -263,7 +263,7 @@ public sealed class PostgresCommandDeliveryStore(
 
         record.Apply(delivery);
         var eventSequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
-        WriteDeliveryEvent(command.CommandId, command.RunId, command.Sequence, request.LeaseId!, delivery, now, ref eventSequence);
+        WriteDeliveryEvent(command.CommandId, command.RunId, command.Sequence, request.LeaseId, delivery, now, ref eventSequence);
 
         try
         {
@@ -281,13 +281,23 @@ public sealed class PostgresCommandDeliveryStore(
     }
 
     public async Task<CommandInspection?> FindCommandAsync(
-        string runId,
+        long runId,
+        long projectId,
         string commandId,
         CancellationToken cancellationToken)
     {
+        // The run must be in the caller's project, and the command must be on that run. Both are in the
+        // query so another project's command is a plain miss rather than a 403 that confirms it exists.
+        // SPEC §12.3, ADR-0030.
         var command = await db.Commands
             .AsNoTracking()
-            .FirstOrDefaultAsync(c => c.CommandId == commandId && c.RunId == runId, cancellationToken);
+            .Where(c => c.CommandId == commandId && c.RunId == runId)
+            .Join(
+                db.AgentRuns.AsNoTracking().Where(r => r.ProjectId == projectId),
+                c => c.RunId,
+                r => r.RunId,
+                (c, _) => c)
+            .FirstOrDefaultAsync(cancellationToken);
 
         if (command is null)
         {
@@ -505,7 +515,7 @@ public sealed class PostgresCommandDeliveryStore(
     /// </summary>
     private void WriteDeliveryEvent(
         string commandId,
-        string runId,
+        long runId,
         long sequence,
         string leaseId,
         CommandDelivery delivery,
@@ -559,7 +569,7 @@ public sealed class PostgresCommandDeliveryStore(
         }
     }
 
-    private void LogSequenceCollision(DbUpdateException exception, string runId)
+    private void LogSequenceCollision(DbUpdateException exception, long runId)
     {
         if (logger.IsEnabled(LogLevel.Debug))
         {

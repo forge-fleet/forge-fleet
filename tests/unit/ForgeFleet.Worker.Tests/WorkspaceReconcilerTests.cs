@@ -44,7 +44,7 @@ public sealed class WorkspaceReconcilerTests
     private static WorkspaceFence Held() => _ => Task.FromResult(true);
 
     private static WorkerLease Lease(long epoch = 1) =>
-        new("lease-1", "run-1", epoch, DateTimeOffset.UtcNow.AddSeconds(60), AttemptId: "attempt-1");
+        new("lease-1", 1, epoch, DateTimeOffset.UtcNow.AddSeconds(60), AttemptId: "attempt-1");
 
     [Fact]
     public async Task AClaimedRun_ProvisionsOnce_AndASecondPassConvergesWithoutReapplying()
@@ -173,7 +173,7 @@ public sealed class WorkspaceReconcilerTests
     {
         var cluster = new FakeWorkspaceCluster();
         var controlPlane = new FakeWorkspaceControlPlaneClient();
-        controlPlane.Pending.Add(new WorkspaceCleanupWork("run-1", "attempt-1", "ws-attempt-1", 2));
+        controlPlane.Pending.Add(new WorkspaceCleanupWork(1, "attempt-1", "ws-attempt-1", 2));
         var cleanup = new WorkspaceCleanupService(
             cluster,
             controlPlane,
@@ -196,7 +196,7 @@ public sealed class WorkspaceReconcilerTests
             DeleteThrows = new WorkspaceAuthorityDeniedException("forbidden: cannot delete namespaces"),
         };
         var controlPlane = new FakeWorkspaceControlPlaneClient();
-        controlPlane.Pending.Add(new WorkspaceCleanupWork("run-1", "attempt-1", "ws-attempt-1", 2));
+        controlPlane.Pending.Add(new WorkspaceCleanupWork(1, "attempt-1", "ws-attempt-1", 2));
         var cleanup = new WorkspaceCleanupService(
             cluster,
             controlPlane,
@@ -221,7 +221,7 @@ public sealed class WorkspaceReconcilerTests
         var controlPlane = new FakeWorkspaceControlPlaneClient();
         for (var i = 0; i < 5; i++)
         {
-            controlPlane.Pending.Add(new WorkspaceCleanupWork($"run-{i}", $"attempt-{i}", $"ws-attempt-{i}", 1));
+            controlPlane.Pending.Add(new WorkspaceCleanupWork(i, $"attempt-{i}", $"ws-attempt-{i}", 1));
         }
 
         var cleanup = new WorkspaceCleanupService(

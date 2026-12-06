@@ -13,7 +13,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 public sealed class LeaseRecord
 {
     public string LeaseId { get; set; } = null!;
-    public string RunId { get; set; } = null!;
+    public long RunId { get; set; }
     public string AttemptId { get; set; } = null!;
     public string WorkerId { get; set; } = null!;
 

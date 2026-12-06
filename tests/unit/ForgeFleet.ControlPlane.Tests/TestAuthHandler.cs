@@ -28,9 +28,16 @@ public sealed class TestAuthHandler(
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var identity = new ClaimsIdentity(
-            [new Claim(ClaimTypes.NameIdentifier, Options.Subject)],
-            SchemeName);
+        var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, Options.Subject) };
+
+        // A project claim is the request to act in a project; the endpoint proves ownership against the
+        // stored row. A null value models a token issued before projects existed. SPEC §9.1, ADR-0030.
+        if (Options.Project is not null)
+        {
+            claims.Add(new Claim("project", Options.Project));
+        }
+
+        var identity = new ClaimsIdentity(claims, SchemeName);
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
         return Task.FromResult(AuthenticateResult.Success(ticket));
     }
@@ -40,4 +47,7 @@ public sealed class TestAuthHandler(
 public sealed class TestAuthOptions : AuthenticationSchemeOptions
 {
     public string Subject { get; set; } = TestAuthHandler.Subject;
+
+    /// <summary>The project the token names, or <see langword="null"/> for a token with no claim.</summary>
+    public string? Project { get; set; }
 }

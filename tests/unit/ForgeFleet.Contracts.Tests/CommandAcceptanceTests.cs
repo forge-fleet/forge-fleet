@@ -34,7 +34,7 @@ public sealed class CommandAcceptanceTests
         var command = new AgentCommand
         {
             CommandId = "cmd-1",
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 1,
             Type = type,
             ActorId = "owner-1",
@@ -54,7 +54,7 @@ public sealed class CommandAcceptanceTests
         var command = new AgentCommand
         {
             CommandId = "cmd-1",
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 1,
             Type = AgentCommandType.Steer,
             ActorId = "owner-1",

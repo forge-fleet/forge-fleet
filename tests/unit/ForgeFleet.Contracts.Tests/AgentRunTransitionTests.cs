@@ -8,7 +8,8 @@ public sealed class AgentRunTransitionTests
 
     private static AgentRun CreateRun() => new()
     {
-        RunId = "run-1",
+        RunId = 1,
+        ProjectId = 1,
         TaskId = "task-1",
         AgentId = "developer",
         AttemptId = "attempt-1",

@@ -1,3 +1,4 @@
+using System.Globalization;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Persistence;
@@ -17,9 +18,19 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        // The run row references a project; these tests seed runs directly rather than through the
+        // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private static long _projectId;
 
     private async Task<PostgresAgentRunStore> CreateStoreAsync(
         DbContextOptions<ControlPlaneDbContext>? options = null,
@@ -39,14 +50,15 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     /// Seeds a Running run at version 2 by walking the table, then persisting it. The attempt id
     /// derives from the run id because a run is unique per attempt.
     /// </summary>
-    private static async Task SeedRunningRunAsync(ControlPlaneDbContext db, string runId = "run-1")
+    private static async Task SeedRunningRunAsync(ControlPlaneDbContext db, long runId = 1)
     {
         var run = new AgentRun
         {
             RunId = runId,
+            ProjectId = _projectId,
             TaskId = "task-1",
             AgentId = "developer",
-            AttemptId = $"attempt-{runId}",
+            AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = Now.AddHours(1),
             CreatedAt = Now,
         };
@@ -58,9 +70,9 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await db.SaveChangesAsync();
     }
 
-    private static NewAgentRun NewRun(string runId, string attemptId, string key, DateTimeOffset now) => new()
+    private static NewAgentRun NewRun(string attemptId, string key, DateTimeOffset now) => new()
     {
-        RunId = runId,
+        ProjectId = _projectId,
         TaskId = "task-1",
         AgentId = "developer",
         AttemptId = attemptId,
@@ -77,7 +89,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         string commandId = "cmd-1") => new()
         {
             CommandId = commandId,
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 0,
             Type = type,
             ActorId = "owner-1",
@@ -91,7 +103,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     private static AgentCommand BudgetCommand(
         long expectedVersion = 2,
         DateTimeOffset? expiresAt = null,
-        string runId = "run-1") => new()
+        long runId = 1) => new()
         {
             CommandId = $"budget-{Guid.NewGuid():n}",
             RunId = runId,
@@ -178,7 +190,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         Assert.Single(await verify.Commands.ToListAsync());
         Assert.Single(await verify.AgentEvents.ToListAsync());
 
-        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
         Assert.Equal(3, run.Version);
     }
 
@@ -262,14 +274,20 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         }
 
         await fixture.ResetAsync();
+        await using (var reseed = await fixture.CreateDbContextAsync())
+        {
+            _projectId = await TestProjects.SeedAsync(reseed);
+        }
+
         await using (var wrongStateDb = await fixture.CreateDbContextAsync())
         {
             var run = new AgentRun
             {
-                RunId = "run-1",
+                RunId = 1,
+                ProjectId = _projectId,
                 TaskId = "task-1",
                 AgentId = "developer",
-                AttemptId = "attempt-run-1",
+                AttemptId = "attempt-1",
                 Deadline = Now.AddHours(1),
                 CreatedAt = Now,
             };
@@ -305,7 +323,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
 
         Assert.IsType<CommandApplyResult.Applied>(submission.Acceptance!.Result);
-        Assert.Equal(["extend:attempt-run-1"], gateway.Calls);
+        Assert.Equal(["extend:attempt-1"], gateway.Calls);
         Assert.Equal((5_000L, 3_000L, 20, 3), gateway.LastBudgetExtension);
         await using var verify = await fixture.CreateDbContextAsync();
         var run = await verify.AgentRuns.SingleAsync();
@@ -408,7 +426,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         Assert.Equal(
             new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
             competingSubmission.Acceptance!.Result);
-        Assert.Equal(["extend:attempt-run-1"], gateway.Calls);
+        Assert.Equal(["extend:attempt-1"], gateway.Calls);
 
         await using var verify = await fixture.CreateDbContextAsync();
         var run = await verify.AgentRuns.SingleAsync();
@@ -428,7 +446,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
         Assert.IsType<CommandApplyResult.Applied>(finalize.Acceptance!.Result);
-        Assert.Equal(["revoke:attempt-run-1:Ordinary"], gateway.Calls);
+        Assert.Equal(["revoke:attempt-1:Ordinary"], gateway.Calls);
 
         await using (var verify = await fixture.CreateDbContextAsync())
         {
@@ -438,13 +456,18 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         }
 
         await fixture.ResetAsync();
+        await using (var reseed = await fixture.CreateDbContextAsync())
+        {
+            _projectId = await TestProjects.SeedAsync(reseed);
+        }
+
         await using var killDb = await fixture.CreateDbContextAsync();
         await SeedRunningRunAsync(killDb);
         var killGateway = new RecordingLifecycleGatewayClient();
         var killStore = await CreateStoreAsync(gateway: killGateway);
         var killed = await killStore.SubmitAsync(Command(AgentCommandType.Kill, 2), Now, default);
         Assert.IsType<CommandApplyResult.Applied>(killed.Acceptance!.Result);
-        Assert.Equal(["revoke:attempt-run-1:all"], killGateway.Calls);
+        Assert.Equal(["revoke:attempt-1:all"], killGateway.Calls);
     }
 
     [Fact]
@@ -472,7 +495,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         gateway.RevokeOutcome = RevocationOutcome.Withdrawn(0);
 
         await using var verify = await fixture.CreateDbContextAsync();
-        var finalizing = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        var finalizing = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
         var kill = await store.SubmitAsync(
             Command(AgentCommandType.Kill, finalizing.Version, idempotencyKey: "kill-1", commandId: "cmd-kill"),
             Now,
@@ -481,7 +504,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         Assert.IsType<CommandApplyResult.Applied>(kill.Acceptance!.Result);
 
         await using var final = await fixture.CreateDbContextAsync();
-        var run = await final.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        var run = await final.AgentRuns.SingleAsync(r => r.RunId == 1);
         Assert.Equal(AgentRunState.Terminating, run.State);
         Assert.Equal(AgentRunOutcome.Killed, run.Outcome);
         Assert.Equal(2, (await final.Commands.ToListAsync()).Count);
@@ -503,7 +526,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var submission = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
 
         Assert.Equal(CommandSubmissionStatus.GatewayFailure, submission.Status);
-        Assert.Equal(["revoke:attempt-run-1:Ordinary"], gateway.Calls);
+        Assert.Equal(["revoke:attempt-1:Ordinary"], gateway.Calls);
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Empty(await verify.Commands.ToListAsync());
         Assert.Empty(await verify.AgentEvents.ToListAsync());
@@ -549,8 +572,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     public async Task SequenceIsPerRun_SoTwoRunsBothStartAtOne()
     {
         await using var db = await fixture.CreateDbContextAsync();
-        await SeedRunningRunAsync(db, "run-1");
-        await SeedRunningRunAsync(db, "run-2");
+        await SeedRunningRunAsync(db, 1);
+        await SeedRunningRunAsync(db, 2);
         var store = await CreateStoreAsync();
 
         var first = await store.SubmitAsync(Command(AgentCommandType.Steer, 2, "k1", "c1"), Now, default);
@@ -559,7 +582,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             new AgentCommand
             {
                 CommandId = "c2",
-                RunId = "run-2",
+                RunId = 2,
                 Sequence = 0,
                 Type = AgentCommandType.Steer,
                 ActorId = "owner-1",
@@ -635,7 +658,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var now = Now;
 
         var result = await store.CreateAsync(
-            NewRun("run-new", "attempt-new", "create-key", now),
+            NewRun("attempt-new", "create-key", now),
             now,
             default);
 
@@ -645,7 +668,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         await using var verify = await fixture.CreateDbContextAsync();
         var stored = await verify.AgentRuns.SingleAsync();
-        Assert.Equal("run-new", stored.RunId);
+        Assert.Equal(created.Run.RunId, stored.RunId);
         Assert.Equal(AgentRunState.Pending, stored.State);
         Assert.Equal("create-key", stored.CreateIdempotencyKey);
 
@@ -659,14 +682,15 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     public async Task Create_Replay_ReturnsTheOriginal_AndWritesNothing()
     {
         var store = await CreateStoreAsync();
-        var run = NewRun("run-new", "attempt-new", "create-key", Now);
+        var run = NewRun("attempt-new", "create-key", Now);
 
         var first = await store.CreateAsync(run, Now, default);
-        var replay = await store.CreateAsync(run with { RunId = "run-other" }, Now, default);
+        var replay = await store.CreateAsync(run, Now, default);
 
         Assert.IsType<CreateRunResult.Created>(first);
         var replayed = Assert.IsType<CreateRunResult.Replayed>(replay);
-        Assert.Equal("run-new", replayed.Run.RunId);
+        // The replay is the same stored row, so it carries the id the first create was assigned.
+        Assert.Equal(((CreateRunResult.Created)first).Run.RunId, replayed.Run.RunId);
 
         await using var verify = await fixture.CreateDbContextAsync();
         Assert.Single(await verify.AgentRuns.ToListAsync());
@@ -677,7 +701,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     public async Task Create_ReplayOfAnExpiredRun_Conflicts_AndDoesNotReviveIt()
     {
         var store = await CreateStoreAsync();
-        var run = NewRun("run-new", "attempt-new", "create-key", Now);
+        var run = NewRun("attempt-new", "create-key", Now);
 
         var first = await store.CreateAsync(run, Now, default);
         Assert.IsType<CreateRunResult.Created>(first);
@@ -696,7 +720,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     public async Task Create_FreshRunWithAPastDeadline_IsRejected_AndWritesNothing()
     {
         var store = await CreateStoreAsync();
-        var run = NewRun("run-new", "attempt-new", "create-key", Now) with
+        var run = NewRun("attempt-new", "create-key", Now) with
         {
             Deadline = Now.AddMinutes(-1),
         };
@@ -716,9 +740,9 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     {
         var store = await CreateStoreAsync();
 
-        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), Now, default);
+        await store.CreateAsync(NewRun("attempt-new", "create-key", Now), Now, default);
         var second = await store.CreateAsync(
-            NewRun("run-other", "attempt-new", "different-key", Now),
+            NewRun("attempt-new", "different-key", Now),
             Now,
             default);
 
@@ -758,7 +782,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         try
         {
             var store = await CreateStoreAsync();
-            var run = NewRun("run-new", "attempt-new", "create-key", Now) with
+            var run = NewRun("attempt-new", "create-key", Now) with
             {
                 ActorId = "force-event-failure",
             };
@@ -837,13 +861,15 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     public async Task Find_ReturnsThePersistedRun_OrNull()
     {
         var store = await CreateStoreAsync();
-        await store.CreateAsync(NewRun("run-new", "attempt-new", "create-key", Now), Now, default);
+        var created = Assert.IsType<CreateRunResult.Created>(
+            await store.CreateAsync(NewRun("attempt-new", "create-key", Now), Now, default));
 
-        var found = await store.FindAsync("run-new", default);
+        var found = await store.FindAsync(created.Run.RunId, _projectId, CancellationToken.None);
         Assert.NotNull(found);
         Assert.Equal("attempt-new", found.AttemptId);
 
-        Assert.Null(await store.FindAsync("run-missing", default));
+        // A different project cannot see it: the project predicate is part of the lookup. ADR-0030.
+        Assert.Null(await store.FindAsync(created.Run.RunId, _projectId + 1, CancellationToken.None));
     }
 
     [Fact]
