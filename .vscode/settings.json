@@ -116,6 +116,7 @@
     "tmpfs",
     "tostring",
     "typescriptlang",
+    "unstorable",
     "upserts",
     "vite",
     "vuejs",

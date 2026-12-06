@@ -7,10 +7,6 @@ namespace ForgeFleet.ControlPlane.Projects;
 /// </summary>
 public abstract record ProjectResolution
 {
-    private ProjectResolution()
-    {
-    }
-
     /// <summary>The project the caller may act in.</summary>
     public sealed record Resolved(long ProjectId) : ProjectResolution;
 
