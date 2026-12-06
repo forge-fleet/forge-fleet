@@ -141,6 +141,26 @@ public sealed class CommandListEndpointTests(PostgresFixture fixture)
         await response.Content.ReadFromJsonAsync<JsonObject>()
         ?? throw new InvalidOperationException("Expected a JSON object body.");
 
+    /// <summary>Moves the run to <c>Finalizing</c>, where ordinary steering is refused. SPEC §9.1.</summary>
+    private async Task MoveToFinalizingAsync(long runId)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var record = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+        var run = record.ToDomain();
+        Assert.True(run.TryTransition(Contracts.Lifecycle.AgentRunState.Finalizing, DateTimeOffset.UtcNow));
+        record.State = run.State;
+        record.Version = run.Version;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<long> CurrentVersionAsync(long runId)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        return await db.AgentRuns.Where(r => r.RunId == runId).Select(r => r.Version).SingleAsync();
+    }
+
     private static JsonArray CommandsOf(JsonObject page) => page["commands"]!.AsArray();
 
     [Fact]
@@ -214,6 +234,81 @@ public sealed class CommandListEndpointTests(PostgresFixture fixture)
         var acceptedPage = await ReadObjectAsync(await ListAsync(runId, "?status=Accepted"));
         var acceptedIds = CommandsOf(acceptedPage).Select(c => c!["commandId"]!.GetValue<long>()).ToList();
         Assert.Equal([acceptedOnly.CommandId], acceptedIds);
+    }
+
+    [Fact]
+    public async Task List_FiltersBeforeThePageBound_SoAFilteredPageStaysFull()
+    {
+        var (runId, leaseId, epoch) = await SetupRunAsync();
+        await SubmitSteerAsync(runId);
+        await SubmitSteerAsync(runId);
+        Assert.Equal(HttpStatusCode.OK, (await PullAsync(runId, leaseId, epoch, afterSequence: 0)).StatusCode);
+        var acceptedOnly = await SubmitSteerAsync(runId);
+
+        // The first two commands are Delivered and the third is Accepted. Asking for one Accepted command
+        // must return it, not an empty page: a filter applied after `max` would bound the unfiltered set
+        // first and shorten this page to nothing. SPEC §12.3, ADR-0036.
+        var page = await ReadObjectAsync(await ListAsync(runId, "?status=Accepted&max=1"));
+        var row = Assert.Single(CommandsOf(page));
+        Assert.Equal(acceptedOnly.CommandId, row!["commandId"]!.GetValue<long>());
+        Assert.Equal("Accepted", row["deliveryStatus"]!.GetValue<string>());
+
+        // And a Delivered page bounded to one row reports there is more, rather than claiming a short
+        // filtered set is everything.
+        var capped = await ReadObjectAsync(await ListAsync(runId, "?status=Delivered&max=1"));
+        Assert.Single(CommandsOf(capped));
+        Assert.True(capped["hasMore"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task ACommandRejectedAtSubmit_IsRejectedFromTheListAndTheInspection()
+    {
+        var (runId, _, _) = await SetupRunAsync();
+        var (commandId, sequence) = await SubmitSteerAsync(runId);
+
+        // Move the run past ordinary steering, the way a Finalize would, so the next steer is refused by
+        // the acceptance rule. A rejected command is still persisted with a sequence and a Rejected status
+        // row, and no delivery row ever exists for it. SPEC §9.1, §12.3.
+        await MoveToFinalizingAsync(runId);
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    type = "Steer",
+                    expectedRunVersion = await CurrentVersionAsync(runId),
+                    message = "keep going",
+                }),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        request.Headers.Add("Idempotency-Key", $"steer-{Guid.NewGuid():n}");
+
+        var rejected = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+
+        // The list reports the status the `commands` row was written with, not a blanket `Accepted`: a
+        // literal Accepted fallback would be indistinguishable from the correct answer only for commands
+        // that were applied at submit time, which this one was not. ADR-0036.
+        var page = await ReadObjectAsync(await ListAsync(runId, "?status=Rejected"));
+        var rejectedRow = Assert.Single(CommandsOf(page));
+        Assert.Equal("Rejected", rejectedRow!["deliveryStatus"]!.GetValue<string>());
+        Assert.Equal(sequence + 1, rejectedRow["sequence"]!.GetValue<long>());
+        Assert.False(rejectedRow.AsObject().ContainsKey("leaseEpoch"));
+
+        // Inspection must agree with the list for the same command, or a console reading both sees two
+        // different answers to one question. ADR-0036.
+        var inspected = await ReadObjectAsync(
+            await _client.GetAsync(
+                $"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands/{rejectedRow["commandId"]!.GetValue<long>()}"));
+        Assert.Equal("Rejected", inspected["deliveryStatus"]!.GetValue<string>());
+
+        // The first, accepted command is untouched by all of this.
+        var acceptedPage = await ReadObjectAsync(await ListAsync(runId, "?status=Accepted"));
+        Assert.Equal(commandId, Assert.Single(CommandsOf(acceptedPage))!["commandId"]!.GetValue<long>());
     }
 
     [Fact]

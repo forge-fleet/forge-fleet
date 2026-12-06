@@ -23,8 +23,9 @@ submit time, so the two sources have to be combined without letting one hide the
 
 The query starts from `commands` for the run and joins the delivery at the command's highest
 `LeaseEpoch` — the same "latest grant describes the command now" rule inspection already uses. When no
-delivery row exists the effective status is the command row's, so a never-pulled command is `Accepted` and
-the same command is `Delivered` after a pull. The derivation, including the `status` filter, is expressed
+delivery row exists the effective status is the command row's, so a command that was accepted and not yet
+pulled is `Accepted`, a command refused at submit reports `Rejected` (or `Failed` for a conflict), and the
+same command is `Delivered` after a pull. The derivation, including the `status` filter, is expressed
 inside the query rather than applied to a materialised page: filtering after the page bound would drop rows
 from a page that was already limited, and the caller would read a short page as the whole set.
 
@@ -60,13 +61,18 @@ scans rather than the persisted row ([ADR-0032](0032-run-list-cursor-paging.md))
   needs the newest state re-reads from the start.
 - The list reports the latest delivery per command regardless of epoch, so a command delivered in an earlier
   epoch and then never redelivered still reports its last known status rather than reverting to `Accepted`.
+- Inspection (`GET …/commands/{commandId}`) falls back to the command row's persisted status for the same
+  reason, so a command refused at submit reads `Rejected` on both reads rather than `Rejected` from the list
+  and `Accepted` from the inspection.
 - `Applied` stays the adapter's confirmation; the list does not derive it from event names, which belongs to
   the run card.
 
 ## Verification
 
 [CommandListEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/CommandListEndpointTests.cs) asserts
-one command is `Accepted` with no `leaseEpoch` before any pull and `Delivered` with the epoch after one, pages
-by sequence across two pages, filters by each effective status, asserts the summary omits the delivery and
-payload fields, and proves another project's run is `404`, an unknown run is `404`, an unknown status is
-`400`, an anonymous caller is `401`, and a run with no commands is an empty page.
+one command is `Accepted` with no `leaseEpoch` before any pull and `Delivered` with the epoch after one, a
+command refused at submit is `Rejected` from both the list and the inspection, pages by sequence across two
+pages, filters by each effective status including alongside a `max` bound so a filtered page stays full,
+asserts the summary omits the delivery and payload fields, and proves another project's run is `404`, an
+unknown run is `404`, an unknown status is `400`, an anonymous caller is `401`, and a run with no commands is
+an empty page.

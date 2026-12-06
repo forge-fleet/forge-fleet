@@ -25,8 +25,11 @@ public sealed record CommandInspectionResponse(
     string? ErrorCode)
 {
     /// <summary>
-    /// A command that no worker has been offered yet is <c>Accepted</c>: it was persisted, and delivery
-    /// has not started. Reporting a made-up delivery row would blur the distinction §12.3 draws.
+    /// A command that no worker has been offered reports the status its row was persisted with:
+    /// <c>Accepted</c> for one that awaits delivery, <c>Rejected</c> or <c>Failed</c> for a submit-time
+    /// decision that will never be delivered. Reporting a made-up delivery row would blur the
+    /// distinction §12.3 draws, and falling back to <c>Accepted</c> would contradict the command list for
+    /// a refused command. ADR-0036.
     /// </summary>
     public static CommandInspectionResponse FromInspection(CommandInspection inspection)
     {
@@ -43,7 +46,7 @@ public sealed record CommandInspectionResponse(
             command.CreatedAt,
             command.ExpiresAt,
             command.ExpectedRunVersion,
-            delivery?.Status ?? CommandDeliveryStatus.Accepted,
+            delivery?.Status ?? inspection.PersistedStatus,
             delivery?.Attempt ?? 0,
             delivery?.DeliveredAt,
             delivery?.AcknowledgedAt,
