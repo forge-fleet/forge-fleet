@@ -342,6 +342,37 @@ public sealed class AuditEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task RefusalFromATokenWithNoProjectClaim_IsRecordedUnderNoProject()
+    {
+        // A token that names no project still gets its refusal recorded rather than dropped: the row is
+        // written with a null ProjectId, because filing it under a claim the caller never made would put
+        // one tenant's refusal under another's visibility. Recorded, not yet readable — the read is
+        // project-scoped. LC-08, ADR-0030, ADR-0034.
+        await using var db = await fixture.CreateDbContextAsync();
+        var recorder = new ControlPlane.Audit.PostgresAuthorizationAudit(
+            new ControlPlane.Audit.PostgresAuditStore(db),
+            new ControlPlane.Projects.PostgresProjectStore(db),
+            TimeProvider.System);
+
+        var user = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, TestProjects.OwnerId)],
+            "test"));
+
+        await recorder.RecordRefusalAsync(
+            user,
+            "kill",
+            AuditDecisionReason.KillCapabilityRequired,
+            AuditTarget.ForRun(9));
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        var row = Assert.Single(await verify.AuditEvents.ToListAsync());
+        Assert.Equal(AuditDecision.Refused, row.Decision);
+        Assert.Null(row.ProjectId);
+        Assert.Equal(TestProjects.OwnerId, row.ActorId);
+        Assert.Equal(9, row.RunId);
+    }
+
+    [Fact]
     public async Task List_IsCursorPaged_AndScopedToTheCallersProject()
     {
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);

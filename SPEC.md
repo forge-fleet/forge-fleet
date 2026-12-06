@@ -507,9 +507,10 @@ committed on its own, since the handler it refused never ran and there is no cha
 with, and it is written with a server-side bound rather than the request's cancellation so the caller
 cannot suppress the record of its own refusal by disconnecting. An allow that mutates state writes its
 row **in the same transaction as the mutation**, so an attempted change that never landed leaves no
-row claiming it was permitted. A capability-gated read that changes nothing (the worker registry,
-[§12.3](#123-control-plane-api--agent-runs)) writes no row: it has no change to join and it is not an
-`LC-08` refusal. The row names the actor, the capability, the verdict, the target's identity
+row claiming it was permitted. An **allow** of a capability-gated read that changes nothing (the worker
+registry, [§12.3](#123-control-plane-api--agent-runs)) writes no row: it has no change to join. A
+**refusal** of that same read is recorded like any other, because a `403` with no row is exactly the gap
+[LC-08](#202-lifecycle-lc) exists to close. The row names the actor, the capability, the verdict, the target's identity
 (`RunId`/`AttemptId`), a reason, and the instant — and never a task, an agent, or a payload, because a
 refusal may name a run in another project whose content the caller may not read.
 `GET /v1/audit-events` is scoped to the caller's project and cursor-paged. A literal collection
