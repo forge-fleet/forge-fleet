@@ -122,12 +122,14 @@ public static class AgentRunEndpoints
         // taken from the body: a caller with no project claim, or one naming a project it does not own,
         // is refused 403 rather than defaulted into some project. SPEC §9.1, ADR-0030.
         var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
-        if (resolution is ProjectResolution.Refused refused)
+        if (resolution is not ProjectResolution.Resolved project)
         {
-            return refused.Refusal;
+            return resolution switch
+            {
+                ProjectResolution.Refused refused => refused.Refusal,
+                _ => throw new InvalidOperationException($"Unhandled project resolution {resolution.GetType().Name}."),
+            };
         }
-
-        var project = (ProjectResolution.Resolved)resolution;
 
         var now = timeProvider.GetUtcNow();
         if (ResolveDeadline(request, now, out var deadline) is { } deadlineError)
@@ -179,12 +181,14 @@ public static class AgentRunEndpoints
         // A caller whose token names no project it owns has nothing to inspect; it is refused rather
         // than shown an empty result. SPEC §9.1, ADR-0030.
         var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
-        if (resolution is ProjectResolution.Refused refused)
+        if (resolution is not ProjectResolution.Resolved project)
         {
-            return refused.Refusal;
+            return resolution switch
+            {
+                ProjectResolution.Refused refused => refused.Refusal,
+                _ => throw new InvalidOperationException($"Unhandled project resolution {resolution.GetType().Name}."),
+            };
         }
-
-        var project = (ProjectResolution.Resolved)resolution;
 
         var run = await store.FindAsync(runId, project.ProjectId, cancellationToken);
         return run is null

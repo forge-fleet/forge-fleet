@@ -1,12 +1,12 @@
 # ADR-0030: A project is a row with an owner; a run is bound to it and reads are scoped by it
 
-|                  |                                                                                                                                                                                                                                                                                                    |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted                                                                                                                                                                                                                                                                                           |
-| **Date**         | 2026-12-06                                                                                                                                                                                                                                                                                         |
-| **Spec**         | [§9.1 Command authorization and precedence](../../SPEC.md#91-command-authorization-and-precedence) · [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§20.2 Lifecycle LC](../../SPEC.md#202-lifecycle-lc)             |
-| **Related**      | [ADR index](README.md) · [ADR-0003](0003-development-jwt-authentication.md) authentication · [ADR-0004](0004-postgresql-storage.md) storage · [ADR-0020](0020-one-run-per-attempt.md) one run per attempt · [ADR-0025](0025-worker-registration-and-readiness.md) readiness judged on every read   |
-| **Verification** | [ProjectScopingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ProjectScopingTests.cs) · [AgentRunEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentRunEndpointTests.cs) |
+|                  |                                                                                                                                                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Status**       | Accepted                                                                                                                                                                                                                                                                                         |
+| **Date**         | 2026-12-06                                                                                                                                                                                                                                                                                       |
+| **Spec**         | [§9.1 Command authorization and precedence](../../SPEC.md#91-command-authorization-and-precedence) · [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§20.2 Lifecycle LC](../../SPEC.md#202-lifecycle-lc)           |
+| **Related**      | [ADR index](README.md) · [ADR-0003](0003-development-jwt-authentication.md) authentication · [ADR-0004](0004-postgresql-storage.md) storage · [ADR-0020](0020-one-run-per-attempt.md) one run per attempt · [ADR-0025](0025-worker-registration-and-readiness.md) readiness judged on every read |
+| **Verification** | [ProjectScopingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ProjectScopingTests.cs) · [AgentRunEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentRunEndpointTests.cs)                                                                                                  |
 
 ## Context
 
@@ -123,8 +123,9 @@ must not be repeated after one.
 
 [ProjectScopingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ProjectScopingTests.cs) creates
 two projects owned by two actors, proves each caller reads its own run `200` and the other's `404` for
-the run, its events, and its commands, and proves a token with no project claim, an ambiguous claim,
-and an unknown project are each refused `403`. The one-migration schema is exercised by every
+the run, its events, and a command that really exists on it, and proves a token with no project claim,
+two claims, another actor's project, and an unknown project are each refused `403`. It also proves a
+create in one project naming another project's attempt id is `409` and never returns the owner's run. The one-migration schema is exercised by every
 PostgreSQL test class, each of which creates its schema from these migrations and then writes runs, so
 the `bigint` identity, the project foreign key, and the indexes are all exercised by real inserts.
 [AgentRunEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentRunEndpointTests.cs) covers

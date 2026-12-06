@@ -1,8 +1,10 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ForgeFleet.ControlPlane.Tests;
 
@@ -46,6 +48,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         using var readerBClient = readerB.CreateClient();
 
         var runA = await CreateRunAsync(readerAClient);
+        var commandA = await SubmitSteerAsync(readerA, runA);
 
         // Project A reads its own run.
         Assert.Equal(HttpStatusCode.OK, (await readerAClient.GetAsync($"/v1/agent-runs/{runA}")).StatusCode);
@@ -59,9 +62,15 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
             (await foreignRun.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
 
         Assert.Equal(HttpStatusCode.NotFound, (await readerBClient.GetAsync($"/v1/agent-runs/{runA}/events")).StatusCode);
+
+        // A command that really exists on A's run: project A reads it, project B is told it does not
+        // exist. A nonexistent id would prove nothing, because a scoped and an unscoped read both 404.
+        Assert.Equal(
+            HttpStatusCode.OK,
+            (await readerAClient.GetAsync($"/v1/agent-runs/{runA}/commands/{commandA}")).StatusCode);
         Assert.Equal(
             HttpStatusCode.NotFound,
-            (await readerBClient.GetAsync($"/v1/agent-runs/{runA}/commands/cmd-does-not-exist")).StatusCode);
+            (await readerBClient.GetAsync($"/v1/agent-runs/{runA}/commands/{commandA}")).StatusCode);
     }
 
     [Fact]
@@ -81,6 +90,61 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         var response = await PostRunAsync(client);
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CreateInAnotherProject_WithTheSameAttemptId_Is409_AndNeverReturnsTheOwnersRun()
+    {
+        // The attempt lookup is global because the unique index is. A caller in project B naming project
+        // A's attempt id must not receive A's run — with the key it is a cross-tenant leak, with a fresh
+        // key it is an existence oracle. Both answers are the same 409 a duplicate gets. ADR-0030.
+        using var bootstrapA = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+        using var bootstrapAClient = bootstrapA.CreateClient();
+        using var bootstrapB = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-b", project: null, seedProject: false);
+        using var bootstrapBClient = bootstrapB.CreateClient();
+
+        var projectA = await CreateProjectAsync(bootstrapAClient);
+        var projectB = await CreateProjectAsync(bootstrapBClient);
+
+        using var ownerA = FactoryFor(projectA, "owner-a");
+        using var clientA = ownerA.CreateClient();
+        using var ownerB = FactoryFor(projectB, "owner-b");
+        using var clientB = ownerB.CreateClient();
+
+        var attemptId = $"attempt-{Guid.NewGuid():n}";
+        var key = $"key-{Guid.NewGuid():n}";
+        var created = await PostRunAsync(clientA, attemptId, key);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+        // Same attempt, same key, same task and agent, different project: a conflict, and no body.
+        var sameKey = await PostRunAsync(clientB, attemptId, key);
+        Assert.Equal(HttpStatusCode.Conflict, sameKey.StatusCode);
+        Assert.Equal(
+            HttpStatusCode.Conflict,
+            (await PostRunAsync(clientB, attemptId, $"key-{Guid.NewGuid():n}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task TokenNamingTwoProjects_Is403_RatherThanPickingOne()
+    {
+        using var owner = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-a", project: null, seedProject: false);
+        using var ownerClient = owner.CreateClient();
+        var projectA = await CreateProjectAsync(ownerClient);
+
+        // Two claims are ambiguous: binding the run under whichever the server happened to read first
+        // would file it in a project the caller did not choose, so the token is refused. ADR-0030.
+        using var ambiguous = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            subject: "owner-a",
+            project: projectA,
+            seedProject: false,
+            extraProjectClaims: ["999999"]);
+        using var client = ambiguous.CreateClient();
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostRunAsync(client)).StatusCode);
     }
 
     [Fact]
@@ -130,7 +194,43 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         return body!["runId"]!.GetValue<long>();
     }
 
-    private static Task<HttpResponseMessage> PostRunAsync(HttpClient client)
+    /// <summary>Submits one command against a run so a foreign project has a real id to be denied.</summary>
+    private static async Task<string> SubmitSteerAsync(ControlPlaneFactory factory, long runId)
+    {
+        // Steer is only acceptable while the run is Running, and nothing executes a run yet, so the
+        // state is moved through the database. The command endpoint and its scoping stay the real path.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var stored = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+            stored.State = Contracts.Lifecycle.AgentRunState.Running;
+            stored.Version = 2;
+            await db.SaveChangesAsync();
+        }
+
+        using var client = factory.CreateClient();
+        var version = 2L;
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { type = "Steer", message = "Use PostgreSQL.", expectedRunVersion = version }),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        request.Headers.Add("Idempotency-Key", $"steer-{Guid.NewGuid():n}");
+
+        var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        return body!["commandId"]!.GetValue<string>();
+    }
+
+    private static Task<HttpResponseMessage> PostRunAsync(HttpClient client) =>
+        PostRunAsync(client, $"attempt-{Guid.NewGuid():n}", $"key-{Guid.NewGuid():n}");
+
+    private static Task<HttpResponseMessage> PostRunAsync(HttpClient client, string attemptId, string key)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -139,13 +239,13 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
                 {
                     taskId = "task-1",
                     agentId = "developer",
-                    attemptId = $"attempt-{Guid.NewGuid():n}",
+                    attemptId,
                     durationMinutes = 30,
                 }),
                 Encoding.UTF8,
                 "application/json"),
         };
-        request.Headers.Add("Idempotency-Key", $"key-{Guid.NewGuid():n}");
+        request.Headers.Add("Idempotency-Key", key);
         return client.SendAsync(request);
     }
 }

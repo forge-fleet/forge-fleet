@@ -57,12 +57,14 @@ public static class AgentEventEndpoints
 
         // A caller whose token names no project it owns has nothing to read. SPEC §9.1, ADR-0030.
         var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
-        if (resolution is ProjectResolution.Refused refused)
+        if (resolution is not ProjectResolution.Resolved project)
         {
-            return refused.Refusal;
+            return resolution switch
+            {
+                ProjectResolution.Refused refused => refused.Refusal,
+                _ => throw new InvalidOperationException($"Unhandled project resolution {resolution.GetType().Name}."),
+            };
         }
-
-        var project = (ProjectResolution.Resolved)resolution;
 
         var page = await store.ReadAsync(
             runId,

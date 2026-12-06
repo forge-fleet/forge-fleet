@@ -32,9 +32,9 @@ public sealed class TestAuthHandler(
 
         // A project claim is the request to act in a project; the endpoint proves ownership against the
         // stored row. A null value models a token issued before projects existed. SPEC §9.1, ADR-0030.
-        if (Options.Project is not null)
+        foreach (var project in Options.Projects)
         {
-            claims.Add(new Claim("project", Options.Project));
+            claims.Add(new Claim("project", project));
         }
 
         var identity = new ClaimsIdentity(claims, SchemeName);
@@ -48,6 +48,9 @@ public sealed class TestAuthOptions : AuthenticationSchemeOptions
 {
     public string Subject { get; set; } = TestAuthHandler.Subject;
 
-    /// <summary>The project the token names, or <see langword="null"/> for a token with no claim.</summary>
-    public string? Project { get; set; }
+    /// <summary>
+    /// The `project` claims the token carries. Empty models a token issued before projects existed; more
+    /// than one models an ambiguous token a caller must not be able to act with. ADR-0030.
+    /// </summary>
+    public IReadOnlyList<string> Projects { get; set; } = [];
 }

@@ -770,12 +770,19 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     /// has already reached its deadline is refused rather than replayed, so a late retry cannot
     /// revive an expired attempt. SPEC §3, §16.3, §16.4.
     /// </summary>
+    /// <remarks>
+    /// The attempt lookup is global because the unique index is, but a run is only replayed to the
+    /// project that owns it. A caller in project B naming project A's attempt id and key gets the same
+    /// <c>409</c> any other duplicate gets, never A's run body — the attempt id and key are
+    /// caller-supplied, so neither can be the tenancy boundary (ADR-0030).
+    /// </remarks>
     private static CreateRunResult ReplayOrConflict(
         AgentRunRecord existing,
         NewAgentRun requested,
         DateTimeOffset now)
     {
-        var isSameCreate = string.Equals(
+        var isSameCreate = existing.ProjectId == requested.ProjectId
+            && string.Equals(
                 existing.CreateIdempotencyKey,
                 requested.IdempotencyKey,
                 StringComparison.Ordinal)
