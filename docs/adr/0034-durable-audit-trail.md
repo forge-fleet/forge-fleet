@@ -69,9 +69,12 @@ party it records. The write is bounded by a short `CancellationTokenSource` the 
 `GET /v1/workers` is capability-gated ([ADR-0033](0033-worker-list-is-a-platform-wide-read.md)). Its
 **allow** changes no state, so it has no change to join and writes no row. Its **refusal** is a `403`
 with no handler run, so it is recorded exactly like a command refusal — through
-`CapabilityAuthorizationResultHandler`, in its own commit. The SPEC and AGENTS.md claims say "every
-command-capability decision" rather than "every authorization decision" only because the *allow* of a
-gated read is not audited, not because a gated read's refusal is skipped.
+`CapabilityAuthorizationResultHandler`, in its own commit. The rule the SPEC and AGENTS.md state is
+therefore "every capability refusal is audited, and so is every allow that persists a change"; three
+allow paths persist nothing and write no row: a capability-gated read, a command replayed from a stored
+idempotency key (`ReplayCommandAsync`), and a command the applier answers `409`
+(`CommandApplyResult.Conflict`). A `403` that is not a capability decision — the project-claim refusal of
+[ADR-0030](0030-project-binding-and-scoped-run-reads.md) — is not audited.
 
 A command a caller *is* authorized to submit but aimed at a run in another project passes the capability
 gate and is answered `RunNotFound` (`404`, [ADR-0030](0030-project-binding-and-scoped-run-reads.md)) by
