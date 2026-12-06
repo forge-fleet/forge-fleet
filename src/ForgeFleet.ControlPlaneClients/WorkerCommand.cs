@@ -9,7 +9,7 @@ namespace ForgeFleet.ControlPlaneClients;
 /// </summary>
 public sealed record WorkerCommand(
     string CommandId,
-    string RunId,
+    long RunId,
     long Sequence,
     AgentCommandType Type,
     int Attempt,

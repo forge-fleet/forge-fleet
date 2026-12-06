@@ -7,7 +7,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// SPEC §16.4.
 /// </summary>
 public sealed record CommandBatchResponse(
-    string RunId,
+    long RunId,
     long NextSequence,
     bool HasMore,
     IReadOnlyList<CommandDeliveryResponse> Commands);

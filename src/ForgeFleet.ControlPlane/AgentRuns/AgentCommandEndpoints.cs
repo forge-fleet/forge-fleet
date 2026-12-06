@@ -21,7 +21,7 @@ public static class AgentCommandEndpoints
     }
 
     private static async Task<IResult> SubmitCommandAsync(
-        string runId,
+        long runId,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey,
         SubmitCommandRequest? request,
         ClaimsPrincipal user,
@@ -152,7 +152,7 @@ public static class AgentCommandEndpoints
         var body = bodyKey?.Trim();
 
         if (!string.IsNullOrEmpty(header) && !string.IsNullOrEmpty(body)
-            && !string.Equals(header, body, StringComparison.Ordinal))
+            && header != body)
         {
             key = string.Empty;
             return Invalid(
@@ -238,9 +238,9 @@ public static class AgentCommandEndpoints
 /// The 202 body from SPEC §12.3. <see cref="Status"/> is <c>Accepted</c>, which means only that
 /// the command was recorded and will be delivered — not that the agent acted on it.
 /// </summary>
-public sealed record CommandAcceptedResponse(string CommandId, string RunId, string Status, long Sequence)
+public sealed record CommandAcceptedResponse(string CommandId, long RunId, string Status, long Sequence)
 {
-    public CommandAcceptedResponse(string commandId, string runId, long sequence)
+    public CommandAcceptedResponse(string commandId, long runId, long sequence)
         : this(commandId, runId, nameof(CommandDeliveryStatus.Accepted), sequence)
     {
     }

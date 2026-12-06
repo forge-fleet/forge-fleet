@@ -14,7 +14,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// </param>
 /// <param name="Max">The most commands to return in one batch, already clamped by the endpoint.</param>
 public sealed record CommandPullRequest(
-    string RunId,
+    long RunId,
     string WorkerId,
     string LeaseId,
     long LeaseEpoch,

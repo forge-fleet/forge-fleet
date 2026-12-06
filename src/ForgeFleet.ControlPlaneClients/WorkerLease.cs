@@ -7,7 +7,7 @@ namespace ForgeFleet.ControlPlaneClients;
 /// </summary>
 public sealed record WorkerLease(
     string LeaseId,
-    string RunId,
+    long RunId,
     long LeaseEpoch,
     DateTimeOffset ExpiresAt,
     string? AttemptToken = null,

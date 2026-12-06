@@ -19,12 +19,12 @@ namespace ForgeFleet.ControlPlane.Workspaces;
 public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspaceStore
 {
     public async Task<RecordWorkspaceResult> RecordAsync(
-        string runId,
+        long runId,
         string workspaceId,
         long leaseEpoch,
         CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceId);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -48,7 +48,7 @@ public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspac
         if (record.WorkspaceId is not null)
         {
             await transaction.CommitAsync(cancellationToken);
-            return string.Equals(record.WorkspaceId, workspaceId, StringComparison.Ordinal)
+            return record.WorkspaceId == workspaceId
                 ? new RecordWorkspaceResult.Recorded(record.WorkspaceId)
                 : new RecordWorkspaceResult.Conflict(record.WorkspaceId);
         }
@@ -65,14 +65,14 @@ public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspac
     }
 
     public async Task<ReportCleanupResult> ReportCleanupAsync(
-        string runId,
+        long runId,
         CleanupStatus status,
         long leaseEpoch,
         string? detail,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -155,7 +155,7 @@ public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspac
         // A provisioned run whose namespace is not yet confirmed deleted. Failed is included because the
         // Worker retries it; InProgress is included because a Worker that crashed mid-delete left it there
         // and the operation is idempotent (LC-13).
-        return await db.AgentRuns
+        var rows = await db.AgentRuns
             .AsNoTracking()
             .Where(r => r.State == AgentRunState.Finished
                 && r.WorkspaceId != null
@@ -165,7 +165,21 @@ public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspac
             .OrderBy(r => r.FinishedAt)
             .ThenBy(r => r.RunId)
             .Take(maxCandidates)
-            .Select(r => new WorkspaceCleanupCandidate(r.RunId, r.AttemptId, r.WorkspaceId!, r.LeaseEpoch))
+            .Select(r => new { r.RunId, r.AttemptId, r.WorkspaceId, r.LeaseEpoch })
             .ToListAsync(cancellationToken);
+
+        // The query already filters WorkspaceId to non-null in SQL, which EF cannot carry into the
+        // projection's type. Checking it here is what lets the candidate hold a non-nullable name
+        // without a null-forgiving operator; it drops nothing the SQL did not already exclude.
+        var candidates = new List<WorkspaceCleanupCandidate>(rows.Count);
+        foreach (var row in rows)
+        {
+            if (row.WorkspaceId is { } workspaceId)
+            {
+                candidates.Add(new WorkspaceCleanupCandidate(row.RunId, row.AttemptId, workspaceId, row.LeaseEpoch));
+            }
+        }
+
+        return candidates;
     }
 }

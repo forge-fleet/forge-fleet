@@ -9,7 +9,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// </summary>
 public sealed record CommandInspectionResponse(
     string CommandId,
-    string RunId,
+    long RunId,
     long Sequence,
     AgentCommandType Type,
     DeliveryMode Mode,

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using ForgeFleet.Contracts.Lifecycle;
@@ -73,7 +74,7 @@ public sealed class FakeAgentRuntime : IAgentRuntime
                 RuntimeEventSource.Supervisor,
                 "SessionStarted",
                 DateTimeOffset.UtcNow,
-                task.RunId));
+                task.RunId.ToString(CultureInfo.InvariantCulture)));
 
             return Task.FromResult(new RuntimeSession(sessionId, Capabilities));
         }

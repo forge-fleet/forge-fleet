@@ -58,7 +58,8 @@ public sealed class AgentCommandApplierTests
     {
         var run = new AgentRun
         {
-            RunId = "run-1",
+            RunId = 1,
+            ProjectId = 1,
             TaskId = "task-1",
             AgentId = "developer",
             AttemptId = "attempt-1",
@@ -105,7 +106,7 @@ public sealed class AgentCommandApplierTests
         DateTimeOffset? expiresAt = null) => new()
         {
             CommandId = commandId,
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 1,
             Type = type,
             ActorId = "owner-1",
@@ -389,7 +390,7 @@ public sealed class AgentCommandApplierTests
     private static AgentCommand CreateBudgetCommand(long expectedVersion, int requestLimit) => new()
     {
         CommandId = $"budget-{requestLimit}",
-        RunId = "run-1",
+        RunId = 1,
         Sequence = 1,
         Type = AgentCommandType.ExtendBudget,
         ActorId = "owner-1",
@@ -466,7 +467,7 @@ public sealed class AgentCommandApplierTests
         var foreign = new AgentCommand
         {
             CommandId = "cmd-x",
-            RunId = "run-2",
+            RunId = 2,
             Sequence = 1,
             Type = AgentCommandType.Steer,
             ActorId = "owner-1",

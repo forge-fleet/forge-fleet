@@ -13,19 +13,19 @@ namespace ForgeFleet.Worker;
 public sealed class WorkspaceProgress
 {
     private readonly Lock _gate = new();
-    private string? _provisionedRunId;
+    private long _provisionedRunId;
     private long _provisionedEpoch;
 
     /// <summary>Whether this process has already applied and recorded the workspace for this run at this epoch.</summary>
-    public bool IsDone(string runId, long leaseEpoch)
+    public bool IsDone(long runId, long leaseEpoch)
     {
         lock (_gate)
         {
-            return string.Equals(_provisionedRunId, runId, StringComparison.Ordinal) && _provisionedEpoch == leaseEpoch;
+            return _provisionedRunId == runId && _provisionedEpoch == leaseEpoch;
         }
     }
 
-    public void MarkDone(string runId, long leaseEpoch)
+    public void MarkDone(long runId, long leaseEpoch)
     {
         lock (_gate)
         {
@@ -38,7 +38,7 @@ public sealed class WorkspaceProgress
     {
         lock (_gate)
         {
-            _provisionedRunId = null;
+            _provisionedRunId = 0;
             _provisionedEpoch = 0;
         }
     }

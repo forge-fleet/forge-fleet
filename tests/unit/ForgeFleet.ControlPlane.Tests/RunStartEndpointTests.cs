@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -103,7 +104,7 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
         var (runId, leaseId, _) = await ClaimRunAsync();
 
         var response = await _client.PostAsync(
-            $"/v1/workers/{WorkerId}/runs/{runId}/started",
+            $"/v1/workers/{WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/started",
             new StringContent(
                 JsonSerializer.Serialize(new { leaseId }),
                 Encoding.UTF8,
@@ -114,7 +115,7 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Creates a run and claims it, returning the run id, lease id, and fencing epoch to report under.</summary>
-    private async Task<(string RunId, string LeaseId, long Epoch)> ClaimRunAsync()
+    private async Task<(long RunId, string LeaseId, long Epoch)> ClaimRunAsync()
     {
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -127,26 +128,26 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
 
         var created = await _client.SendAsync(create);
         created.EnsureSuccessStatusCode();
-        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<string>();
+        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<long>();
 
         var claimed = await _client.PostAsync($"/v1/workers/{WorkerId}/leases", content: null);
         Assert.Equal(HttpStatusCode.Created, claimed.StatusCode);
         var lease = await claimed.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal(runId, lease!["runId"]!.GetValue<string>());
+        Assert.Equal(runId, lease!["runId"]!.GetValue<long>());
         return (runId, lease["leaseId"]!.GetValue<string>(), lease["leaseEpoch"]!.GetValue<long>());
     }
 
-    private Task<HttpResponseMessage> ReportAsync(string runId, string leaseId, long epoch) =>
+    private Task<HttpResponseMessage> ReportAsync(long runId, string leaseId, long epoch) =>
         _client.PostAsync(
-            $"/v1/workers/{WorkerId}/runs/{runId}/started",
+            $"/v1/workers/{WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/started",
             new StringContent(
                 JsonSerializer.Serialize(new { leaseId, leaseEpoch = epoch }),
                 Encoding.UTF8,
                 "application/json"));
 
-    private async Task<string> StateAsync(string runId) =>
-        (await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId}"))!["state"]!.GetValue<string>();
+    private async Task<string> StateAsync(long runId) =>
+        (await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}"))!["state"]!.GetValue<string>();
 
-    private async Task<long> VersionAsync(string runId) =>
-        (await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId}"))!["version"]!.GetValue<long>();
+    private async Task<long> VersionAsync(long runId) =>
+        (await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}"))!["version"]!.GetValue<long>();
 }

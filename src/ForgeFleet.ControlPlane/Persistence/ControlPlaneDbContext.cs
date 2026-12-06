@@ -8,6 +8,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> options)
     : DbContext(options)
 {
+    public DbSet<ProjectRecord> Projects => Set<ProjectRecord>();
     public DbSet<AgentRunRecord> AgentRuns => Set<AgentRunRecord>();
     public DbSet<CommandRecord> Commands => Set<CommandRecord>();
     public DbSet<CommandDeliveryRecord> CommandDeliveries => Set<CommandDeliveryRecord>();
@@ -36,10 +37,29 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
         // Keep this service's migration history inside its own schema. Without this, two contexts
         // in one database would share public."__EFMigrationsHistory" and each would see the
         // other's rows — a rollback by one service would then reason about the other's history.
+        modelBuilder.Entity<ProjectRecord>(project =>
+        {
+            project.ToTable("projects");
+            project.HasKey(p => p.ProjectId);
+            // A database-generated identity: the id is opaque to callers and only ever compared, never
+            // parsed. SPEC §10, ADR-0030.
+            project.Property(p => p.ProjectId).UseIdentityByDefaultColumn();
+            project.Property(p => p.OwnerActorId).HasMaxLength(MaxIdentifierLength);
+            project.Property(p => p.DisplayName).HasMaxLength(MaxIdentifierLength);
+
+            // Membership is the owner lookup, so the index serves "which projects does this actor own"
+            // without a scan once a person can own more than one. SPEC §9.1, ADR-0030.
+            project.HasIndex(p => p.OwnerActorId);
+        });
+
         modelBuilder.Entity<AgentRunRecord>(run =>
         {
             run.ToTable("agent_runs");
             run.HasKey(r => r.RunId);
+            // A database-generated identity: a run id is ours to mint and only ever compared, so it is a
+            // key rather than a name. AttemptId, AgentId, and TaskId stay text because they are external
+            // identities this service does not mint (SPEC §10, ADR-0030).
+            run.Property(r => r.RunId).UseIdentityByDefaultColumn();
             run.Property(r => r.State).HasConversion<string>().HasMaxLength(32);
             run.Property(r => r.Outcome).HasConversion<string>().HasMaxLength(32);
             run.Property(r => r.CleanupStatus).HasConversion<string>().HasMaxLength(32);
@@ -61,6 +81,15 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // A second create for the same attempt must fail in the database, not race in the
             // endpoint: a run is one attempt's execution, so at most one run exists per attempt.
             run.HasIndex(r => r.AttemptId).IsUnique();
+
+            // Every run belongs to a project and every operator read filters on it, so the column is
+            // required and indexed rather than nullable and scanned. SPEC §10, ADR-0030.
+            run.Property(r => r.ProjectId).IsRequired();
+            run.HasIndex(r => r.ProjectId);
+            run.HasOne<ProjectRecord>()
+                .WithMany()
+                .HasForeignKey(r => r.ProjectId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<CommandRecord>(command =>

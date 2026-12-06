@@ -69,7 +69,7 @@ public sealed record EgressPolicy
             return EgressDecision.Deny(EgressDenialReason.DeniedDomain);
         }
 
-        if (ExactDomains.Any(d => string.Equals(d, normalized, StringComparison.Ordinal)))
+        if (ExactDomains.Any(d => d == normalized))
         {
             return EgressDecision.Allow();
         }

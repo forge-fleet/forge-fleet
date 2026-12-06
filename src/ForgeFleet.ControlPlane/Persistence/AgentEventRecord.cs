@@ -10,7 +10,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 public sealed class AgentEventRecord
 {
     public string EventId { get; set; } = null!;
-    public string RunId { get; set; } = null!;
+    public long RunId { get; set; }
     public long Sequence { get; set; }
 
     /// <summary>One of <see cref="AgentEventNames"/>; the column is wide enough for the vocabulary.</summary>

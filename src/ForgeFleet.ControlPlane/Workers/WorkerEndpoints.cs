@@ -79,7 +79,12 @@ public static class WorkerEndpoints
             State = state,
             // Store the normalized form so a padded name and its trimmed form are one capability and
             // the array holds exactly what was validated.
-            Capabilities = [.. capabilities.Select(c => IdentifierRules.Normalize(c, out _)!)],
+            Capabilities =
+            [
+                .. capabilities
+                    .Select(c => IdentifierRules.Normalize(c, out _))
+                    .OfType<string>(),
+            ],
             EgressPolicyRevision = request?.EgressPolicyRevision,
         };
 

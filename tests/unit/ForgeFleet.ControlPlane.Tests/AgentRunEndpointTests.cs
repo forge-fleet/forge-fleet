@@ -72,14 +72,14 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.NotNull(body);
 
-        var runId = body["runId"]!.GetValue<string>();
-        Assert.StartsWith("run-", runId);
+        var runId = body["runId"]!.GetValue<long>();
+        Assert.True(runId > 0, "a run id is a database-assigned identity");
         Assert.Equal("Pending", body["state"]!.GetValue<string>());
         Assert.Equal(0, body["version"]!.GetValue<long>());
         Assert.Equal(0, body["leaseEpoch"]!.GetValue<long>());
         Assert.Equal("Pending", body["cleanupStatus"]!.GetValue<string>());
         Assert.Null(body["outcome"]);
-        Assert.Equal($"/v1/agent-runs/{runId}", response.Headers.Location!.ToString());
+        Assert.Equal($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}", response.Headers.Location!.ToString());
 
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -112,8 +112,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var firstBody = await first.Content.ReadFromJsonAsync<JsonObject>();
         var replayBody = await replay.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal(
-            firstBody!["runId"]!.GetValue<string>(),
-            replayBody!["runId"]!.GetValue<string>());
+            firstBody!["runId"]!.GetValue<long>(),
+            replayBody!["runId"]!.GetValue<long>());
 
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -321,10 +321,10 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.StartsWith("run-", body!["runId"]!.GetValue<string>());
+        Assert.True(body!["runId"]!.GetValue<long>() > 0);
 
         // Stored trimmed, so the read-back matches what the client sent minus the padding.
-        var get = await _client.GetAsync($"/v1/agent-runs/{body["runId"]!.GetValue<string>()}");
+        var get = await _client.GetAsync($"/v1/agent-runs/{body["runId"]!.GetValue<long>()}");
         get.EnsureSuccessStatusCode();
         var run = await get.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal(taskId.Trim(), run!["taskId"]!.GetValue<string>());
@@ -338,7 +338,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        var get = await _client.GetAsync($"/v1/agent-runs/{body!["runId"]!.GetValue<string>()}");
+        var get = await _client.GetAsync($"/v1/agent-runs/{body!["runId"]!.GetValue<long>()}");
         var run = await get.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal("task-1", run!["taskId"]!.GetValue<string>());
     }
@@ -462,7 +462,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task Inspect_UnknownRun_Is404_WithAStableReason()
     {
-        var response = await _client.GetAsync("/v1/agent-runs/run-does-not-exist");
+        var response = await _client.GetAsync("/v1/agent-runs/987654");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
@@ -494,7 +494,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     public async Task Inspect_ReportsPersistedState_NotADefault()
     {
         var created = await PostAsync(Body(), $"key-{Guid.NewGuid():n}");
-        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<string>();
+        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<long>();
 
         // Move the run outside the endpoint so inspection cannot pass by echoing Pending.
         await using (var scope = _factory.Services.CreateAsyncScope())
@@ -506,13 +506,13 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
             await db.SaveChangesAsync();
         }
 
-        var response = await _client.GetAsync($"/v1/agent-runs/{runId}");
+        var response = await _client.GetAsync($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}");
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.NotNull(body);
-        Assert.Equal(runId, body["runId"]!.GetValue<string>());
+        Assert.Equal(runId, body["runId"]!.GetValue<long>());
         Assert.Equal("Starting", body["state"]!.GetValue<string>());
         Assert.Equal(1, body["version"]!.GetValue<long>());
         Assert.False(body["hasBudget"]!.GetValue<bool>());
@@ -522,7 +522,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task Inspect_UnknownRun_Is404()
     {
-        var response = await _client.GetAsync("/v1/agent-runs/run-does-not-exist");
+        var response = await _client.GetAsync("/v1/agent-runs/987654");
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
@@ -533,7 +533,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         using var anonymousFactory = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
         using var anonymous = anonymousFactory.CreateClient();
 
-        var response = await anonymous.GetAsync("/v1/agent-runs/run-any");
+        var response = await anonymous.GetAsync("/v1/agent-runs/987654");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }

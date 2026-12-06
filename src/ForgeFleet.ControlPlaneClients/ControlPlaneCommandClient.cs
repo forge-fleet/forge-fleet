@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -32,7 +33,7 @@ public sealed class ControlPlaneCommandClient(
         CancellationToken cancellationToken)
     {
         var path =
-            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{Uri.EscapeDataString(lease.RunId)}/commands"
+            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{lease.RunId.ToString(CultureInfo.InvariantCulture)}/commands"
             + $"?leaseId={Uri.EscapeDataString(lease.LeaseId)}&leaseEpoch={lease.LeaseEpoch}&afterSequence={afterSequence}";
 
         using var request = CreateRequest(HttpMethod.Get, path);
@@ -91,7 +92,7 @@ public sealed class ControlPlaneCommandClient(
         CancellationToken cancellationToken)
     {
         var path =
-            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{Uri.EscapeDataString(lease.RunId)}/commands"
+            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{lease.RunId.ToString(CultureInfo.InvariantCulture)}/commands"
             + $"/{Uri.EscapeDataString(commandId)}/acknowledgement";
 
         using var request = CreateRequest(HttpMethod.Post, path);
@@ -149,7 +150,7 @@ public sealed class ControlPlaneCommandClient(
 
     private sealed record CommandBody(
         string CommandId,
-        string RunId,
+        long RunId,
         long Sequence,
         AgentCommandType Type,
         int Attempt,

@@ -17,7 +17,7 @@ public sealed class WorkspaceProvisioner(
     ILogger<WorkspaceProvisioner> logger)
 {
     public async Task<WorkspaceProvisionOutcome> ProvisionAsync(
-        string runId,
+        long runId,
         string attemptId,
         long leaseEpoch,
         WorkspaceTemplate template,

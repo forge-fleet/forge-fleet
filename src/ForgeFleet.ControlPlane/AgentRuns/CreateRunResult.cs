@@ -1,4 +1,4 @@
-using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.Contracts.Lifecycle;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
@@ -20,13 +20,13 @@ public abstract record CreateRunResult
     }
 
     /// <summary>The run was persisted and one <c>RunStarted</c> event was written with it.</summary>
-    public sealed record Created(AgentRunRecord Run) : CreateRunResult;
+    public sealed record Created(AgentRun Run) : CreateRunResult;
 
     /// <summary>
     /// The same create arrived again. The original run is returned and nothing was written, so a
     /// retry cannot mint a second run for the attempt. SPEC §16.4.
     /// </summary>
-    public sealed record Replayed(AgentRunRecord Run) : CreateRunResult;
+    public sealed record Replayed(AgentRun Run) : CreateRunResult;
 
     /// <summary>The create conflicts with the run the attempt already has. Nothing was persisted.</summary>
     public sealed record Conflicted(CreateRunConflictReason Reason) : CreateRunResult;

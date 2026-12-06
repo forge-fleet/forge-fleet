@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.AgentRuns;
@@ -21,9 +22,19 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        // The run row references a project; these tests seed runs directly rather than through the
+        // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private static long _projectId;
 
     private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
 
@@ -34,7 +45,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task FinalizationCredentialIsDeliveredOnceAndNeverPersistedOrLogged()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-final-delivery", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
         commandRecord.Type = AgentCommandType.Finalize;
         var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
@@ -61,7 +72,11 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         var retry = Assert.IsType<CommandPullResult.Pulled>(
             await store.PullAsync(request, Now.AddSeconds(1), CancellationToken.None));
         Assert.Null(Assert.Single(retry.Batch.Commands).FinalizationCredential);
-        Assert.Equal(["mint:attempt-run-final-delivery:Finalization"], gateway.Calls);
+        // The attempt is the run's own, which the database assigned; assert on the shape rather than a
+        // literal id the store no longer accepts from the caller.
+        var mint = Assert.Single(gateway.Calls);
+        Assert.StartsWith("mint:attempt-", mint, StringComparison.Ordinal);
+        Assert.EndsWith(":Finalization", mint, StringComparison.Ordinal);
 
         var persisted = JsonSerializer.Serialize(new
         {
@@ -77,7 +92,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task FinalizationMintFailureRollsBackDeliveryForRetry()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-final-mint-failure", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
         commandRecord.Type = AgentCommandType.Finalize;
         var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
@@ -110,7 +125,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         // must not then be handed over, because it would mint a finalization credential on a killed
         // run — the exact hole SPEC §16.2 "Kill = immediate access revocation" forbids. SPEC §9.1.
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-stale-finalize", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
         commandRecord.Type = AgentCommandType.Finalize;
         var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
@@ -141,7 +156,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task FinalizeInFinalizing_StillDeliversCredential()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-still-finalizing", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var commandRecord = await db.Commands.SingleAsync(c => c.CommandId == command.CommandId);
         commandRecord.Type = AgentCommandType.Finalize;
         var run = await db.AgentRuns.SingleAsync(r => r.RunId == command.RunId);
@@ -164,25 +179,26 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     /// </summary>
     private static async Task<(Lease Lease, AgentCommand Command)> ArrangeLeasedRunWithCommandAsync(
         ControlPlaneDbContext db,
-        string runId,
         DateTimeOffset now,
         TimeSpan? commandLifetime = null)
     {
         var runs = new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
-        await runs.CreateAsync(
+        var created = Assert.IsType<CreateRunResult.Created>(await runs.CreateAsync(
             new NewAgentRun
             {
-                RunId = runId,
+                ProjectId = _projectId,
                 TaskId = "task-1",
                 AgentId = "developer",
-                AttemptId = $"attempt-{runId}",
+                AttemptId = $"attempt-{Guid.NewGuid():n}",
                 Deadline = now.AddHours(1),
                 CreatedAt = now,
-                IdempotencyKey = $"create-{runId}",
+                IdempotencyKey = $"create-{Guid.NewGuid():n}",
                 ActorId = "owner-1",
             },
             now,
-            default);
+            default));
+
+        var runId = created.Run.RunId;
 
         var leases = new PostgresLeaseStore(
             db,
@@ -200,12 +216,12 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
 
         var command = new AgentCommand
         {
-            CommandId = $"cmd-{runId}",
+            CommandId = $"cmd-{Guid.NewGuid():n}",
             RunId = runId,
             Sequence = 0,
             Type = AgentCommandType.Steer,
             ActorId = "owner-1",
-            IdempotencyKey = $"steer-{runId}",
+            IdempotencyKey = $"steer-{Guid.NewGuid():n}",
             ExpectedRunVersion = run.Version,
             Message = "Use PostgreSQL.",
             CreatedAt = now,
@@ -245,7 +261,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         // blocks on the row lock. PostgreSQL aborts one side with 40P01. That is the same lost-race case
         // as a unique violation, so the pull must retry, not surface a 500. SPEC §16.11, ADR-0023.
         await using var db = await CreateDbContextAsync();
-        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, Now);
 
         // The pull is paused with the run row held, just before its event insert.
         var pause = new PauseBeforeEventSaveInterceptor();
@@ -255,7 +271,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
 
         // The run is Running, so a distinct Steer applies and its submission issues the batch: event
         // insert first (uncommitted), then the run UPDATE, which blocks on the pull's lock.
-        var runRecord = await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == "run-1");
+        var runRecord = await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == 1);
         var submitStore = new PostgresAgentRunStore(
             new ControlPlaneDbContext(fixture.BuildOptions()),
             NullLogger<PostgresAgentRunStore>.Instance);
@@ -263,7 +279,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
             new AgentCommand
             {
                 CommandId = "cmd-race",
-                RunId = "run-1",
+                RunId = 1,
                 Sequence = 0,
                 Type = AgentCommandType.Steer,
                 ActorId = "owner-1",
@@ -288,14 +304,14 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         await submitTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         await using var verify = await CreateDbContextAsync();
-        Assert.Single(await verify.Commands.Where(c => c.RunId == "run-1" && c.CommandId == "cmd-race").ToListAsync());
+        Assert.Single(await verify.Commands.Where(c => c.RunId == 1 && c.CommandId == "cmd-race").ToListAsync());
     }
 
     [Fact]
     public async Task Pull_HandsOverOnOneRow_AndWritesTheDeliveredEventInTheSameCommit()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var store = CreateStore(db);
 
         var result = await store.PullAsync(PullRequest(lease), Now, default);
@@ -340,7 +356,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         try
         {
             await using var db = await CreateDbContextAsync();
-            var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+            var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, Now);
             var store = CreateStore(db);
 
             // The insert of the event is what fails; no hand-over may survive without it.
@@ -361,7 +377,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task ASuccessorEpoch_IsHandedNoCommandThePreviousEpochAlreadyApplied()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var store = CreateStore(db);
 
         // The first pull must actually hand the command over, or "the successor gets nothing" would be
@@ -410,7 +426,6 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         // expiry rather than by the fence.
         var (lease, command) = await ArrangeLeasedRunWithCommandAsync(
             db,
-            "run-1",
             Now,
             commandLifetime: TimeSpan.FromMinutes(1));
         var store = CreateStore(db);
@@ -437,7 +452,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task Pull_FromAWrongWorkerOrALapsedLease_IsRefused()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var store = CreateStore(db);
 
         var wrongWorker = await store.PullAsync(
@@ -459,14 +474,14 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task Pull_SkipsARejectedOrFailedSubmit_SoTheWorkerNeverActsOnADecision()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var (lease, _) = await ArrangeLeasedRunWithCommandAsync(db, Now);
 
         // A submit-time conflict is stored as Failed and must never be delivered: it is a decision the
         // worker has no instruction for. SPEC §9.1, §16.4.
         db.Commands.Add(new CommandRecord
         {
             CommandId = "cmd-conflict",
-            RunId = "run-1",
+            RunId = 1,
             Sequence = 99,
             IdempotencyKey = "conflict-1",
             Type = AgentCommandType.Steer,
@@ -491,7 +506,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
     public async Task ADeliveryThatFailedPermanently_IsNotRedelivered_ButATransientFailureIs()
     {
         await using var db = await CreateDbContextAsync();
-        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, "run-1", Now);
+        var (lease, command) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         var store = CreateStore(db);
 
         // The adapter refused the mode, which re-delivering cannot change: the pull must stop offering the command
@@ -514,7 +529,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
 
         // A transient refusal is a different thing: the same row is offered again, because the next attempt may
         // succeed. The delivery table's Failed -> Delivered edge is what makes that possible. SPEC §16.4.
-        var (transientLease, transientCommand) = await ArrangeLeasedRunWithCommandAsync(db, "run-2", Now);
+        var (transientLease, transientCommand) = await ArrangeLeasedRunWithCommandAsync(db, Now);
         await store.PullAsync(PullRequest(transientLease), Now, default);
         await store.AcknowledgeAsync(
             transientLease.WorkerId,

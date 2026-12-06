@@ -13,6 +13,13 @@ namespace ForgeFleet.LlmGateway;
 /// </summary>
 public static class GatewayEndpoints
 {
+    /// <summary>
+    /// The title every operator-only endpoint returns when the caller did not present the operator
+    /// credential. One constant so the four refusals cannot drift apart, and so the value a test
+    /// asserts is written once. SPEC §17 SEC-06.
+    /// </summary>
+    private const string OperatorCredentialRequired = "Operator credential required";
+
     public static IEndpointRouteBuilder MapGatewayEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/v1/attempt-grants", MintAsync);
@@ -37,7 +44,7 @@ public static class GatewayEndpoints
         if (!OperatorAuthorized(http, options.Value.OperatorToken))
         {
             return Results.Problem(
-                title: "Operator credential required",
+                title: OperatorCredentialRequired,
                 detail: "Minting an attempt token needs the Gateway operator credential.",
                 statusCode: StatusCodes.Status401Unauthorized);
         }
@@ -58,12 +65,6 @@ public static class GatewayEndpoints
         }
     }
 
-    private sealed record ExtendBudgetRequest(
-        long InputTokenLimit,
-        long OutputTokenLimit,
-        int RequestLimit,
-        int MaxConcurrentRequests);
-
     private static async Task<IResult> ExtendBudgetAsync(
         string attemptId,
         ExtendBudgetRequest? request,
@@ -75,7 +76,7 @@ public static class GatewayEndpoints
         if (!OperatorAuthorized(http, options.Value.OperatorToken))
         {
             return Results.Problem(
-                title: "Operator credential required",
+                title: OperatorCredentialRequired,
                 detail: "Changing attempt budget needs the Gateway operator credential.",
                 statusCode: StatusCodes.Status401Unauthorized);
         }
@@ -125,7 +126,7 @@ public static class GatewayEndpoints
         if (!OperatorAuthorized(http, options.Value.OperatorToken))
         {
             return Results.Problem(
-                title: "Operator credential required",
+                title: OperatorCredentialRequired,
                 detail: "Revoking an attempt token needs the Gateway operator credential.",
                 statusCode: StatusCodes.Status401Unauthorized);
         }
@@ -169,7 +170,7 @@ public static class GatewayEndpoints
         if (!OperatorAuthorized(http, options.Value.OperatorToken))
         {
             return Results.Problem(
-                title: "Operator credential required",
+                title: OperatorCredentialRequired,
                 detail: "Reading usage needs the Gateway operator credential.",
                 statusCode: StatusCodes.Status401Unauthorized);
         }

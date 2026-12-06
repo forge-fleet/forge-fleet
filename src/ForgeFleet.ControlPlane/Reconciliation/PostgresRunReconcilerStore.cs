@@ -59,7 +59,7 @@ public sealed class PostgresRunReconcilerStore(
     /// and postpone the deadline guarantee by however long their credentials live (ADR-0027). The credential
     /// retry sorts last for the same reason, so it drains only in the passes the live work leaves room in.
     /// </remarks>
-    private async Task<List<string>> CandidateIdsAsync(
+    private async Task<List<long>> CandidateIdsAsync(
         DateTimeOffset now,
         int maxRuns,
         CancellationToken cancellationToken) =>
@@ -100,7 +100,7 @@ public sealed class PostgresRunReconcilerStore(
     /// One run's whole next step, in one locked transaction, followed by the credential revoke outside it.
     /// Returns whether anything changed. A run nothing is due for costs one read and no write.
     /// </summary>
-    private async Task<bool> ReconcileRunAsync(string runId, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<bool> ReconcileRunAsync(long runId, DateTimeOffset now, CancellationToken cancellationToken)
     {
         RunPass pass;
 
@@ -148,7 +148,7 @@ public sealed class PostgresRunReconcilerStore(
     /// after the lock is released.
     /// </summary>
     private async Task<RunPass> AdvanceRunAsync(
-        string runId,
+        long runId,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -362,7 +362,7 @@ public sealed class PostgresRunReconcilerStore(
     /// so the next pass retries instead of assuming the credential is gone. Nothing here holds a run lock
     /// while the Gateway is called (ADR-0011, ADR-0026).
     /// </summary>
-    private async Task RevokeAsync(string runId, string attemptId, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task RevokeAsync(long runId, string attemptId, DateTimeOffset now, CancellationToken cancellationToken)
     {
         RevocationOutcome outcome;
         try
@@ -432,7 +432,7 @@ public sealed class PostgresRunReconcilerStore(
     /// because rows staged in the current transaction are invisible to the query that computes the maximum.
     /// SPEC §16.11, ADR-0023.
     /// </summary>
-    private sealed class RunEventStream(ControlPlaneDbContext db, string runId)
+    private sealed class RunEventStream(ControlPlaneDbContext db, long runId)
     {
         private long? next;
 

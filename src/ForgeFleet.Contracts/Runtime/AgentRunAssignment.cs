@@ -8,7 +8,7 @@ namespace ForgeFleet.Contracts.Runtime;
 /// </summary>
 public sealed record AgentRunAssignment
 {
-    public required string RunId { get; init; }
+    public required long RunId { get; init; }
     public required string TaskId { get; init; }
     public required string AttemptId { get; init; }
     public required long LeaseEpoch { get; init; }

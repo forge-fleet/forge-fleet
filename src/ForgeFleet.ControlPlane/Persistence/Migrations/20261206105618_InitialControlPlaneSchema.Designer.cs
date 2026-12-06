@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ForgeFleet.ControlPlane.Persistence.Migrations;
 
 [DbContext(typeof(ControlPlaneDbContext))]
-[Migration("20261204142740_CommandDelivery")]
-partial class _20261204142740_CommandDelivery
+[Migration("20261206105618_InitialControlPlaneSchema")]
+partial class _20261206105618_InitialControlPlaneSchema
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -26,10 +26,48 @@ partial class _20261204142740_CommandDelivery
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentEventRecord", b =>
+            {
+                b.Property<string>("EventId")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("OccurredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("PayloadJson")
+                    .HasColumnType("text");
+
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("Sequence")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Source")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("Type")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.HasKey("EventId");
+
+                b.HasIndex("RunId", "Sequence")
+                    .IsUnique();
+
+                b.ToTable("agent_events", "control_plane");
+            });
+
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", b =>
             {
-                b.Property<string>("RunId")
-                    .HasColumnType("text");
+                var runId = b.Property<long>("RunId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(runId);
 
                 b.Property<string>("AgentId")
                     .IsRequired()
@@ -53,10 +91,28 @@ partial class _20261204142740_CommandDelivery
                 b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTimeOffset?>("CredentialExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("CredentialInputTokenLimit")
+                    .HasColumnType("bigint");
+
+                b.Property<int?>("CredentialMaxConcurrentRequests")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("CredentialOutputTokenLimit")
+                    .HasColumnType("bigint");
+
+                b.Property<int?>("CredentialRequestLimit")
+                    .HasColumnType("integer");
+
                 b.Property<DateTimeOffset>("Deadline")
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<DateTimeOffset?>("FinishedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset?>("GraceExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<long>("LeaseEpoch")
@@ -65,6 +121,9 @@ partial class _20261204142740_CommandDelivery
                 b.Property<string>("Outcome")
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
+
+                b.Property<long>("ProjectId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("RuntimeSessionId")
                     .HasColumnType("text");
@@ -82,6 +141,10 @@ partial class _20261204142740_CommandDelivery
                     .HasMaxLength(200)
                     .HasColumnType("character varying(200)");
 
+                b.Property<string>("TerminationReason")
+                    .HasMaxLength(48)
+                    .HasColumnType("character varying(48)");
+
                 b.Property<long>("Version")
                     .IsConcurrencyToken()
                     .HasColumnType("bigint");
@@ -93,6 +156,8 @@ partial class _20261204142740_CommandDelivery
 
                 b.HasIndex("AttemptId")
                     .IsUnique();
+
+                b.HasIndex("ProjectId");
 
                 b.ToTable("agent_runs", "control_plane");
             });
@@ -120,9 +185,8 @@ partial class _20261204142740_CommandDelivery
                 b.Property<string>("Result")
                     .HasColumnType("text");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Status")
                     .IsRequired()
@@ -158,6 +222,18 @@ partial class _20261204142740_CommandDelivery
                 b.Property<DateTimeOffset>("ExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<long?>("ExtensionInputTokenLimit")
+                    .HasColumnType("bigint");
+
+                b.Property<int?>("ExtensionMaxConcurrentRequests")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("ExtensionOutputTokenLimit")
+                    .HasColumnType("bigint");
+
+                b.Property<int?>("ExtensionRequestLimit")
+                    .HasColumnType("integer");
+
                 b.PrimitiveCollection<int[]>("FinalizationActions")
                     .IsRequired()
                     .HasColumnType("integer[]");
@@ -188,9 +264,8 @@ partial class _20261204142740_CommandDelivery
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<long>("Sequence")
                     .HasColumnType("bigint");
@@ -238,9 +313,8 @@ partial class _20261204142740_CommandDelivery
                 b.Property<long>("LeaseEpoch")
                     .HasColumnType("bigint");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("WorkerId")
                     .IsRequired()
@@ -260,38 +334,73 @@ partial class _20261204142740_CommandDelivery
                 b.ToTable("leases", "control_plane");
             });
 
-        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.OutboxMessage", b =>
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.ProjectRecord", b =>
             {
-                var id = b.Property<long>("Id")
+                var projectId = b.Property<long>("ProjectId")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("bigint");
 
-                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(projectId);
 
-                b.Property<DateTimeOffset?>("DispatchedAt")
+                b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
 
-                b.Property<string>("EventType")
+                b.Property<string>("DisplayName")
                     .IsRequired()
-                    .HasMaxLength(64)
-                    .HasColumnType("character varying(64)");
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
 
-                b.Property<DateTimeOffset>("OccurredAt")
+                b.Property<string>("OwnerActorId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("ProjectId");
+
+                b.HasIndex("OwnerActorId");
+
+                b.ToTable("projects", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.WorkerRecord", b =>
+            {
+                b.Property<string>("WorkerId")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string[]>("Capabilities")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.Property<DateTimeOffset?>("DeregisteredAt")
                     .HasColumnType("timestamp with time zone");
 
-                b.Property<string>("PayloadJson")
+                b.Property<long?>("EgressPolicyRevision")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset>("LastHeartbeatAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("RegisteredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("State")
                     .IsRequired()
-                    .HasColumnType("text");
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.HasKey("WorkerId");
 
-                b.HasKey("Id");
+                b.ToTable("workers", "control_plane");
+            });
 
-                b.HasIndex("DispatchedAt");
-
-                b.ToTable("outbox", "control_plane");
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.ProjectRecord", null)
+                    .WithMany()
+                    .HasForeignKey("ProjectId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
             });
 #pragma warning restore 612, 618
     }

@@ -163,7 +163,7 @@ public sealed class ControlPlaneLeaseClient(
         return request;
     }
 
-    private sealed record LeaseBody(string LeaseId, string RunId, long LeaseEpoch, DateTimeOffset ExpiresAt, string? AttemptToken, string AttemptId, string? TaskId);
+    private sealed record LeaseBody(string LeaseId, long RunId, long LeaseEpoch, DateTimeOffset ExpiresAt, string? AttemptToken, string AttemptId, string? TaskId);
 
     private sealed record ProblemBody(string? Reason, string? Readiness);
 }

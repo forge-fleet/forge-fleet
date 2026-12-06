@@ -11,7 +11,8 @@ namespace ForgeFleet.ControlPlane.Events;
 public sealed class PostgresAgentEventStore(ControlPlaneDbContext db) : IAgentEventStore
 {
     public async Task<AgentEventPage?> ReadAsync(
-        string runId,
+        long runId,
+        long projectId,
         long afterSequence,
         int max,
         CancellationToken cancellationToken)
@@ -19,10 +20,11 @@ public sealed class PostgresAgentEventStore(ControlPlaneDbContext db) : IAgentEv
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
 
         // An unknown run is a 404, not an empty page: a caller must be able to tell "no such run"
-        // from "this run has nothing yet". SPEC §12.3.
+        // from "this run has nothing yet". The project predicate is part of the check, so another
+        // project's run is a 404 too rather than a 403 that would confirm it exists. SPEC §12.3, ADR-0030.
         var exists = await db.AgentRuns
             .AsNoTracking()
-            .AnyAsync(r => r.RunId == runId, cancellationToken);
+            .AnyAsync(r => r.RunId == runId && r.ProjectId == projectId, cancellationToken);
 
         if (!exists)
         {

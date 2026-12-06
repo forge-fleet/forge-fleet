@@ -8,9 +8,9 @@ namespace ForgeFleet.Worker.Tests;
 /// </summary>
 public sealed class FakeWorkspaceControlPlaneClient : IWorkspaceControlPlaneClient
 {
-    public List<(string RunId, string WorkspaceId, long LeaseEpoch)> Recorded { get; } = [];
+    public List<(long RunId, string WorkspaceId, long LeaseEpoch)> Recorded { get; } = [];
 
-    public List<(string RunId, CleanupStatus Status, string? Detail)> Reports { get; } = [];
+    public List<(long RunId, CleanupStatus Status, string? Detail)> Reports { get; } = [];
 
     /// <summary>Set false to model a Control Plane that did not record the workspace.</summary>
     public bool RecordSucceeds { get; set; } = true;
@@ -23,7 +23,7 @@ public sealed class FakeWorkspaceControlPlaneClient : IWorkspaceControlPlaneClie
     public int PendingCalls { get; private set; }
 
     public Task<bool> RecordWorkspaceAsync(
-        string runId,
+        long runId,
         string workspaceId,
         long leaseEpoch,
         CancellationToken cancellationToken)
@@ -37,7 +37,7 @@ public sealed class FakeWorkspaceControlPlaneClient : IWorkspaceControlPlaneClie
     }
 
     public Task<bool> ReportCleanupAsync(
-        string runId,
+        long runId,
         CleanupStatus status,
         long leaseEpoch,
         string? detail,

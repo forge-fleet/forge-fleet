@@ -12,7 +12,8 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// </remarks>
 public sealed record AgentRunSnapshot
 {
-    public required string RunId { get; init; }
+    public required long RunId { get; init; }
+    public required long ProjectId { get; init; }
     public required string TaskId { get; init; }
     public required string AgentId { get; init; }
     public required string AttemptId { get; init; }
@@ -38,4 +39,12 @@ public sealed record AgentRunSnapshot
 
     /// <summary>The instant a platform-ordered graceful shutdown must be finished regardless of the agent.</summary>
     public DateTimeOffset? GraceExpiresAt { get; init; }
+
+    /// <summary>
+    /// The attempt credential metadata the Control Plane records about the run: when it expires and the
+    /// limits it carries. Held on the domain snapshot rather than read from the persistence row, so a
+    /// service can report or act on a run without the store handing back a database class. The raw token
+    /// is never here — only what the platform persists (ADR-0026).
+    /// </summary>
+    public AttemptCredentialMetadata? Credential { get; init; }
 }

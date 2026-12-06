@@ -6,7 +6,7 @@ namespace ForgeFleet.ControlPlane.Events;
 /// <see cref="HasMore"/> false is a run that has nothing beyond the cursor, not an error. SPEC §12.3.
 /// </summary>
 public sealed record AgentEventPageResponse(
-    string RunId,
+    long RunId,
     long NextSequence,
     bool HasMore,
     IReadOnlyList<AgentEventResponse> Events);

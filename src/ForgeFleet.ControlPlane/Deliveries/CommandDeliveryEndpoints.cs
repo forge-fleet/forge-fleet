@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.Deliveries;
@@ -47,7 +48,7 @@ public static class CommandDeliveryEndpoints
         Justification = "A minimal-API handler's parameters are its binding contract; each is bound from the path or query and validated in place.")]
     private static async Task<IResult> PullAsync(
         string workerId,
-        string runId,
+        long runId,
         [FromQuery] string? leaseId,
         [FromQuery] long? leaseEpoch,
         [FromQuery] long? afterSequence,
@@ -134,7 +135,7 @@ public static class CommandDeliveryEndpoints
         Justification = "A minimal-API handler's parameters are its binding contract; each is bound from the path or body and validated in place.")]
     private static async Task<IResult> AcknowledgeAsync(
         string workerId,
-        string runId,
+        long runId,
         string commandId,
         CommandAcknowledgementRequest? request,
         ClaimsPrincipal user,
@@ -187,8 +188,8 @@ public static class CommandDeliveryEndpoints
 
         return result.Outcome switch
         {
-            CommandAcknowledgementOutcome.Recorded =>
-                Results.Ok(CommandDeliveryResponse.FromResult(result.RecordedDelivery!)),
+            CommandAcknowledgementOutcome.Recorded when result.TryGetRecorded(out var recorded) =>
+                Results.Ok(CommandDeliveryResponse.FromResult(recorded)),
             CommandAcknowledgementOutcome.RunNotFound => Results.Problem(
                 title: "Run not found",
                 detail: $"No agent run '{runId}' exists.",
@@ -199,7 +200,7 @@ public static class CommandDeliveryEndpoints
                 detail: $"No command '{commandId}' exists on run '{runId}'.",
                 statusCode: StatusCodes.Status404NotFound,
                 extensions: Reason(CommandDeliveryErrorCode.CommandNotFound)),
-            CommandAcknowledgementOutcome.Refused => Fenced(result.Fence!.Value),
+            CommandAcknowledgementOutcome.Refused when result.TryGetFence(out var fence) => Fenced(fence),
             CommandAcknowledgementOutcome.NotDelivered => Results.Problem(
                 title: "Command not delivered",
                 detail: $"Lease '{request.LeaseId}' has not been handed command '{commandId}', so there is nothing to acknowledge. SPEC §16.4.",
@@ -220,10 +221,11 @@ public static class CommandDeliveryEndpoints
     /// delivery. SPEC §12.3.
     /// </summary>
     private static async Task<IResult> InspectCommandAsync(
-        string runId,
+        long runId,
         string commandId,
         ClaimsPrincipal user,
         ICommandDeliveryStore store,
+        IProjectStore projects,
         CancellationToken cancellationToken)
     {
         // Inspection is authorized like the rest of the operator surface: an anonymous caller learns
@@ -236,7 +238,16 @@ public static class CommandDeliveryEndpoints
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        var inspection = await store.FindCommandAsync(runId, commandId, cancellationToken);
+        // A caller whose token names no project it owns has nothing to inspect. SPEC §9.1, ADR-0030.
+        var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
+        if (resolution is ProjectResolution.Refused refused)
+        {
+            return refused.Refusal;
+        }
+
+        var project = (ProjectResolution.Resolved)resolution;
+
+        var inspection = await store.FindCommandAsync(runId, project.ProjectId, commandId, cancellationToken);
 
         return inspection is null
             ? Results.Problem(

@@ -45,7 +45,7 @@ internal static class AgentEventLog
         exception.InnerException is PostgresException postgres
         && (postgres.SqlState == PostgresErrorCodes.DeadlockDetected
             || (postgres.SqlState == PostgresErrorCodes.UniqueViolation
-                && (string.Equals(postgres.ConstraintName, SequenceIndex, StringComparison.Ordinal)
+                && (postgres.ConstraintName == SequenceIndex
                     || postgres.Detail?.Contains(SequenceIndex, StringComparison.Ordinal) == true)));
 
     /// <summary>
@@ -58,7 +58,7 @@ internal static class AgentEventLog
     /// </summary>
     public static async Task<long> NextSequenceAsync(
         ControlPlaneDbContext db,
-        string runId,
+        long runId,
         CancellationToken cancellationToken)
     {
         var highest = await db.AgentEvents
@@ -79,7 +79,7 @@ internal static class AgentEventLog
     /// </param>
     public static AgentEventRecord Append(
         ControlPlaneDbContext db,
-        string runId,
+        long runId,
         long sequence,
         string type,
         AgentEventSource source,

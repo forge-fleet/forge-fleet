@@ -196,7 +196,12 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             return decision.Failure;
         }
 
-        var result = decision.Result!;
+        // Failure was excluded above, so the decision carries a result. Matching it here rather than
+        // asserting non-null keeps the invariant in a check the compiler can see.
+        if (decision.Result is not { } result)
+        {
+            throw new InvalidOperationException("A decision with no failure must carry a result.");
+        }
         if (result is CommandApplyResult.Conflict)
         {
             // A conflict changed nothing, so nothing is persisted — no command, no event, and no
@@ -662,8 +667,16 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             return new CreateRunResult.Rejected(CreateRunRejectionReason.DeadlineNotInFuture);
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        // The id is the database's to assign, and it must be known before the event row is written in
+        // the same transaction, so it is drawn from the identity sequence up front rather than left for
+        // the insert to fill in after the event has already referenced a value. SPEC §10, ADR-0030.
+        var runId = await NextRunIdAsync(cancellationToken);
+
         var agentRun = AgentRun.Create(
-            run.RunId,
+            runId,
+            run.ProjectId,
             run.TaskId,
             run.AgentId,
             run.AttemptId,
@@ -672,8 +685,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         var record = AgentRunRecord.FromDomain(agentRun, run.IdempotencyKey);
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         db.AgentRuns.Add(record);
+        record.RunId = runId;
 
         // The started event is the run's first event and belongs to the same transaction as the row,
         // so a crash cannot leave a run no consumer will ever see announced. SPEC §16.4 step 1.
@@ -729,11 +742,26 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             return ReplayOrConflict(winner, run, now);
         }
 
-        return new CreateRunResult.Created(record);
+        return new CreateRunResult.Created(record.ToDomain());
     }
 
-    public Task<AgentRunRecord?> FindAsync(string runId, CancellationToken cancellationToken) =>
-        db.AgentRuns.AsNoTracking().FirstOrDefaultAsync(r => r.RunId == runId, cancellationToken);
+    /// <summary>
+    /// Scoped in SQL: the project predicate is part of the lookup, so a run owned by another project
+    /// is indistinguishable from one that does not exist. SPEC §12.3, ADR-0030.
+    /// </summary>
+    public async Task<AgentRun?> FindAsync(
+        long runId,
+        long projectId,
+        CancellationToken cancellationToken)
+    {
+        var record = await db.AgentRuns
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => r.RunId == runId && r.ProjectId == projectId, cancellationToken);
+
+        // The store returns the domain run, never the row: a persistence class must not escape the
+        // persistence boundary, because a caller would then depend on the schema. ADR-0030.
+        return record?.ToDomain();
+    }
 
     /// <summary>
     /// Answers a create that found an existing run for the attempt. Only the create that made the
@@ -751,8 +779,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 existing.CreateIdempotencyKey,
                 requested.IdempotencyKey,
                 StringComparison.Ordinal)
-            && string.Equals(existing.TaskId, requested.TaskId, StringComparison.Ordinal)
-            && string.Equals(existing.AgentId, requested.AgentId, StringComparison.Ordinal);
+            && existing.TaskId == requested.TaskId
+            && existing.AgentId == requested.AgentId;
 
         if (!isSameCreate)
         {
@@ -761,7 +789,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         return existing.Deadline <= now
             ? new CreateRunResult.Conflicted(CreateRunConflictReason.ReplayOfExpiredRun)
-            : new CreateRunResult.Replayed(existing);
+            : new CreateRunResult.Replayed(existing.ToDomain());
     }
 
     /// <summary>
@@ -769,7 +797,17 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     /// number stable if a row is ever soft-deleted, and the unique index catches two transactions
     /// that compute the same value.
     /// </summary>
-    private async Task<long> NextSequenceAsync(string runId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Next value of the run identity sequence. Read from the sequence rather than the table so a
+    /// concurrent create cannot pick the same number, and reserved before the insert so the event row
+    /// written with the run references a value that exists.
+    /// </summary>
+    private async Task<long> NextRunIdAsync(CancellationToken cancellationToken) =>
+        await db.Database
+            .SqlQuery<long>($"SELECT nextval(pg_get_serial_sequence('control_plane.agent_runs', 'RunId')) AS \"Value\"")
+            .SingleAsync(cancellationToken);
+
+    private async Task<long> NextSequenceAsync(long runId, CancellationToken cancellationToken)
     {
         var highest = await db.Commands
             .Where(c => c.RunId == runId)

@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261205094839_RunTerminationAndGrace";
+    public override string LastMigrationId => "20261206105618_InitialControlPlaneSchema";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -39,9 +39,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("PayloadJson")
                     .HasColumnType("text");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<long>("Sequence")
                     .HasColumnType("bigint");
@@ -66,8 +65,11 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", b =>
             {
-                b.Property<string>("RunId")
-                    .HasColumnType("text");
+                var runId = b.Property<long>("RunId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(runId);
 
                 b.Property<string>("AgentId")
                     .IsRequired()
@@ -122,6 +124,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
 
+                b.Property<long>("ProjectId")
+                    .HasColumnType("bigint");
+
                 b.Property<string>("RuntimeSessionId")
                     .HasColumnType("text");
 
@@ -154,6 +159,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("AttemptId")
                     .IsUnique();
 
+                b.HasIndex("ProjectId");
+
                 b.ToTable("agent_runs", "control_plane");
             });
 
@@ -180,9 +187,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("Result")
                     .HasColumnType("text");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Status")
                     .IsRequired()
@@ -260,9 +266,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<long>("Sequence")
                     .HasColumnType("bigint");
@@ -310,9 +315,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<long>("LeaseEpoch")
                     .HasColumnType("bigint");
 
-                b.Property<string>("RunId")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("RunId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("WorkerId")
                     .IsRequired()
@@ -330,6 +334,34 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RunId", "EndedAt");
 
                 b.ToTable("leases", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.ProjectRecord", b =>
+            {
+                var projectId = b.Property<long>("ProjectId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(projectId);
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string>("OwnerActorId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("ProjectId");
+
+                b.HasIndex("OwnerActorId");
+
+                b.ToTable("projects", "control_plane");
             });
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.WorkerRecord", b =>
@@ -362,6 +394,15 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("WorkerId");
 
                 b.ToTable("workers", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.ProjectRecord", null)
+                    .WithMany()
+                    .HasForeignKey("ProjectId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
             });
 #pragma warning restore 612, 618
     }

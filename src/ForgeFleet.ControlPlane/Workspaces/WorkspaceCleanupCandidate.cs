@@ -8,7 +8,7 @@ namespace ForgeFleet.ControlPlane.Workspaces;
 /// delete a namespace a later attempt owns (SPEC §11.3, LC-13).
 /// </summary>
 public sealed record WorkspaceCleanupCandidate(
-    string RunId,
+    long RunId,
     string AttemptId,
     string WorkspaceId,
     long LeaseEpoch);

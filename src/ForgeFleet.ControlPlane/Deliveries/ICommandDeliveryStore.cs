@@ -29,15 +29,20 @@ public interface ICommandDeliveryStore
     /// <param name="workerId">The authenticated caller; must own the lease the row was delivered on. SPEC §11.3.</param>
     Task<CommandAcknowledgementResult> AcknowledgeAsync(
         string workerId,
-        string runId,
+        long runId,
         string commandId,
         CommandAcknowledgementRequest request,
         DateTimeOffset now,
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// The command and its latest delivery row, or <see langword="null"/> when no such command exists
-    /// on the run. Inspection reads; it does not advance anything. SPEC §12.3.
+    /// The command and its latest delivery row, or <see langword="null"/> when no such command exists on
+    /// a run in the caller's project. The project is filtered in the query, so another project's run is
+    /// reported as a miss. Inspection reads; it does not advance anything. SPEC §12.3, ADR-0030.
     /// </summary>
-    Task<CommandInspection?> FindCommandAsync(string runId, string commandId, CancellationToken cancellationToken);
+    Task<CommandInspection?> FindCommandAsync(
+        long runId,
+        long projectId,
+        string commandId,
+        CancellationToken cancellationToken);
 }

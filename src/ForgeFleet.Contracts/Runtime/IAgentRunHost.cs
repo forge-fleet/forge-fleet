@@ -18,8 +18,8 @@ public interface IAgentRunHost
     /// Hands one command to the runtime. Returns <see cref="CommandApplicationOutcome.Applied"/> only when the
     /// adapter confirmed applying the instruction, never a silent success. SPEC §12.3, §16.3.
     /// </summary>
-    Task<CommandApplication> DispatchAsync(string runId, RuntimeCommand command, CancellationToken cancellationToken);
+    Task<CommandApplication> DispatchAsync(long runId, RuntimeCommand command, CancellationToken cancellationToken);
 
     /// <summary>Stops the session for a run this host started, so a run that will not be reported leaves no work behind.</summary>
-    Task StopAsync(string runId, CancellationToken cancellationToken);
+    Task StopAsync(long runId, CancellationToken cancellationToken);
 }

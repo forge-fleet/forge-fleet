@@ -31,7 +31,7 @@ public static class WorkspaceEndpoints
     /// </summary>
     private static async Task<IResult> RecordAsync(
         string workerId,
-        string runId,
+        long runId,
         RecordWorkspaceRequest? request,
         ClaimsPrincipal user,
         IWorkspaceStore store,
@@ -58,7 +58,7 @@ public static class WorkspaceEndpoints
                 StatusCodes.Status400BadRequest);
         }
 
-        if (IdentifierRules.Check(request.WorkspaceId) is { } problem)
+        if (IdentifierRules.Normalize(request?.WorkspaceId, out var problem) is not { } workspaceId)
         {
             return problem switch
             {
@@ -76,7 +76,7 @@ public static class WorkspaceEndpoints
 
         var result = await store.RecordAsync(
             runId,
-            request.WorkspaceId!.Trim(),
+            workspaceId,
             leaseEpoch,
             cancellationToken);
 
@@ -106,7 +106,7 @@ public static class WorkspaceEndpoints
     /// </summary>
     private static async Task<IResult> ReportCleanupAsync(
         string workerId,
-        string runId,
+        long runId,
         ReportCleanupRequest? request,
         ClaimsPrincipal user,
         IWorkspaceStore store,

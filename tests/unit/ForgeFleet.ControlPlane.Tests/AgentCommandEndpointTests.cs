@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -17,8 +18,8 @@ namespace ForgeFleet.ControlPlane.Tests;
 public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
-    private const string RunId = "run-42";
-    private const string FinalizingRunId = "run-42-finalizing";
+    private const long RunId = 42;
+    private const long FinalizingRunId = 43;
     private const long SeededRunVersion = 2; // Pending -> Starting -> Running
 
     private ControlPlaneFactory _factory = null!;
@@ -45,9 +46,9 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     private static StringContent Json(object body) =>
         new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
-    private Task<HttpResponseMessage> PostCommandAsync(string runId, string? idempotencyKey, object body)
+    private Task<HttpResponseMessage> PostCommandAsync(long runId, string? idempotencyKey, object body)
     {
-        var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands")
         {
             Content = Json(body),
         };
@@ -85,7 +86,7 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.NotNull(body);
         Assert.StartsWith("cmd-", body["commandId"]!.GetValue<string>());
-        Assert.Equal(RunId, body["runId"]!.GetValue<string>());
+        Assert.Equal(RunId, body["runId"]!.GetValue<long>());
         Assert.Equal("Accepted", body["status"]!.GetValue<string>());
         Assert.True(body["sequence"]!.GetValue<long>() > 0);
     }
@@ -169,7 +170,7 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task UnknownRun_Is404()
     {
-        var response = await _client.PostAsync($"/v1/agent-runs/run-does-not-exist/commands", Json(Steer(SeededRunVersion)));
+        var response = await _client.PostAsync($"/v1/agent-runs/987654/commands", Json(Steer(SeededRunVersion)));
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }

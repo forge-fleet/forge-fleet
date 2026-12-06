@@ -1,3 +1,4 @@
+using System.Globalization;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
@@ -19,9 +20,19 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+
+        // The run row references a project; these tests seed runs directly rather than through the
+        // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
+
+    private static long _projectId;
 
     private async Task<ControlPlaneDbContext> CreateDbContextAsync() => await fixture.CreateDbContextAsync();
 
@@ -36,19 +47,19 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     }
 
     /// <summary>Creates the run through the store's own create path, so no row is written by hand.</summary>
-    private static async Task<string> CreatePendingRunAsync(ControlPlaneDbContext db, string runId, DateTimeOffset now)
+    private static async Task<long> CreatePendingRunAsync(ControlPlaneDbContext db, long runId, DateTimeOffset now)
     {
         var store = new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
         var result = await store.CreateAsync(
             new NewAgentRun
             {
-                RunId = runId,
+                ProjectId = _projectId,
                 TaskId = "task-1",
                 AgentId = "developer",
-                AttemptId = $"attempt-{runId}",
+                AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
                 Deadline = now.AddHours(1),
                 CreatedAt = now,
-                IdempotencyKey = $"create-{runId}",
+                IdempotencyKey = $"create-{runId.ToString(CultureInfo.InvariantCulture)}",
                 ActorId = "owner-1",
             },
             now,
@@ -61,7 +72,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task ClaimAndCommand_SerializeOnTheRunRow()
     {
         await using var seed = await CreateDbContextAsync();
-        await CreatePendingRunAsync(seed, "run-1", Now);
+        await CreatePendingRunAsync(seed, 1, Now);
 
         // The claim pauses after it has read the next per-run sequence (2) but before it inserts it.
         var pause = new PauseBeforeEventSaveInterceptor();
@@ -85,7 +96,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
                 new AgentCommand
                 {
                     CommandId = "cmd-1",
-                    RunId = "run-1",
+                    RunId = 1,
                     Sequence = 0,
                     Type = AgentCommandType.ExtendBudget,
                     ActorId = "owner-1",
@@ -113,12 +124,12 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
             submitted.Acceptance!.Result);
 
         await using var verify = await CreateDbContextAsync();
-        Assert.Equal(AgentRunState.Starting, (await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1")).State);
+        Assert.Equal(AgentRunState.Starting, (await verify.AgentRuns.SingleAsync(r => r.RunId == 1)).State);
         Assert.Single(await verify.Leases.ToListAsync());
         Assert.Empty(await verify.Commands.ToListAsync());
 
         var sequences = await verify.AgentEvents
-            .Where(e => e.RunId == "run-1")
+            .Where(e => e.RunId == 1)
             .Select(e => e.Sequence)
             .OrderBy(s => s)
             .ToListAsync();
@@ -129,18 +140,18 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task Claim_MovesPendingToStarting_AdvancesTheEpoch_AndWritesOneEvent()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
 
         var claim = await store.ClaimAsync("worker-a", Now, default);
 
         var granted = Assert.IsType<LeaseClaim.Granted>(claim);
-        Assert.Equal("run-1", granted.Lease.RunId);
+        Assert.Equal(1, granted.Lease.RunId);
         Assert.Equal(1, granted.Lease.LeaseEpoch);
         Assert.Equal("worker-a", granted.Lease.WorkerId);
 
         await using var verify = await CreateDbContextAsync();
-        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
         Assert.Equal(AgentRunState.Starting, run.State);
         Assert.Equal(1, run.LeaseEpoch);
         Assert.Equal(1, run.Version);
@@ -152,28 +163,28 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         // Create wrote RunStarted; the claim must add exactly one RunLeased beside it.
         var leased = await verify.AgentEvents.Where(e => e.Type == "RunLeased").ToListAsync();
         var only = Assert.Single(leased);
-        Assert.Equal("run-1", only.RunId);
+        Assert.Equal(1, only.RunId);
     }
 
     [Fact]
     public async Task ClaimMintsOrdinaryCredentialAndReclaimRevokesPreviousBeforeMintingAgain()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-credential-reclaim", Now);
+        await CreatePendingRunAsync(db, 496, Now);
         var gateway = new RecordingLifecycleGatewayClient();
         var store = await CreateStoreAsync(gateway);
 
         var firstClaim = await store.ClaimAsync("worker-a", Now, CancellationToken.None);
         Assert.IsType<LeaseClaim.Granted>(firstClaim);
-        Assert.Equal(["mint:attempt-run-credential-reclaim:Ordinary"], gateway.Calls);
+        Assert.Equal(["mint:attempt-496:Ordinary"], gateway.Calls);
 
         var reclaimed = await store.ClaimAsync("worker-b", Now.AddSeconds(61), CancellationToken.None);
         Assert.IsType<LeaseClaim.Granted>(reclaimed);
         Assert.Equal(
             [
-                "mint:attempt-run-credential-reclaim:Ordinary",
-                "revoke:attempt-run-credential-reclaim:all",
-                "mint:attempt-run-credential-reclaim:Ordinary",
+                "mint:attempt-496:Ordinary",
+                "revoke:attempt-496:all",
+                "mint:attempt-496:Ordinary",
             ],
             gateway.Calls);
     }
@@ -182,14 +193,14 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task ClaimCredentialFailureIsDistinctAndLeavesNoUsableLease()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-credential-failure", Now);
+        await CreatePendingRunAsync(db, 4127, Now);
         var gateway = new RecordingLifecycleGatewayClient { MintResult = null };
         var store = await CreateStoreAsync(gateway);
 
         var claim = await store.ClaimAsync("worker-a", Now, CancellationToken.None);
 
         Assert.IsType<LeaseClaim.GatewayFailure>(claim);
-        Assert.Equal(["mint:attempt-run-credential-failure:Ordinary"], gateway.Calls);
+        Assert.Equal(["mint:attempt-4127:Ordinary"], gateway.Calls);
         await using var verify = await CreateDbContextAsync();
         Assert.Equal(AgentRunState.Pending, (await verify.AgentRuns.SingleAsync()).State);
         Assert.Empty(await verify.Leases.Where(l => l.EndedAt == null).ToListAsync());
@@ -202,7 +213,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task ClaimFailedCredentialWithdrawalDoesNotAppendCredentialRevokedEvent()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-failed-withdrawal", Now);
+        await CreatePendingRunAsync(db, 4798, Now);
         var gateway = new RecordingLifecycleGatewayClient();
         var store = await CreateStoreAsync(gateway);
         Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default));
@@ -213,8 +224,8 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         Assert.IsType<LeaseClaim.GatewayFailure>(failedClaim);
         Assert.Equal(
             [
-                "mint:attempt-run-failed-withdrawal:Ordinary",
-                "revoke:attempt-run-failed-withdrawal:all",
+                "mint:attempt-4798:Ordinary",
+                "revoke:attempt-4798:all",
             ],
             gateway.Calls);
         await using var verify = await CreateDbContextAsync();
@@ -230,7 +241,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         // be caught as "unavailable" and requeue the run, not escape as a 500 that strands the committed
         // lease. ADR-0026.
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-throwing-revoke", Now);
+        var createdRunId = await CreatePendingRunAsync(db, 877, Now);
         var gateway = new RecordingLifecycleGatewayClient();
         var store = await CreateStoreAsync(gateway);
         Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default));
@@ -242,7 +253,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         await using var verify = await CreateDbContextAsync();
         Assert.Equal(
             AgentRunState.Pending,
-            (await verify.AgentRuns.SingleAsync(r => r.RunId == "run-throwing-revoke")).State);
+            (await verify.AgentRuns.SingleAsync(r => r.RunId == createdRunId)).State);
         Assert.NotNull((await verify.Leases.OrderByDescending(l => l.ExpiresAt).FirstAsync()).EndedAt);
     }
 
@@ -262,7 +273,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         // The reconciler will end an expired run; a claim that served it would start work the platform must
         // then stop, so the claim filters it out rather than racing the sweep for it. SPEC §3, §11.2.
         await using var db = await CreateDbContextAsync();
-        var created = await CreatePendingRunAsync(db, "run-expired", Now);
+        var created = await CreatePendingRunAsync(db, 5279, Now);
         var record = await db.AgentRuns.SingleAsync(r => r.RunId == created);
         record.Deadline = Now.AddSeconds(-1);
         await db.SaveChangesAsync();
@@ -298,7 +309,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         try
         {
             await using var db = await CreateDbContextAsync();
-            await CreatePendingRunAsync(db, "run-1", Now);
+            await CreatePendingRunAsync(db, 1, Now);
             var store = await CreateStoreAsync();
 
             var failure = await Assert.ThrowsAnyAsync<Exception>(() => store.ClaimAsync("worker-a", Now, default));
@@ -315,7 +326,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         }
 
         await using var verify = await CreateDbContextAsync();
-        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == "run-1");
+        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
         Assert.Equal(AgentRunState.Pending, run.State);
         Assert.Equal(0, run.LeaseEpoch);
         Assert.Empty(await verify.Leases.ToListAsync());
@@ -326,7 +337,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task TwoRacingClaims_YieldOneLeaseOneEpochAdvance_AndOneNoContent()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
 
         var first = await CreateStoreAsync();
         var second = await CreateStoreAsync();
@@ -352,7 +363,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task Heartbeat_FromTheOwner_ExtendsTheExpiry_WithoutMovingTheRun()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -374,7 +385,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task Heartbeat_FromAnotherWorker_IsRefused_AndDoesNotExtendTheLease()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -391,7 +402,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task Heartbeat_WithAStaleEpoch_IsRefused_AndDoesNotExtendTheLease()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -412,7 +423,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task AnExpiredLease_MakesTheRunClaimableAgain_AtAHigherEpoch_AndTheOldEpochIsRejected()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var first = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -457,7 +468,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task ReleasingALeaseBeforeAnyWork_ReturnsTheRunToTheQueue_AndItIsClaimableAtOnce()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var first = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -482,7 +493,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task ReleasingTwice_IsIdempotent_ForTheOwner()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -496,7 +507,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task Release_FromAnotherWorker_IsRefused_AndLeavesTheLeaseLive()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
         var granted = Assert.IsType<LeaseClaim.Granted>(await store.ClaimAsync("worker-a", Now, default)).Lease;
 
@@ -523,7 +534,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     public async Task Claim_DoesNotTakeARunWhoseLeaseIsStillLive()
     {
         await using var db = await CreateDbContextAsync();
-        await CreatePendingRunAsync(db, "run-1", Now);
+        await CreatePendingRunAsync(db, 1, Now);
         var store = await CreateStoreAsync();
 
         await store.ClaimAsync("worker-a", Now, default);

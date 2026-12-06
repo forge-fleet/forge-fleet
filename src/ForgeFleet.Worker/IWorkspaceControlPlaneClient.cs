@@ -12,11 +12,11 @@ public interface IWorkspaceControlPlaneClient
 {
     /// <summary>Records the namespace created for <paramref name="runId"/> at <paramref name="leaseEpoch"/>.</summary>
     /// <returns>Whether the record was accepted. A refusal is not retried into a guess.</returns>
-    Task<bool> RecordWorkspaceAsync(string runId, string workspaceId, long leaseEpoch, CancellationToken cancellationToken);
+    Task<bool> RecordWorkspaceAsync(long runId, string workspaceId, long leaseEpoch, CancellationToken cancellationToken);
 
     /// <summary>Reports one cleanup step. Returns whether the Control Plane recorded it.</summary>
     Task<bool> ReportCleanupAsync(
-        string runId,
+        long runId,
         CleanupStatus status,
         long leaseEpoch,
         string? detail,

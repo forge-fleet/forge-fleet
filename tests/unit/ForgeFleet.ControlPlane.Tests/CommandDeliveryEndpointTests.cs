@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -45,7 +46,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>A leased run plus a submitted command, ready to be pulled. Returns the ids and epoch.</summary>
-    private async Task<(string RunId, string LeaseId, long Epoch, string CommandId, long Sequence)> SetupAsync(
+    private async Task<(long RunId, string LeaseId, long Epoch, string CommandId, long Sequence)> SetupAsync(
         int commandLifetimeSeconds = 900)
     {
         var runId = await CreatePendingRunAsync();
@@ -55,7 +56,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         return (runId, leaseId, epoch, commandId, sequence);
     }
 
-    private async Task<string> CreatePendingRunAsync()
+    private async Task<long> CreatePendingRunAsync()
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -69,7 +70,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         var response = await _client.SendAsync(request);
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        return body!["runId"]!.GetValue<string>();
+        return body!["runId"]!.GetValue<long>();
     }
 
     private async Task<(string LeaseId, long Epoch)> ClaimAsync()
@@ -85,7 +86,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     /// A steer is only acceptable while <c>Running</c> or <c>Paused</c> (SPEC §9.1), so without this the
     /// command would be rejected at submit time and there would be nothing to deliver.
     /// </summary>
-    private async Task MoveToRunningAsync(string runId)
+    private async Task MoveToRunningAsync(long runId)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -99,13 +100,13 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Submits a command against the run's current version and returns its id and sequence.</summary>
-    private async Task<(string CommandId, long Sequence)> SubmitSteerAsync(string runId, int expiresInSeconds)
+    private async Task<(string CommandId, long Sequence)> SubmitSteerAsync(long runId, int expiresInSeconds)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
         var version = await db.AgentRuns.Where(r => r.RunId == runId).Select(r => r.Version).SingleAsync();
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands")
         {
             Content = new StringContent(
                 JsonSerializer.Serialize(new
@@ -128,7 +129,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     }
 
     private Task<HttpResponseMessage> PullAsync(
-        string runId,
+        long runId,
         string? leaseId,
         long? epoch,
         long? afterSequence,
@@ -157,20 +158,20 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         }
 
         return _client.GetAsync(
-            $"/v1/workers/{workerId ?? WorkerId}/runs/{runId}/commands?{string.Join('&', query)}");
+            $"/v1/workers/{workerId ?? WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands?{string.Join('&', query)}");
     }
 
     private Task<HttpResponseMessage> AcknowledgeAsync(
-        string runId,
+        long runId,
         string commandId,
         object body,
         string? workerId = null) =>
         _client.PostAsync(
-            $"/v1/workers/{workerId ?? WorkerId}/runs/{runId}/commands/{commandId}/acknowledgement",
+            $"/v1/workers/{workerId ?? WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands/{commandId}/acknowledgement",
             new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
 
-    private Task<HttpResponseMessage> InspectAsync(string runId, string commandId) =>
-        _client.GetAsync($"/v1/agent-runs/{runId}/commands/{commandId}");
+    private Task<HttpResponseMessage> InspectAsync(long runId, string commandId) =>
+        _client.GetAsync($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands/{commandId}");
 
     [Fact]
     public async Task ASubmittedCommand_ReachesDelivered_ThenAcknowledged_ThenApplied_AsInspectionReportsEach()
@@ -517,7 +518,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         using var anonymous = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
         using var client = anonymous.CreateClient();
 
-        var response = await client.GetAsync($"/v1/agent-runs/{runId}/commands/{commandId}");
+        var response = await client.GetAsync($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands/{commandId}");
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }

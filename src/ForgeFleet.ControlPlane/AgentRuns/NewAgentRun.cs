@@ -1,13 +1,19 @@
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
 /// <summary>
-/// A run the endpoint has already validated and given a server-assigned id and state. It is the
-/// store's input, deliberately separate from the HTTP request so the persistence layer never sees
-/// the wire shape or a field a client supplied. SPEC §9.1, §12.3.
+/// A run the endpoint has already validated. It is the store's input, deliberately separate from the
+/// HTTP request so the persistence layer never sees the wire shape or a field a client supplied. The
+/// run id is absent on purpose: it is assigned by the database when the row is inserted, so neither the
+/// endpoint nor a client can choose it. SPEC §9.1, §12.3, ADR-0030.
 /// </summary>
 public sealed record NewAgentRun
 {
-    public required string RunId { get; init; }
+    /// <summary>
+    /// The project the run belongs to, resolved from the authenticated identity and never from the
+    /// request body. SPEC §10, §9.1, ADR-0030.
+    /// </summary>
+    public required long ProjectId { get; init; }
+
     public required string TaskId { get; init; }
     public required string AgentId { get; init; }
     public required string AttemptId { get; init; }

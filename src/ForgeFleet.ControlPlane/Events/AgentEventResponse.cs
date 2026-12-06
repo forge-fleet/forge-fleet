@@ -9,7 +9,7 @@ namespace ForgeFleet.ControlPlane.Events;
 /// </summary>
 public sealed record AgentEventResponse(
     string EventId,
-    string RunId,
+    long RunId,
     long Sequence,
     string Type,
     AgentEventSource Source,

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -39,7 +40,7 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
         return Task.CompletedTask;
     }
 
-    private async Task<(string RunId, long Epoch)> CreateRunAndClaimAsync(string attemptId)
+    private async Task<(long RunId, long Epoch)> CreateRunAndClaimAsync(string attemptId)
     {
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -51,14 +52,14 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
         await _client.PutAsJsonAsync($"/v1/workers/{WorkerId}", new { capabilities = Kubernetes });
         var claim = await _client.PostAsync($"/v1/workers/{WorkerId}/leases", content: null);
         var body = await claim.Content.ReadFromJsonAsync<JsonObject>();
-        return (body!["runId"]!.GetValue<string>(), body["leaseEpoch"]!.GetValue<long>());
+        return (body!["runId"]!.GetValue<long>(), body["leaseEpoch"]!.GetValue<long>());
     }
 
-    private Task<HttpResponseMessage> RecordAsync(string runId, object body) =>
-        _client.PutAsJsonAsync($"/v1/workers/{WorkerId}/runs/{runId}/workspace", body);
+    private Task<HttpResponseMessage> RecordAsync(long runId, object body) =>
+        _client.PutAsJsonAsync($"/v1/workers/{WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/workspace", body);
 
-    private Task<HttpResponseMessage> CleanupAsync(string runId, object body) =>
-        _client.PutAsJsonAsync($"/v1/workers/{WorkerId}/runs/{runId}/cleanup", body);
+    private Task<HttpResponseMessage> CleanupAsync(long runId, object body) =>
+        _client.PutAsJsonAsync($"/v1/workers/{WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/cleanup", body);
 
     private Task<HttpResponseMessage> PendingCleanupAsync() =>
         _client.GetAsync($"/v1/workers/{WorkerId}/cleanup");
@@ -138,7 +139,7 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
 
         // The run is still listed as cleanup work, so the Worker retries it; its outcome is untouched. LC-13.
         var pending = await (await PendingCleanupAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Contains(pending!["runs"]!.AsArray(), r => r!["runId"]!.GetValue<string>() == runId);
+        Assert.Contains(pending!["runs"]!.AsArray(), r => r!["runId"]!.GetValue<long>() == runId);
 
         var outcomeBefore = await ReadOutcomeAsync(runId);
         Assert.Equal(AgentRunOutcome.Lost, outcomeBefore);
@@ -172,10 +173,10 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
         await CleanupAsync(runId, new { leaseEpoch = epoch, status = "Succeeded" });
 
         var pending = await (await PendingCleanupAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        Assert.DoesNotContain(pending!["runs"]!.AsArray(), r => r!["runId"]!.GetValue<string>() == runId);
+        Assert.DoesNotContain(pending!["runs"]!.AsArray(), r => r!["runId"]!.GetValue<long>() == runId);
     }
 
-    private async Task<(string RunId, long Epoch)> CreateFinishedProvisionedRunAsync(string attemptId)
+    private async Task<(long RunId, long Epoch)> CreateFinishedProvisionedRunAsync(string attemptId)
     {
         var (runId, epoch) = await CreateRunAndClaimAsync(attemptId);
         await RecordAsync(runId, new { leaseEpoch = epoch, workspaceId = $"ws-{attemptId}" });
@@ -183,7 +184,7 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Drives the run to <c>Finished</c> through the store, the path the deadline reconciler uses.</summary>
-    private async Task FinishAsync(string runId)
+    private async Task FinishAsync(long runId)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var record = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
@@ -195,7 +196,7 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
         await db.SaveChangesAsync();
     }
 
-    private async Task<IReadOnlyList<AgentEventRecord>> CleanupCompletedAsync(string runId)
+    private async Task<IReadOnlyList<AgentEventRecord>> CleanupCompletedAsync(long runId)
     {
         await using var db = await fixture.CreateDbContextAsync();
         return await db.AgentEvents
@@ -204,7 +205,7 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
             .ToListAsync();
     }
 
-    private async Task<AgentRunOutcome?> ReadOutcomeAsync(string runId)
+    private async Task<AgentRunOutcome?> ReadOutcomeAsync(long runId)
     {
         await using var db = await fixture.CreateDbContextAsync();
         return (await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == runId)).Outcome;

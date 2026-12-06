@@ -160,7 +160,7 @@ public sealed class PostgresWorkerStore(
     private static bool IsDuplicateRegistration(DbUpdateException exception) =>
         exception.InnerException is PostgresException postgres
         && postgres.SqlState == PostgresErrorCodes.UniqueViolation
-        && string.Equals(postgres.ConstraintName, PrimaryKeyConstraint, StringComparison.Ordinal);
+        && postgres.ConstraintName == PrimaryKeyConstraint;
 
     public async Task<WorkerReadiness> ReadinessAsync(
         string workerId,

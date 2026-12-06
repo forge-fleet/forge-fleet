@@ -121,7 +121,7 @@ public static class EgressDomain
                 && normalizedHost.EndsWith("." + entry, StringComparison.Ordinal);
         }
 
-        return string.Equals(entry, normalizedHost, StringComparison.Ordinal);
+        return entry == normalizedHost;
     }
 
     /// <summary>

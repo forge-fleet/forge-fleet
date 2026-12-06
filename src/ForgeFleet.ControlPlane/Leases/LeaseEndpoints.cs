@@ -117,7 +117,7 @@ public static class LeaseEndpoints
 
         return result.Fence switch
         {
-            LeaseFence.Accepted => Results.Ok(LeaseResponse.FromDomain(result.Lease!)),
+            LeaseFence.Accepted when result.TryGetRenewed(out var renewed) => Results.Ok(LeaseResponse.FromDomain(renewed)),
             LeaseFence.WrongWorker => Refused(leaseId, LeaseFence.WrongWorker),
             LeaseFence.StaleEpoch => Refused(leaseId, LeaseFence.StaleEpoch),
             LeaseFence.Lapsed => Refused(leaseId, LeaseFence.Lapsed),

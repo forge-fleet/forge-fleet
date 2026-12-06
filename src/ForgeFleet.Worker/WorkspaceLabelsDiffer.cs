@@ -33,7 +33,7 @@ public sealed record WorkspaceLabelsDiffer
 
         foreach (var (key, value) in desired)
         {
-            if (!present.TryGetValue(key, out var current) || !string.Equals(current, value, StringComparison.Ordinal))
+            if (!present.TryGetValue(key, out var current) || current != value)
             {
                 return new WorkspaceLabelsDiffer { NeedsCorrection = true };
             }

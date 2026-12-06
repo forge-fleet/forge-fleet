@@ -20,7 +20,7 @@ public interface IWorkspaceStore
     /// SPEC §11.3, §16.8.
     /// </summary>
     Task<RecordWorkspaceResult> RecordAsync(
-        string runId,
+        long runId,
         string workspaceId,
         long leaseEpoch,
         CancellationToken cancellationToken);
@@ -30,7 +30,7 @@ public interface IWorkspaceStore
     /// <c>Finished</c> run that was provisioned. SPEC §11.2, LC-13.
     /// </summary>
     Task<ReportCleanupResult> ReportCleanupAsync(
-        string runId,
+        long runId,
         ForgeFleet.Contracts.Lifecycle.CleanupStatus status,
         long leaseEpoch,
         string? detail,

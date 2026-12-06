@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -48,12 +49,12 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
         var (runId, leaseId, epoch) = await ClaimRunAsync();
 
         var report = await _client.PostAsync(
-            $"/v1/workers/{WorkerId}/runs/{runId}/started",
+            $"/v1/workers/{WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/started",
             Json(new { leaseId, leaseEpoch = epoch }));
         Assert.Equal(HttpStatusCode.OK, report.StatusCode);
 
         // Claim -> start -> report -> Running, visible through the operator API. SPEC §11.2.
-        var running = await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId}");
+        var running = await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}");
         Assert.Equal("Running", running!["state"]!.GetValue<string>());
 
         // A run that has left Starting is not requeued by an expired lease; the reconciler ends it instead, so a
@@ -65,12 +66,12 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
             await store.ReconcileAsync(DateTimeOffset.UtcNow, 100, CancellationToken.None);
         }
 
-        var finished = await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId}");
+        var finished = await _client.GetFromJsonAsync<JsonObject>($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}");
         Assert.Equal("Finished", finished!["state"]!.GetValue<string>());
         Assert.Equal("Lost", finished["outcome"]!.GetValue<string>());
     }
 
-    private async Task<(string RunId, string LeaseId, long Epoch)> ClaimRunAsync()
+    private async Task<(long RunId, string LeaseId, long Epoch)> ClaimRunAsync()
     {
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -89,7 +90,7 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
 
         var created = await _client.SendAsync(create);
         created.EnsureSuccessStatusCode();
-        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<string>();
+        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<long>();
 
         var claimed = await _client.PostAsync($"/v1/workers/{WorkerId}/leases", content: null);
         Assert.Equal(HttpStatusCode.Created, claimed.StatusCode);
@@ -97,7 +98,7 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
         return (runId, lease!["leaseId"]!.GetValue<string>(), lease["leaseEpoch"]!.GetValue<long>());
     }
 
-    private async Task ExpireAsync(string runId)
+    private async Task ExpireAsync(long runId)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();

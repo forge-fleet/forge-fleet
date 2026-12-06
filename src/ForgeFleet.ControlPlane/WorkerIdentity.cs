@@ -23,7 +23,7 @@ public static class WorkerIdentity
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        if (!string.Equals(caller, workerId, StringComparison.Ordinal))
+        if (caller != workerId)
         {
             return Results.Problem(
                 title: "Worker identity mismatch",

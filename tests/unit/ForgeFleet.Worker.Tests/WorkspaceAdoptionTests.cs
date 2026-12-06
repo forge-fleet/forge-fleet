@@ -14,7 +14,7 @@ public sealed class WorkspaceAdoptionTests
             StorageClass = "local-path",
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
-        }).Render("run-1", "attempt-1");
+        }).Render(1, "attempt-1");
 
     [Fact]
     public void ANamespaceForThisAttempt_IsAdopted()
@@ -31,7 +31,7 @@ public sealed class WorkspaceAdoptionTests
     {
         var desired = Desired();
         var labels = desired.Labels.ToDictionary(pair => pair.Key, pair => pair.Value);
-        labels[WorkspaceAdoption.AttemptIdLabel] = WorkspaceLabels.For("run-1", "attempt-other").AttemptLabel;
+        labels[WorkspaceAdoption.AttemptIdLabel] = WorkspaceLabels.For(1, "attempt-other").AttemptLabel;
 
         var adoption = WorkspaceAdoption.Decide(desired, labels);
 

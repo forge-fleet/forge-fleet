@@ -15,7 +15,15 @@ namespace ForgeFleet.ControlPlane.Persistence;
 /// </remarks>
 public sealed class AgentRunRecord
 {
-    public string RunId { get; set; } = null!;
+    public long RunId { get; set; }
+
+    /// <summary>
+    /// The project the run belongs to. It is derived from the authenticated identity at create time and
+    /// never from the request body, and every operator read filters on it so one project cannot see
+    /// another's runs ([ADR-0030](../../../../docs/adr/0030-project-binding-and-scoped-run-reads.md)). SPEC §10, §9.1.
+    /// </summary>
+    public long ProjectId { get; set; }
+
     public string TaskId { get; set; } = null!;
     public string AgentId { get; set; } = null!;
     public string AttemptId { get; set; } = null!;
@@ -66,6 +74,7 @@ public sealed class AgentRunRecord
     public AgentRun ToDomain() => AgentRun.Restore(new AgentRunSnapshot
     {
         RunId = RunId,
+        ProjectId = ProjectId,
         TaskId = TaskId,
         AgentId = AgentId,
         AttemptId = AttemptId,
@@ -82,7 +91,27 @@ public sealed class AgentRunRecord
         FinishedAt = FinishedAt,
         TerminationReason = TerminationReason,
         GraceExpiresAt = GraceExpiresAt,
+        Credential = ToCredential(),
     });
+
+    /// <summary>
+    /// The credential metadata as one domain value, or <see langword="null"/> when no credential was
+    /// recorded. Bundled so a service reads one domain property instead of five persistence columns.
+    /// ADR-0026, ADR-0030.
+    /// </summary>
+    public AttemptCredentialMetadata? ToCredential() =>
+        CredentialExpiresAt is null
+            && CredentialRequestLimit is null
+            && CredentialMaxConcurrentRequests is null
+            && CredentialInputTokenLimit is null
+            && CredentialOutputTokenLimit is null
+            ? null
+            : new AttemptCredentialMetadata(
+                CredentialExpiresAt,
+                CredentialRequestLimit,
+                CredentialMaxConcurrentRequests,
+                CredentialInputTokenLimit,
+                CredentialOutputTokenLimit);
 
     public static AgentRunRecord FromDomain(AgentRun run) => FromDomain(run, createIdempotencyKey: null);
 
@@ -93,6 +122,7 @@ public sealed class AgentRunRecord
     public static AgentRunRecord FromDomain(AgentRun run, string? createIdempotencyKey) => new()
     {
         RunId = run.RunId,
+        ProjectId = run.ProjectId,
         TaskId = run.TaskId,
         AgentId = run.AgentId,
         AttemptId = run.AttemptId,

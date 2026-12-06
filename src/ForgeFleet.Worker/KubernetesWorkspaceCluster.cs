@@ -249,7 +249,7 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
         }
 
         var actual = storage.ReclaimPolicy ?? "Delete";
-        return string.Equals(actual, configuredReclaimPolicy, StringComparison.Ordinal)
+        return actual == configuredReclaimPolicy
             ? null
             : $"StorageClass '{storageClass}' reclaims with '{actual}', not the configured '{configuredReclaimPolicy}' (SPEC §16.8).";
     }
