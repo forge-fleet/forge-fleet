@@ -136,7 +136,7 @@ public sealed class EgressProfileSet
         List<string> errors)
     {
         // Visited prevents a diamond from being expanded twice; cycles were rejected at Create, so
-        // this is a work optimisation rather than the cycle guard.
+        // this is a work optimization rather than the cycle guard.
         if (!visited.Add(name))
         {
             return;
