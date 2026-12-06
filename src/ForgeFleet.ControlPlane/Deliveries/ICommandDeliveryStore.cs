@@ -30,7 +30,7 @@ public interface ICommandDeliveryStore
     Task<CommandAcknowledgementResult> AcknowledgeAsync(
         string workerId,
         long runId,
-        string commandId,
+        long commandId,
         CommandAcknowledgementRequest request,
         DateTimeOffset now,
         CancellationToken cancellationToken);
@@ -43,6 +43,6 @@ public interface ICommandDeliveryStore
     Task<CommandInspection?> FindCommandAsync(
         long runId,
         long projectId,
-        string commandId,
+        long commandId,
         CancellationToken cancellationToken);
 }

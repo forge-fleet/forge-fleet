@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ForgeFleet.LlmGateway.Persistence.Migrations;
 
 [DbContext(typeof(GrantDbContext))]
-[Migration("20261201140348_GrantLeaseClaims")]
-partial class _20261201140348_GrantLeaseClaims
+[Migration("20261206114006_InitialLLmGatewaySchema")]
+partial class _20261206114006_InitialLLmGatewaySchema
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -35,6 +35,15 @@ partial class _20261201140348_GrantLeaseClaims
                 b.Property<DateTimeOffset>("ExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<long>("ReservedInput")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("ReservedOutput")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("ReservedRequests")
+                    .HasColumnType("integer");
+
                 b.Property<string>("TokenHash")
                     .IsRequired()
                     .HasMaxLength(64)
@@ -45,6 +54,38 @@ partial class _20261201140348_GrantLeaseClaims
                 b.HasIndex("TokenHash", "ExpiresAt");
 
                 b.ToTable("llm_grant_claims", "llm_gateway");
+            });
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantCredentialRecord", b =>
+            {
+                b.Property<string>("TokenHash")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<int>("RequestLimit")
+                    .HasColumnType("integer");
+
+                b.Property<int>("RequestsUsed")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset?>("RevokedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Scope")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("TokenHashOfGrant")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.HasKey("TokenHash");
+
+                b.HasIndex("TokenHashOfGrant");
+
+                b.ToTable("llm_grant_credentials", "llm_gateway");
             });
 
         modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantRecord", b =>
@@ -121,11 +162,70 @@ partial class _20261201140348_GrantLeaseClaims
                 b.ToTable("llm_grants", "llm_gateway");
             });
 
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.UsageRecord", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(id);
+
+                b.Property<string>("AttemptId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<long>("InputTokens")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("LatencyMilliseconds")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Model")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<long>("OutputTokens")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset>("RecordedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("RequestId")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<bool>("UsageEstimated")
+                    .HasColumnType("boolean");
+
+                b.HasKey("Id");
+
+                b.HasIndex("AttemptId", "Id");
+
+                b.ToTable("llm_usage_records", "llm_gateway");
+            });
+
         modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantClaimRecord", b =>
             {
                 b.HasOne("ForgeFleet.LlmGateway.Persistence.GrantRecord", null)
                     .WithMany()
                     .HasForeignKey("TokenHash")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.LlmGateway.Persistence.GrantCredentialRecord", b =>
+            {
+                b.HasOne("ForgeFleet.LlmGateway.Persistence.GrantRecord", null)
+                    .WithMany()
+                    .HasForeignKey("TokenHashOfGrant")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
             });

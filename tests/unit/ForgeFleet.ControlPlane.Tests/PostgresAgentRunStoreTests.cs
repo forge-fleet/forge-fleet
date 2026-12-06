@@ -86,7 +86,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         AgentCommandType type,
         long expectedVersion,
         string idempotencyKey = "key-1",
-        string commandId = "cmd-1") => new()
+        long commandId = 1) => new()
         {
             CommandId = commandId,
             RunId = 1,
@@ -105,7 +105,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         DateTimeOffset? expiresAt = null,
         long runId = 1) => new()
         {
-            CommandId = $"budget-{Guid.NewGuid():n}",
+            CommandId = 0,
             RunId = runId,
             Sequence = 0,
             Type = AgentCommandType.ExtendBudget,
@@ -129,13 +129,13 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var store = await CreateStoreAsync(gateway: gateway);
 
         var original = BudgetCommand();
-        var first = await store.SubmitAsync(original, Now, default);
+        var first = await store.SubmitAsync(original, _projectId, Now, default);
         Assert.IsType<CommandApplyResult.Applied>(first.Acceptance!.Result);
         Assert.Single(gateway.Calls);
 
         var differentLimits = new AgentCommand
         {
-            CommandId = $"budget-{Guid.NewGuid():n}",
+            CommandId = 0,
             RunId = original.RunId,
             Sequence = 0,
             Type = AgentCommandType.ExtendBudget,
@@ -147,7 +147,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             BudgetExtension = new BudgetExtension(9_000, 8_000, 90, 9),
         };
 
-        var second = await store.SubmitAsync(differentLimits, Now, default);
+        var second = await store.SubmitAsync(differentLimits, _projectId, Now, default);
 
         Assert.Equal(
             new CommandApplyResult.Conflict(CommandConflictReason.IdempotencyKeyReuse),
@@ -166,8 +166,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var store = await CreateStoreAsync(gateway: gateway);
 
         var original = BudgetCommand();
-        var first = await store.SubmitAsync(original, Now, default);
-        var second = await store.SubmitAsync(original, Now, default);
+        var first = await store.SubmitAsync(original, _projectId, Now, default);
+        var second = await store.SubmitAsync(original, _projectId, Now, default);
 
         Assert.Equal(first.Acceptance!.Sequence, second.Acceptance!.Sequence);
         Assert.IsType<CommandApplyResult.Applied>(second.Acceptance.Result);
@@ -181,7 +181,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(db);
         var store = await CreateStoreAsync();
 
-        var submission = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), Now, default);
+        var submission = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), _projectId, Now, default);
 
         Assert.Equal(CommandSubmissionStatus.Submitted, submission.Status);
         Assert.Equal(1, submission.Acceptance!.Sequence);
@@ -201,8 +201,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(db);
         var store = await CreateStoreAsync();
 
-        var first = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), Now, default);
-        var second = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), Now, default);
+        var first = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), _projectId, Now, default);
+        var second = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), _projectId, Now, default);
 
         Assert.Equal(first.Acceptance!.Sequence, second.Acceptance!.Sequence);
         Assert.Equal(first.Acceptance.CommandId, second.Acceptance.CommandId);
@@ -220,7 +220,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(db);
         var store = await CreateStoreAsync();
 
-        var submission = await store.SubmitAsync(Command(AgentCommandType.Kill, 99), Now, default);
+        var submission = await store.SubmitAsync(Command(AgentCommandType.Kill, 99), _projectId, Now, default);
 
         Assert.Equal(
             new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
@@ -240,7 +240,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var gateway = new RecordingLifecycleGatewayClient();
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var submission = await store.SubmitAsync(BudgetCommand(expectedVersion: 99), Now, default);
+        var submission = await store.SubmitAsync(BudgetCommand(expectedVersion: 99), _projectId, Now, default);
 
         Assert.Equal(
             new CommandApplyResult.Conflict(CommandConflictReason.VersionMismatch),
@@ -263,7 +263,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             var gateway = new RecordingLifecycleGatewayClient();
             var store = await CreateStoreAsync(gateway: gateway);
 
-            var expired = await store.SubmitAsync(BudgetCommand(expiresAt: Now), Now, default);
+            var expired = await store.SubmitAsync(BudgetCommand(expiresAt: Now), _projectId, Now, default);
 
             Assert.Equal(
                 new CommandApplyResult.Rejected(CommandRejectionReason.Expired),
@@ -300,7 +300,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
             var gateway = new RecordingLifecycleGatewayClient();
             var store = await CreateStoreAsync(gateway: gateway);
-            var wrongState = await store.SubmitAsync(BudgetCommand(expectedVersion: 3), Now, default);
+            var wrongState = await store.SubmitAsync(BudgetCommand(expectedVersion: 3), _projectId, Now, default);
 
             Assert.Equal(
                 new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState),
@@ -320,7 +320,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var gateway = new RecordingLifecycleGatewayClient();
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
+        var submission = await store.SubmitAsync(BudgetCommand(), _projectId, Now, default);
 
         Assert.IsType<CommandApplyResult.Applied>(submission.Acceptance!.Result);
         Assert.Equal(["extend:attempt-1"], gateway.Calls);
@@ -345,7 +345,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         };
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
+        var submission = await store.SubmitAsync(BudgetCommand(), _projectId, Now, default);
 
         Assert.Equal(
             new CommandApplyResult.Rejected(CommandRejectionReason.BelowConsumedUsage),
@@ -369,7 +369,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         };
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var submission = await store.SubmitAsync(BudgetCommand(), Now, default);
+        var submission = await store.SubmitAsync(BudgetCommand(), _projectId, Now, default);
 
         Assert.Equal(CommandSubmissionStatus.GatewayFailure, submission.Status);
         Assert.Single(gateway.Calls);
@@ -395,7 +395,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             ContinueBudgetExtension = continueGateway,
         };
         var budgetStore = await CreateStoreAsync(gateway: gateway);
-        var budgetTask = budgetStore.SubmitAsync(BudgetCommand(), Now, default);
+        var budgetTask = budgetStore.SubmitAsync(BudgetCommand(), _projectId, Now, default);
         Task<CommandSubmission>? competingTask = null;
 
         try
@@ -406,8 +406,9 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             var competingStore = await CreateStoreAsync(
                 fixture.BuildOptions(new RunLockStartedInterceptor(competingLockStarted)));
             competingTask = competingStore.SubmitAsync(
-                Command(AgentCommandType.Kill, 2, "kill-after-budget", "cmd-kill"),
-                Now,
+                Command(AgentCommandType.Kill, 2, "kill-after-budget", 562),
+                _projectId,
+Now,
                 default);
 
             // The interceptor fires as the competing FOR UPDATE query is issued. It is now
@@ -444,7 +445,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var gateway = new RecordingLifecycleGatewayClient();
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
+        var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), _projectId, Now, default);
         Assert.IsType<CommandApplyResult.Applied>(finalize.Acceptance!.Result);
         Assert.Equal(["revoke:attempt-1:Ordinary"], gateway.Calls);
 
@@ -465,7 +466,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(killDb);
         var killGateway = new RecordingLifecycleGatewayClient();
         var killStore = await CreateStoreAsync(gateway: killGateway);
-        var killed = await killStore.SubmitAsync(Command(AgentCommandType.Kill, 2), Now, default);
+        var killed = await killStore.SubmitAsync(Command(AgentCommandType.Kill, 2), _projectId, Now, default);
         Assert.IsType<CommandApplyResult.Applied>(killed.Acceptance!.Result);
         Assert.Equal(["revoke:attempt-1:all"], killGateway.Calls);
     }
@@ -487,7 +488,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         };
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
+        var finalize = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), _projectId, Now, default);
         Assert.IsType<CommandApplyResult.Applied>(finalize.Acceptance!.Result);
 
         // Nothing is live now — the ordinary scope is withdrawn and the finalization credential is not
@@ -497,8 +498,9 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await using var verify = await fixture.CreateDbContextAsync();
         var finalizing = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
         var kill = await store.SubmitAsync(
-            Command(AgentCommandType.Kill, finalizing.Version, idempotencyKey: "kill-1", commandId: "cmd-kill"),
-            Now,
+            Command(AgentCommandType.Kill, finalizing.Version, idempotencyKey: "kill-1", commandId: 562),
+            _projectId,
+Now,
             default);
 
         Assert.IsType<CommandApplyResult.Applied>(kill.Acceptance!.Result);
@@ -523,7 +525,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var gateway = new RecordingLifecycleGatewayClient { RevokeResult = false };
         var store = await CreateStoreAsync(gateway: gateway);
 
-        var submission = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), Now, default);
+        var submission = await store.SubmitAsync(Command(AgentCommandType.Finalize, 2), _projectId, Now, default);
 
         Assert.Equal(CommandSubmissionStatus.GatewayFailure, submission.Status);
         Assert.Equal(["revoke:attempt-1:Ordinary"], gateway.Calls);
@@ -540,7 +542,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(db);
         var store = await CreateStoreAsync();
 
-        var submission = await store.SubmitAsync(Command(AgentCommandType.ExtendBudget, 2), Now, default);
+        var submission = await store.SubmitAsync(Command(AgentCommandType.ExtendBudget, 2), _projectId, Now, default);
 
         Assert.Equal(
             new CommandApplyResult.Rejected(CommandRejectionReason.NotImplemented),
@@ -560,7 +562,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(db);
         var store = await CreateStoreAsync();
 
-        await store.SubmitAsync(Command(AgentCommandType.Kill, 2), Now, default);
+        await store.SubmitAsync(Command(AgentCommandType.Kill, 2), _projectId, Now, default);
 
         await using var verify = await fixture.CreateDbContextAsync();
         var run = await verify.AgentRuns.SingleAsync();
@@ -576,12 +578,12 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await SeedRunningRunAsync(db, 2);
         var store = await CreateStoreAsync();
 
-        var first = await store.SubmitAsync(Command(AgentCommandType.Steer, 2, "k1", "c1"), Now, default);
+        var first = await store.SubmitAsync(Command(AgentCommandType.Steer, 2, "k1", 1), _projectId, Now, default);
 
         var second = await store.SubmitAsync(
             new AgentCommand
             {
-                CommandId = "c2",
+                CommandId = 2,
                 RunId = 2,
                 Sequence = 0,
                 Type = AgentCommandType.Steer,
@@ -591,11 +593,12 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
                 CreatedAt = Now,
                 ExpiresAt = Now.AddMinutes(5),
             },
-            Now,
+            _projectId,
+Now,
             default);
 
-        Assert.Equal(1, first.Acceptance!.Sequence);
-        Assert.Equal(1, second.Acceptance!.Sequence);
+        Assert.Equal(1, Assert.IsType<CommandAcceptance>(first.Acceptance).Sequence);
+        Assert.Equal(1, Assert.IsType<CommandAcceptance>(second.Acceptance).Sequence);
     }
 
     [Fact]
@@ -611,8 +614,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
 
         var tasks = new[]
         {
-            first.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-key"), Now, default),
-            second.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-key"), Now, default),
+            first.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-key"), _projectId, Now, default),
+            second.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-key"), _projectId, Now, default),
         };
 
         var results = await Task.WhenAll(tasks);
@@ -636,8 +639,8 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         var second = await CreateStoreAsync();
 
         var results = await Task.WhenAll(
-            first.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-a", "cmd-a"), Now, default),
-            second.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-b", "cmd-b"), Now, default));
+            first.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-a", 688), _projectId, Now, default),
+            second.SubmitAsync(Command(AgentCommandType.Steer, 2, "race-b", 116), _projectId, Now, default));
 
         Assert.Single(results, r => r.Acceptance!.Result is CommandApplyResult.Applied);
         var conflict = Assert.Single(results, r => r.Acceptance!.Result is CommandApplyResult.Conflict);
@@ -838,7 +841,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             var store = await CreateStoreAsync();
 
             var failure = await Assert.ThrowsAnyAsync<Exception>(
-                () => store.SubmitAsync(Command(AgentCommandType.Steer, 2), Now, default));
+                () => store.SubmitAsync(Command(AgentCommandType.Steer, 2), _projectId, Now, default));
             Assert.Contains("forced command event failure", failure.ToString(), StringComparison.Ordinal);
         }
         finally
@@ -877,7 +880,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     {
         var store = await CreateStoreAsync();
 
-        var submission = await store.SubmitAsync(Command(AgentCommandType.Steer, 0), Now, default);
+        var submission = await store.SubmitAsync(Command(AgentCommandType.Steer, 0), _projectId, Now, default);
 
         Assert.Equal(CommandSubmissionStatus.RunNotFound, submission.Status);
         Assert.Null(submission.Acceptance);

@@ -34,7 +34,7 @@ public sealed class ControlPlaneCommandClient(
     {
         var path =
             $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{lease.RunId.ToString(CultureInfo.InvariantCulture)}/commands"
-            + $"?leaseId={Uri.EscapeDataString(lease.LeaseId)}&leaseEpoch={lease.LeaseEpoch}&afterSequence={afterSequence}";
+            + $"?leaseId={lease.LeaseId.ToString(CultureInfo.InvariantCulture)}&leaseEpoch={lease.LeaseEpoch}&afterSequence={afterSequence}";
 
         using var request = CreateRequest(HttpMethod.Get, path);
 
@@ -87,13 +87,13 @@ public sealed class ControlPlaneCommandClient(
 
     public async Task<CommandAcknowledgementOutcome> AcknowledgeAsync(
         WorkerLease lease,
-        string commandId,
+        long commandId,
         CommandReport report,
         CancellationToken cancellationToken)
     {
         var path =
             $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/runs/{lease.RunId.ToString(CultureInfo.InvariantCulture)}/commands"
-            + $"/{Uri.EscapeDataString(commandId)}/acknowledgement";
+            + $"/{commandId.ToString(CultureInfo.InvariantCulture)}/acknowledgement";
 
         using var request = CreateRequest(HttpMethod.Post, path);
         request.Content = JsonContent.Create(new
@@ -149,7 +149,7 @@ public sealed class ControlPlaneCommandClient(
     private sealed record BatchBody(long NextSequence, bool HasMore, IReadOnlyList<CommandBody> Commands);
 
     private sealed record CommandBody(
-        string CommandId,
+        long CommandId,
         long RunId,
         long Sequence,
         AgentCommandType Type,

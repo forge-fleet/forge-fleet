@@ -6,7 +6,7 @@ public sealed class AgentEventTests
 {
     private static AgentEvent Create(AgentEventSource source) => new()
     {
-        EventId = "evt-1",
+        EventId = 1,
         RunId = 1,
         Sequence = 1,
         Type = AgentEventNames.RunStarted,

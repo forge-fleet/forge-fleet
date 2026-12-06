@@ -46,7 +46,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>A leased run plus a submitted command, ready to be pulled. Returns the ids and epoch.</summary>
-    private async Task<(long RunId, string LeaseId, long Epoch, string CommandId, long Sequence)> SetupAsync(
+    private async Task<(long RunId, long LeaseId, long Epoch, long CommandId, long Sequence)> SetupAsync(
         int commandLifetimeSeconds = 900)
     {
         var runId = await CreatePendingRunAsync();
@@ -73,12 +73,12 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         return body!["runId"]!.GetValue<long>();
     }
 
-    private async Task<(string LeaseId, long Epoch)> ClaimAsync()
+    private async Task<(long LeaseId, long Epoch)> ClaimAsync()
     {
         var response = await _client.PostAsync($"/v1/workers/{WorkerId}/leases", content: null);
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        return (body!["leaseId"]!.GetValue<string>(), body["leaseEpoch"]!.GetValue<long>());
+        return (body!["leaseId"]!.GetValue<long>(), body["leaseEpoch"]!.GetValue<long>());
     }
 
     /// <summary>
@@ -100,7 +100,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Submits a command against the run's current version and returns its id and sequence.</summary>
-    private async Task<(string CommandId, long Sequence)> SubmitSteerAsync(long runId, int expiresInSeconds)
+    private async Task<(long CommandId, long Sequence)> SubmitSteerAsync(long runId, int expiresInSeconds)
     {
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -125,12 +125,12 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        return (body!["commandId"]!.GetValue<string>(), body["sequence"]!.GetValue<long>());
+        return (body!["commandId"]!.GetValue<long>(), body["sequence"]!.GetValue<long>());
     }
 
     private Task<HttpResponseMessage> PullAsync(
         long runId,
-        string? leaseId,
+        long? leaseId,
         long? epoch,
         long? afterSequence,
         string? workerId = null,
@@ -139,7 +139,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         var query = new List<string>();
         if (leaseId is not null)
         {
-            query.Add($"leaseId={Uri.EscapeDataString(leaseId)}");
+            query.Add($"leaseId={leaseId.Value.ToString(CultureInfo.InvariantCulture)}");
         }
 
         if (epoch is not null)
@@ -163,14 +163,14 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
 
     private Task<HttpResponseMessage> AcknowledgeAsync(
         long runId,
-        string commandId,
+        long commandId,
         object body,
         string? workerId = null) =>
         _client.PostAsync(
             $"/v1/workers/{workerId ?? WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands/{commandId}/acknowledgement",
             new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
 
-    private Task<HttpResponseMessage> InspectAsync(long runId, string commandId) =>
+    private Task<HttpResponseMessage> InspectAsync(long runId, long commandId) =>
         _client.GetAsync($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}/commands/{commandId}");
 
     [Fact]
@@ -187,7 +187,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.OK, pull.StatusCode);
         var batch = await pull.Content.ReadFromJsonAsync<JsonObject>();
         var delivered = Assert.Single(batch!["commands"]!.AsArray());
-        Assert.Equal(commandId, delivered!["commandId"]!.GetValue<string>());
+        Assert.Equal(commandId, delivered!["commandId"]!.GetValue<long>());
         Assert.Equal("Delivered", delivered["status"]!.GetValue<string>());
         Assert.Equal(sequence, batch["nextSequence"]!.GetValue<long>());
 
@@ -257,7 +257,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
             .Content.ReadFromJsonAsync<JsonObject>();
 
         var redelivered = Assert.Single(second!["commands"]!.AsArray());
-        Assert.Equal(commandId, redelivered!["commandId"]!.GetValue<string>());
+        Assert.Equal(commandId, redelivered!["commandId"]!.GetValue<long>());
         Assert.Equal(2, redelivered["attempt"]!.GetValue<int>());
 
         await using var scope = _factory.Services.CreateAsyncScope();
@@ -502,7 +502,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
     {
         var (runId, _, _, _, _) = await SetupAsync();
 
-        var response = await InspectAsync(runId, "cmd-does-not-exist");
+        var response = await InspectAsync(runId, 731);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal(

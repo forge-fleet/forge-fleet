@@ -212,7 +212,6 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
             var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
             db.AgentEvents.Add(new AgentEventRecord
             {
-                EventId = $"evt-{Guid.NewGuid():n}",
                 RunId = runId,
                 Sequence = 2,
                 Type = AgentEventNames.RunFinished,

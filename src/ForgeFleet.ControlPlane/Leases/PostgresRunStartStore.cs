@@ -23,14 +23,14 @@ public sealed class PostgresRunStartStore(
     public async Task<RunStartResult> ReportRunningAsync(
         string workerId,
         long runId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(leaseId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leaseId);
 
         try
         {
@@ -54,7 +54,7 @@ public sealed class PostgresRunStartStore(
     private async Task<RunStartResult> ReportOnceAsync(
         string workerId,
         long runId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken)

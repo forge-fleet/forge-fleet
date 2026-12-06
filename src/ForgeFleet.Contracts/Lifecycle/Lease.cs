@@ -12,7 +12,7 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// </remarks>
 public sealed record Lease
 {
-    public required string LeaseId { get; init; }
+    public required long LeaseId { get; init; }
     public required long RunId { get; init; }
     public required string AttemptId { get; init; }
     public required string WorkerId { get; init; }

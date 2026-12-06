@@ -11,7 +11,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 public sealed class CommandAcknowledgementRequest
 {
     /// <summary>The lease the command was handed over on. Reported under a different lease is refused. SPEC §11.3.</summary>
-    public string? LeaseId { get; init; }
+    public long LeaseId { get; init; }
 
     /// <summary>
     /// The fencing epoch the worker held when it received the command. A stale epoch is refused, so

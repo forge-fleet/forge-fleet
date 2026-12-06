@@ -26,7 +26,7 @@ public sealed class SupervisorLoopTests
     };
 
     private static WorkerLease Lease() =>
-        new("lease-1", 1, 3, Now.AddSeconds(60), AttemptId: "attempt-1", TaskId: "task-1");
+        new(1, 1, 3, Now.AddSeconds(60), AttemptId: "attempt-1", TaskId: "task-1");
 
     [Fact]
     public async Task AClaimedRun_StartsTheAdapter_ReportsRunning_ThenAppliesAndReportsTheCommandsAnswer()
@@ -37,7 +37,7 @@ public sealed class SupervisorLoopTests
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Pulled(
             new CommandBatch(
-                [new WorkerCommand("cmd-1", 1, 1, AgentCommandType.Steer, Attempt: 1, Mode: DeliveryMode.Enqueue, Message: "Use PostgreSQL.")],
+                [new WorkerCommand(1, 1, 1, AgentCommandType.Steer, Attempt: 1, Mode: DeliveryMode.Enqueue, Message: "Use PostgreSQL.")],
                 NextSequence: 1,
                 HasMore: false)));
         var runtime = new FakeAgentRuntime();
@@ -53,7 +53,7 @@ public sealed class SupervisorLoopTests
         Assert.Equal(1, reported.RunId);
 
         var acknowledgement = Assert.Single(commands.Acknowledgements);
-        Assert.Equal("cmd-1", acknowledgement.CommandId);
+        Assert.Equal(1, acknowledgement.CommandId);
         Assert.Equal(CommandDeliveryStatus.Applied, acknowledgement.Report.Status);
         var queued = Assert.Single(runtime.QueuedInstructions());
         Assert.Equal(DeliveryMode.Enqueue, queued.Mode);
@@ -67,7 +67,7 @@ public sealed class SupervisorLoopTests
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Pulled(
             new CommandBatch(
-                [new WorkerCommand("cmd-1", 1, 1, AgentCommandType.Steer, Attempt: 1, Mode: DeliveryMode.Immediate, Message: "Now.")],
+                [new WorkerCommand(1, 1, 1, AgentCommandType.Steer, Attempt: 1, Mode: DeliveryMode.Immediate, Message: "Now.")],
                 NextSequence: 1,
                 HasMore: false)));
         var runtime = new FakeAgentRuntime();
@@ -101,7 +101,7 @@ public sealed class SupervisorLoopTests
         // A run the platform will not record as running must not keep working: the lease is released rather than
         // held, which is the fail-closed direction. SPEC §11.3.
         var released = Assert.Single(leases.Released);
-        Assert.Equal("lease-1", released.LeaseId);
+        Assert.Equal(1, released.LeaseId);
     }
 
     [Fact]

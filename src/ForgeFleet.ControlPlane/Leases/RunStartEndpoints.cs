@@ -47,9 +47,9 @@ public static class RunStartEndpoints
             return Invalid($"Unsupported start report field(s): {string.Join(", ", unknown.Keys)}.");
         }
 
-        if (string.IsNullOrWhiteSpace(request?.LeaseId))
+        if (request?.LeaseId is null or <= 0)
         {
-            return Invalid("A start report must present the 'leaseId' the run is held under.");
+            return Invalid("A start report must present the numeric 'leaseId' the run is held under.");
         }
 
         if (request.LeaseEpoch is not { } leaseEpoch)

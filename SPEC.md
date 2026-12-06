@@ -481,8 +481,9 @@ Finalization parameters are constrained by server policy. The operation does not
 token names one project it may act in, and the server derives the run's `ProjectId` from that identity
 — never from the body, where a `projectId` is an unknown field and therefore a `400`. A token that
 names no project, more than one, or a project the caller does not own is refused `403` rather than
-defaulted into some project. A run in another project is `404` for the run, its events, and its
-commands — never `403`, because `403` would confirm the id exists ([ADR-0030](docs/adr/0030-project-binding-and-scoped-run-reads.md)).
+defaulted into some project. A run in another project is `404` — never `403`, because `403` would
+confirm the id exists — for the run, its events, an inspection of one of its commands, and a command
+submitted to it ([ADR-0030](docs/adr/0030-project-binding-and-scoped-run-reads.md)).
 
 Additional endpoints:
 

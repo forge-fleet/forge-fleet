@@ -53,12 +53,12 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     private Task<HttpResponseMessage> ClaimAsync(string? workerId = null) =>
         _client.PostAsync($"/v1/workers/{workerId ?? WorkerId}/leases", content: null);
 
-    private Task<HttpResponseMessage> HeartbeatAsync(string leaseId, object body, string? workerId = null) =>
+    private Task<HttpResponseMessage> HeartbeatAsync(long leaseId, object body, string? workerId = null) =>
         _client.PostAsync(
             $"/v1/workers/{workerId ?? WorkerId}/leases/{leaseId}/heartbeat",
             new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
 
-    private Task<HttpResponseMessage> ReleaseAsync(string leaseId, long epoch, string? workerId = null) =>
+    private Task<HttpResponseMessage> ReleaseAsync(long leaseId, long epoch, string? workerId = null) =>
         _client.DeleteAsync($"/v1/workers/{workerId ?? WorkerId}/leases/{leaseId}?leaseEpoch={epoch}");
 
     private async Task CreatePendingRunAsync()
@@ -86,8 +86,8 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.NotNull(body);
-        var leaseId = body["leaseId"]!.GetValue<string>();
-        Assert.StartsWith("lease-", leaseId);
+        var leaseId = body["leaseId"]!.GetValue<long>();
+        Assert.True(leaseId > 0);
         Assert.Equal(1, body["leaseEpoch"]!.GetValue<long>());
         Assert.Equal(WorkerId, body["workerId"]!.GetValue<string>());
         Assert.Equal($"/v1/workers/{WorkerId}/leases/{leaseId}", response.Headers.Location!.ToString());
@@ -113,7 +113,7 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     {
         await CreatePendingRunAsync();
         var claim = await (await ClaimAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        var leaseId = claim!["leaseId"]!.GetValue<string>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
         var epoch = claim["leaseEpoch"]!.GetValue<long>();
         var originalExpiry = claim["expiresAt"]!.GetValue<DateTimeOffset>();
 
@@ -130,7 +130,7 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     {
         await CreatePendingRunAsync();
         var claim = await (await ClaimAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        var leaseId = claim!["leaseId"]!.GetValue<string>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
 
         var response = await HeartbeatAsync(leaseId, new { leaseEpoch = 99 });
 
@@ -144,7 +144,7 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     {
         await CreatePendingRunAsync();
         var claim = await (await ClaimAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        var leaseId = claim!["leaseId"]!.GetValue<string>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
 
         // The token's subject is the only worker this caller may act as; naming another worker on a
         // path is refused rather than silently substituted. SPEC §9.1.
@@ -158,7 +158,7 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     {
         await CreatePendingRunAsync();
         var claim = await (await ClaimAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        var leaseId = claim!["leaseId"]!.GetValue<string>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
 
         var response = await HeartbeatAsync(leaseId, new { expiresAt = "2026-12-01T00:00:00Z" });
 
@@ -170,7 +170,7 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     {
         await CreatePendingRunAsync();
         var claim = await (await ClaimAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        var leaseId = claim!["leaseId"]!.GetValue<string>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
         var epoch = claim["leaseEpoch"]!.GetValue<long>();
 
         var release = await ReleaseAsync(leaseId, epoch);
@@ -187,7 +187,7 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
     {
         await CreatePendingRunAsync();
         var claim = await (await ClaimAsync()).Content.ReadFromJsonAsync<JsonObject>();
-        var leaseId = claim!["leaseId"]!.GetValue<string>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
 
         var response = await _client.DeleteAsync($"/v1/workers/{WorkerId}/leases/{leaseId}");
 

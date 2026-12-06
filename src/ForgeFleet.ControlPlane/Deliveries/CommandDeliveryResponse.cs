@@ -8,7 +8,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// hand-over has got. SPEC §16.4.
 /// </summary>
 public sealed record CommandDeliveryResponse(
-    string CommandId,
+    long CommandId,
     long RunId,
     long Sequence,
     AgentCommandType Type,

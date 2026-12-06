@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -127,6 +128,47 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task SubmittingACommandToAnotherProjectsRun_Is404_AndWritesNothing()
+    {
+        // The write side is scoped like the read side: a Steer aimed at A's run from a token bound to B
+        // is refused 404 and persists no command row. Without the project predicate on SubmitAsync this
+        // returns 202, which is the cross-tenant write LC-08 names. ADR-0030.
+        using var bootstrapA = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
+        using var bootstrapAClient = bootstrapA.CreateClient();
+        using var bootstrapB = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-b", scoping: ProjectScopingOptions.NoClaim);
+        using var bootstrapBClient = bootstrapB.CreateClient();
+
+        var projectA = await CreateProjectAsync(bootstrapAClient);
+        var projectB = await CreateProjectAsync(bootstrapBClient);
+
+        using var ownerA = FactoryFor(projectA, "owner-a");
+        using var clientA = ownerA.CreateClient();
+        using var ownerB = FactoryFor(projectB, "owner-b");
+        using var clientB = ownerB.CreateClient();
+
+        var runA = await CreateRunAsync(clientA);
+        MoveToRunning(ownerA, runA);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runA}/commands")
+        {
+            Content = new StringContent(
+                JsonSerializer.Serialize(new { type = "Steer", message = "hi", expectedRunVersion = 2L }),
+                Encoding.UTF8,
+                "application/json"),
+        };
+        request.Headers.Add("Idempotency-Key", $"steer-{Guid.NewGuid():n}");
+
+        var foreign = await clientB.SendAsync(request);
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+
+        await using var scope = ownerA.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.Commands.Where(c => c.RunId == runA).ToListAsync());
+    }
+
+    [Fact]
     public async Task TokenNamingTwoProjects_Is403_RatherThanPickingOne()
     {
         using var owner = new ControlPlaneFactory(
@@ -192,8 +234,19 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         return body!["runId"]!.GetValue<long>();
     }
 
+    /// <summary>Moves a run to Running so a Steer is acceptable, which nothing does yet.</summary>
+    private static void MoveToRunning(ControlPlaneFactory factory, long runId)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var stored = db.AgentRuns.Single(r => r.RunId == runId);
+        stored.State = Contracts.Lifecycle.AgentRunState.Running;
+        stored.Version = 2;
+        db.SaveChanges();
+    }
+
     /// <summary>Submits one command against a run so a foreign project has a real id to be denied.</summary>
-    private static async Task<string> SubmitSteerAsync(ControlPlaneFactory factory, long runId)
+    private static async Task<long> SubmitSteerAsync(ControlPlaneFactory factory, long runId)
     {
         // Steer is only acceptable while the run is Running, and nothing executes a run yet, so the
         // state is moved through the database. The command endpoint and its scoping stay the real path.
@@ -222,7 +275,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        return body!["commandId"]!.GetValue<string>();
+        return body!["commandId"]!.GetValue<long>();
     }
 
     private static Task<HttpResponseMessage> PostRunAsync(HttpClient client) =>

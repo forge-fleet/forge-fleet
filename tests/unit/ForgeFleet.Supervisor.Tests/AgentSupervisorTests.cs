@@ -20,7 +20,7 @@ public sealed class AgentSupervisorTests
 
     private static RuntimeCommand Steer(DeliveryMode mode) => new()
     {
-        CommandId = "cmd-1",
+        CommandId = 1,
         RunId = 1,
         Type = AgentCommandType.Steer,
         Mode = mode,
@@ -124,7 +124,7 @@ public sealed class AgentSupervisorTests
 
         var command = new RuntimeCommand
         {
-            CommandId = "cmd-2",
+            CommandId = 2,
             RunId = 1,
             Type = type,
             Mode = DeliveryMode.Enqueue,
@@ -147,7 +147,7 @@ public sealed class AgentSupervisorTests
 
         var status = new RuntimeCommand
         {
-            CommandId = "cmd-3",
+            CommandId = 3,
             RunId = 1,
             Type = AgentCommandType.RequestStatus,
             Mode = DeliveryMode.Enqueue,

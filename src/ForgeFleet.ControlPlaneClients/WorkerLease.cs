@@ -6,7 +6,7 @@ namespace ForgeFleet.ControlPlaneClients;
 /// SPEC §11.3.
 /// </summary>
 public sealed record WorkerLease(
-    string LeaseId,
+    long LeaseId,
     long RunId,
     long LeaseEpoch,
     DateTimeOffset ExpiresAt,

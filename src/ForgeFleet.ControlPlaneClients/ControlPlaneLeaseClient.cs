@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -74,7 +75,7 @@ public sealed class ControlPlaneLeaseClient(
     {
         using var request = CreateRequest(
             HttpMethod.Post,
-            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/leases/{Uri.EscapeDataString(lease.LeaseId)}/heartbeat");
+            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/leases/{lease.LeaseId.ToString(CultureInfo.InvariantCulture)}/heartbeat");
         request.Content = JsonContent.Create(new { leaseEpoch = lease.LeaseEpoch });
 
         try
@@ -106,7 +107,7 @@ public sealed class ControlPlaneLeaseClient(
     {
         using var request = CreateRequest(
             HttpMethod.Delete,
-            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/leases/{Uri.EscapeDataString(lease.LeaseId)}?leaseEpoch={lease.LeaseEpoch}");
+            $"/v1/workers/{Uri.EscapeDataString(options.WorkerId)}/leases/{lease.LeaseId.ToString(CultureInfo.InvariantCulture)}?leaseEpoch={lease.LeaseEpoch}");
 
         try
         {
@@ -163,7 +164,7 @@ public sealed class ControlPlaneLeaseClient(
         return request;
     }
 
-    private sealed record LeaseBody(string LeaseId, long RunId, long LeaseEpoch, DateTimeOffset ExpiresAt, string? AttemptToken, string AttemptId, string? TaskId);
+    private sealed record LeaseBody(long LeaseId, long RunId, long LeaseEpoch, DateTimeOffset ExpiresAt, string? AttemptToken, string AttemptId, string? TaskId);
 
     private sealed record ProblemBody(string? Reason, string? Readiness);
 }

@@ -17,7 +17,7 @@ public interface ICommandClient
     /// </summary>
     Task<CommandAcknowledgementOutcome> AcknowledgeAsync(
         WorkerLease lease,
-        string commandId,
+        long commandId,
         CommandReport report,
         CancellationToken cancellationToken);
 }

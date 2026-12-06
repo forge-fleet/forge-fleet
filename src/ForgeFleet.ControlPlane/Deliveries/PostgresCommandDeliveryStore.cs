@@ -70,15 +70,7 @@ public sealed class PostgresCommandDeliveryStore(
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var run = await RowLocks.LockRunAsync(db, request.RunId, cancellationToken);
-        if (request.LeaseId is not { } leaseId)
-        {
-            // The endpoint refuses a blank lease id, so this is a caller bug rather than a request:
-            // an acknowledgement must be fenced by the lease it was delivered on. SPEC §11.3.
-            throw new ArgumentException(
-                "An acknowledgement must name the lease it was delivered on.", nameof(request));
-        }
-
-        var lease = await RowLocks.LockLeaseAsync(db, leaseId, cancellationToken);
+        var lease = await RowLocks.LockLeaseAsync(db, request.LeaseId, cancellationToken);
 
         if (run is null || lease is null)
         {
@@ -171,7 +163,7 @@ public sealed class PostgresCommandDeliveryStore(
     public async Task<CommandAcknowledgementResult> AcknowledgeAsync(
         string workerId,
         long runId,
-        string commandId,
+        long commandId,
         CommandAcknowledgementRequest request,
         DateTimeOffset now,
         CancellationToken cancellationToken)
@@ -202,7 +194,7 @@ public sealed class PostgresCommandDeliveryStore(
     private async Task<CommandAcknowledgementResult> AcknowledgeOnceAsync(
         string workerId,
         long runId,
-        string commandId,
+        long commandId,
         CommandAcknowledgementRequest request,
         CommandDeliveryStatus status,
         DateTimeOffset now,
@@ -217,15 +209,8 @@ public sealed class PostgresCommandDeliveryStore(
             return CommandAcknowledgementResult.RunNotFound();
         }
 
-        if (request.LeaseId is not { } leaseId)
-        {
-            // The endpoint refuses a blank lease id, so this is a caller bug rather than a request:
-            // an acknowledgement must be fenced by the lease it was delivered on. SPEC §11.3.
-            throw new ArgumentException(
-                "An acknowledgement must name the lease it was delivered on.", nameof(request));
-        }
-
-        var lease = await RowLocks.LockLeaseAsync(db, leaseId, cancellationToken);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.LeaseId);
+        var lease = await RowLocks.LockLeaseAsync(db, request.LeaseId, cancellationToken);
         if (lease is null)
         {
             await transaction.CommitAsync(cancellationToken);
@@ -300,7 +285,7 @@ public sealed class PostgresCommandDeliveryStore(
     public async Task<CommandInspection?> FindCommandAsync(
         long runId,
         long projectId,
-        string commandId,
+        long commandId,
         CancellationToken cancellationToken)
     {
         // The run must be in the caller's project, and the command must be on that run. Both are in the
@@ -360,7 +345,7 @@ public sealed class PostgresCommandDeliveryStore(
             .Take(request.Max + 1)
             .ToListAsync(cancellationToken);
 
-    private async Task<Dictionary<string, CommandDeliveryRecord>> ExistingDeliveriesAsync(
+    private async Task<Dictionary<long, CommandDeliveryRecord>> ExistingDeliveriesAsync(
         CommandPullRequest request,
         List<CommandRecord> candidates,
         CancellationToken cancellationToken)
@@ -442,7 +427,7 @@ public sealed class PostgresCommandDeliveryStore(
 
     private sealed record HandOverContext(
         CommandPullRequest Request,
-        Dictionary<string, CommandDeliveryRecord> Existing,
+        Dictionary<long, CommandDeliveryRecord> Existing,
         List<PulledCommand> Delivered,
         AgentRunRecord Run,
         DateTimeOffset Now,
@@ -531,10 +516,10 @@ public sealed class PostgresCommandDeliveryStore(
     /// status in the payload, because the vocabulary defines no <c>CommandExpired</c>. ADR-0022.
     /// </summary>
     private void WriteDeliveryEvent(
-        string commandId,
+        long commandId,
         long runId,
         long sequence,
-        string leaseId,
+        long leaseId,
         CommandDelivery delivery,
         DateTimeOffset now,
         ref long eventSequence)

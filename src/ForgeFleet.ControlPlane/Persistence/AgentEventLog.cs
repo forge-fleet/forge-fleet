@@ -88,7 +88,6 @@ internal static class AgentEventLog
     {
         var record = new AgentEventRecord
         {
-            EventId = $"evt-{Guid.NewGuid():n}",
             RunId = runId,
             Sequence = sequence,
             Type = type,

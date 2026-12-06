@@ -1,3 +1,4 @@
+using System.Globalization;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Runtime;
 
@@ -142,7 +143,7 @@ public sealed class AgentSupervisor(
                 "A steer without a message carries no instruction.");
         }
 
-        var instruction = new AgentInstruction(message, command.Mode, command.CommandId);
+        var instruction = new AgentInstruction(message, command.Mode, command.CommandId.ToString(CultureInfo.InvariantCulture));
         var result = await runtime.SteerAsync(sessionId, instruction, cancellationToken);
 
         return result.Status switch

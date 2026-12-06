@@ -13,7 +13,15 @@ public interface IAgentRunStore
     /// Applies a command and reports the sequence number it holds. A 404 is reported through the
     /// submission status rather than an exception, because "no such run" is an ordinary answer.
     /// </summary>
-    Task<CommandSubmission> SubmitAsync(AgentCommand command, DateTimeOffset now, CancellationToken cancellationToken);
+    /// <param name="projectId">
+    /// The caller's project. The run is resolved in that project only, so a command for a run in another
+    /// project is reported as <c>RunNotFound</c> rather than applied. SPEC §9.1, ADR-0030.
+    /// </param>
+    Task<CommandSubmission> SubmitAsync(
+        AgentCommand command,
+        long projectId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken);
 
     /// <summary>
     /// Persists a new run and its <c>RunStarted</c> event in one transaction, or reports why it could

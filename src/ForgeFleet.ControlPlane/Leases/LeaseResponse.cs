@@ -7,7 +7,7 @@ namespace ForgeFleet.ControlPlane.Leases;
 /// later call, and a call without it cannot be judged. SPEC §11.3.
 /// </summary>
 public sealed record LeaseResponse(
-    string LeaseId,
+    long LeaseId,
     long RunId,
     string TaskId,
     string AttemptId,

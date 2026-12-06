@@ -11,7 +11,7 @@ public sealed class FakeCommandClient : ICommandClient
 
     public List<long> PullCursors { get; } = [];
 
-    public List<(string CommandId, CommandReport Report)> Acknowledgements { get; } = [];
+    public List<(long CommandId, CommandReport Report)> Acknowledgements { get; } = [];
 
     public CommandAcknowledgementOutcome AcknowledgementOutcome { get; set; } = CommandAcknowledgementOutcome.Accepted;
 
@@ -43,7 +43,7 @@ public sealed class FakeCommandClient : ICommandClient
 
     public Task<CommandAcknowledgementOutcome> AcknowledgeAsync(
         WorkerLease lease,
-        string commandId,
+        long commandId,
         CommandReport report,
         CancellationToken cancellationToken)
     {

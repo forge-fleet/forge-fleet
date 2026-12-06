@@ -13,7 +13,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 /// </remarks>
 public sealed class CommandRecord
 {
-    public string CommandId { get; set; } = null!;
+    public long CommandId { get; set; }
     public long RunId { get; set; }
     public long Sequence { get; set; }
 

@@ -82,16 +82,21 @@ this migration was the point the row/domain boundary was tightened.
 
 ### Reads are scoped in SQL and answer `404`, not `403`
 
-The run, its events, and an inspection of one of its commands filter by the caller's project in the
-query rather than after the fetch, so a run in another project is indistinguishable from a run that
-does not exist: `404` with `RunNotFound`. [§12.3](../../SPEC.md#123-control-plane-api--agent-runs)
+The run, its events, an inspection of one of its commands, and a command submitted to it filter by the
+caller's project in the query rather than after the fetch, so a run in another project is
+indistinguishable from a run that does not exist: `404` with `RunNotFound`. The submit path passes the
+project into `IAgentRunStore.SubmitAsync`, which resolves the run under its row lock and refuses a
+project mismatch before any command row is written, because a read-only scope on a surface that also
+writes would still be a cross-tenant write. [§12.3](../../SPEC.md#123-control-plane-api--agent-runs)
 lists `404` as "run not accessible" for precisely this reason. A `403` would confirm the id exists,
 which is the enumeration oracle the scoping exists to close.
 
 The worker surfaces — claim, heartbeat, pull, acknowledgement, start report, workspace — stay
 unscoped. A worker holds no project claim and acts on whatever lease it is granted; scoping those is
 the authorization work of [#43](https://github.com/forge-fleet/forge-fleet/issues/43), not a read.
-The deadline reconciler likewise sweeps every project: it is platform policy, not a tenant read.
+The deadline reconciler likewise sweeps every project: it is platform policy, not a tenant read. The
+operator command surface is scoped on both sides — submission and inspection — but the capability and
+policy checks of [§9.1](../../SPEC.md#91-command-authorization-and-precedence) remain #43's work.
 
 ### The schema is created in one migration, with the right types from the start
 
@@ -125,7 +130,8 @@ must not be repeated after one.
 two projects owned by two actors, proves each caller reads its own run `200` and the other's `404` for
 the run, its events, and a command that really exists on it, and proves a token with no project claim,
 two claims, another actor's project, and an unknown project are each refused `403`. It also proves a
-create in one project naming another project's attempt id is `409` and never returns the owner's run. The one-migration schema is exercised by every
+create in one project naming another project's attempt id is `409` and never returns the owner's run,
+and that a command submitted to another project's run is `404` and writes no command row. The one-migration schema is exercised by every
 PostgreSQL test class, each of which creates its schema from these migrations and then writes runs, so
 the `bigint` identity, the project foreign key, and the indexes are all exercised by real inserts.
 [AgentRunEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentRunEndpointTests.cs) covers

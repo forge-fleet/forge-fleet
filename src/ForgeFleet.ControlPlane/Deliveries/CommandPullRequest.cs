@@ -16,7 +16,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 public sealed record CommandPullRequest(
     long RunId,
     string WorkerId,
-    string LeaseId,
+    long LeaseId,
     long LeaseEpoch,
     long AfterSequence,
     int Max);

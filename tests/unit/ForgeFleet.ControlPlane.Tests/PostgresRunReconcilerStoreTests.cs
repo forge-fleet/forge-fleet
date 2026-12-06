@@ -122,7 +122,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
 
         var finalize = new AgentCommand
         {
-            CommandId = "cmd-finalize",
+            CommandId = 373,
             RunId = 1,
             Sequence = 0,
             Type = AgentCommandType.Finalize,
@@ -133,7 +133,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
             ExpiresAt = Now.AddMinutes(5),
         };
 
-        var submitted = await commands.SubmitAsync(finalize, Now, default);
+        var submitted = await commands.SubmitAsync(finalize, _projectId, Now, default);
         Assert.IsType<CommandApplyResult.Applied>(submitted.Acceptance!.Result);
         db.ChangeTracker.Clear();
 
@@ -257,7 +257,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var commands = new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
         var kill = new AgentCommand
         {
-            CommandId = "cmd-kill",
+            CommandId = 562,
             RunId = 1,
             Sequence = 0,
             Type = AgentCommandType.Kill,
@@ -267,7 +267,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
             CreatedAt = Now,
             ExpiresAt = Now.AddMinutes(5),
         };
-        var submitted = await commands.SubmitAsync(kill, Now, default);
+        var submitted = await commands.SubmitAsync(kill, _projectId, Now, default);
         Assert.IsType<CommandApplyResult.Applied>(submitted.Acceptance!.Result);
         db.ChangeTracker.Clear();
 

@@ -96,6 +96,8 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
         {
             command.ToTable("commands");
             command.HasKey(c => c.CommandId);
+            // A command id is minted by this service, so it is a surrogate key drawn on insert.
+            command.Property(c => c.CommandId).UseIdentityByDefaultColumn();
             command.Property(c => c.Type).HasConversion<string>().HasMaxLength(32);
             command.Property(c => c.Mode).HasConversion<string>().HasMaxLength(32);
             command.Property(c => c.Status).HasConversion<string>().HasMaxLength(32);
@@ -116,6 +118,13 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // This index is the concurrent-duplicate guard: two racing deliveries of one
             // idempotency key cannot both insert. SPEC §16.4.
             command.HasIndex(c => new { c.RunId, c.IdempotencyKey }).IsUnique();
+
+            // A command belongs to one run and is deleted with it.
+            command
+                .HasOne<AgentRunRecord>()
+                .WithMany()
+                .HasForeignKey(c => c.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<CommandDeliveryRecord>(delivery =>
@@ -126,17 +135,37 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // what makes a redelivery inside one epoch find this row instead of inserting another,
             // which is the lost-acknowledgement case. SPEC §10, §16.4, ADR-0022.
             delivery.HasKey(d => new { d.CommandId, d.LeaseEpoch });
+
+            // A delivery cannot outlive the command it hands over, so the child carries the parent's
+            // key as a real foreign key. SPEC §10, §16.4.
+            delivery
+                .HasOne<CommandRecord>()
+                .WithMany()
+                .HasForeignKey(d => d.CommandId)
+                .OnDelete(DeleteBehavior.Cascade);
             delivery.Property(d => d.Status).HasConversion<string>().HasMaxLength(32);
 
             // The pull reads a run's undelivered commands for the current epoch, so it filters on
             // both; the run and epoch are how a worker-scoped batch is selected.
             delivery.HasIndex(d => new { d.RunId, d.LeaseEpoch });
+
+            delivery
+                .HasOne<AgentRunRecord>()
+                .WithMany()
+                .HasForeignKey(d => d.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<AgentEventRecord>(events =>
         {
             events.ToTable("agent_events");
             events.HasKey(e => e.EventId);
+            // A per-run history row cannot outlive its run; this is the key that enforces it.
+            events
+                .HasOne<AgentRunRecord>()
+                .WithMany()
+                .HasForeignKey(e => e.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
             events.Property(e => e.Type).HasMaxLength(64);
             events.Property(e => e.Source).HasConversion<string>().HasMaxLength(32);
 
@@ -162,6 +191,15 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
         {
             lease.ToTable("leases");
             lease.HasKey(l => l.LeaseId);
+            // A lease is a grant over one run and must not outlive it. SPEC §10, §11.3.
+            lease
+                .HasOne<AgentRunRecord>()
+                .WithMany()
+                .HasForeignKey(l => l.RunId)
+                .OnDelete(DeleteBehavior.Cascade);
+            // A lease id is minted by this service and only ever compared, so it is a key rather than
+            // a name. Same rule as RunId (SPEC §10, ADR-0030).
+            lease.Property(l => l.LeaseId).UseIdentityByDefaultColumn();
             lease.Property(l => l.WorkerId).HasMaxLength(MaxIdentifierLength);
             lease.Property(l => l.AttemptId).HasMaxLength(MaxIdentifierLength);
 

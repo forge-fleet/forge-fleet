@@ -65,7 +65,7 @@ public sealed class WorkerLoopWorkspaceTests
     }
 
     private static WorkerLease Lease(long epoch = 1) =>
-        new("lease-1", 1, epoch, Now.AddSeconds(60), AttemptId: "attempt-1");
+        new(1, 1, epoch, Now.AddSeconds(60), AttemptId: "attempt-1");
 
     private static async Task RunUntilAsync(WorkerLoop loop, Func<bool> until)
     {

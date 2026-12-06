@@ -216,7 +216,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
 
         var command = new AgentCommand
         {
-            CommandId = $"cmd-{Guid.NewGuid():n}",
+            CommandId = 0,
             RunId = runId,
             Sequence = 0,
             Type = AgentCommandType.Steer,
@@ -228,7 +228,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
             ExpiresAt = now + (commandLifetime ?? TimeSpan.FromMinutes(15)),
         };
 
-        var submission = await runs.SubmitAsync(command, now, default);
+        var submission = await runs.SubmitAsync(command, _projectId, now, default);
         var acceptance = Assert.IsType<CommandSubmission>(submission).Acceptance!;
         Assert.IsType<CommandApplyResult.Applied>(acceptance.Result);
 
@@ -278,7 +278,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         var submitTask = Task.Run(() => submitStore.SubmitAsync(
             new AgentCommand
             {
-                CommandId = "cmd-race",
+                CommandId = 517,
                 RunId = 1,
                 Sequence = 0,
                 Type = AgentCommandType.Steer,
@@ -289,7 +289,8 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
                 ExpiresAt = Now.AddMinutes(5),
                 Message = "race",
             },
-            Now,
+            _projectId,
+Now,
             CancellationToken.None));
 
         // Let the submission reach its blocked UPDATE, then release the pull so both proceed and the
@@ -304,7 +305,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         await submitTask.WaitAsync(TimeSpan.FromSeconds(30));
 
         await using var verify = await CreateDbContextAsync();
-        Assert.Single(await verify.Commands.Where(c => c.RunId == 1 && c.CommandId == "cmd-race").ToListAsync());
+        Assert.Single(await verify.Commands.Where(c => c.RunId == 1 && c.CommandId == 517).ToListAsync());
     }
 
     [Fact]
@@ -480,7 +481,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         // worker has no instruction for. SPEC §9.1, §16.4.
         db.Commands.Add(new CommandRecord
         {
-            CommandId = "cmd-conflict",
+            CommandId = 563,
             RunId = 1,
             Sequence = 99,
             IdempotencyKey = "conflict-1",
@@ -499,7 +500,7 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         var batch = Assert.IsType<CommandPullResult.Pulled>(
             await store.PullAsync(PullRequest(lease), Now, default)).Batch;
 
-        Assert.DoesNotContain(batch.Commands, c => c.Command.CommandId == "cmd-conflict");
+        Assert.DoesNotContain(batch.Commands, c => c.Command.CommandId == 563);
     }
 
     [Fact]

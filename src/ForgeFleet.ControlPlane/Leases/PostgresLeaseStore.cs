@@ -123,7 +123,6 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         var lease = new LeaseRecord
         {
-            LeaseId = $"lease-{Guid.NewGuid():n}",
             RunId = candidate.RunId,
             AttemptId = candidate.AttemptId,
             WorkerId = workerId,
@@ -282,13 +281,13 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
     public async Task<LeaseHeartbeatResult> HeartbeatAsync(
         string workerId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(leaseId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leaseId);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -336,13 +335,13 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
     public async Task<LeaseReleaseResult> ReleaseAsync(
         string workerId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workerId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(leaseId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leaseId);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -479,7 +478,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
         runRecord.Version = run.Version;
     }
 
-    private async Task<long?> FindRunIdAsync(string leaseId, CancellationToken cancellationToken) =>
+    private async Task<long?> FindRunIdAsync(long leaseId, CancellationToken cancellationToken) =>
         await db.Leases
             .AsNoTracking()
             .Where(l => l.LeaseId == leaseId)
@@ -495,7 +494,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
         return rows.Count == 0 ? null : rows[0];
     }
 
-    private async Task<LeaseRecord?> LockLeaseAsync(string leaseId, CancellationToken cancellationToken)
+    private async Task<LeaseRecord?> LockLeaseAsync(long leaseId, CancellationToken cancellationToken)
     {
         var rows = await db.Leases
             .FromSql($"""SELECT * FROM control_plane.leases WHERE "LeaseId" = {leaseId} FOR UPDATE""")

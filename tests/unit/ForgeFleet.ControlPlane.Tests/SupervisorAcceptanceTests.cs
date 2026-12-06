@@ -71,7 +71,7 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
         Assert.Equal("Lost", finished["outcome"]!.GetValue<string>());
     }
 
-    private async Task<(long RunId, string LeaseId, long Epoch)> ClaimRunAsync()
+    private async Task<(long RunId, long LeaseId, long Epoch)> ClaimRunAsync()
     {
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -95,7 +95,7 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
         var claimed = await _client.PostAsync($"/v1/workers/{WorkerId}/leases", content: null);
         Assert.Equal(HttpStatusCode.Created, claimed.StatusCode);
         var lease = await claimed.Content.ReadFromJsonAsync<JsonObject>();
-        return (runId, lease!["leaseId"]!.GetValue<string>(), lease["leaseEpoch"]!.GetValue<long>());
+        return (runId, lease!["leaseId"]!.GetValue<long>(), lease["leaseEpoch"]!.GetValue<long>());
     }
 
     private async Task ExpireAsync(long runId)

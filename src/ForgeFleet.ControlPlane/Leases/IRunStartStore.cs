@@ -16,7 +16,7 @@ public interface IRunStartStore
     Task<RunStartResult> ReportRunningAsync(
         string workerId,
         long runId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken);
