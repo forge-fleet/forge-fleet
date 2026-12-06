@@ -65,4 +65,19 @@ public interface IWorkerStore
     /// cannot vouch for without a second round trip. SPEC §19, ADR-0025.
     /// </summary>
     Task<WorkerReadiness> ReadinessAsync(string workerId, DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Every registered worker with its readiness at <paramref name="now"/>, optionally narrowed to one
+    /// verdict. A tombstoned worker is absent: it is <see cref="WorkerReadiness.NotRegistered"/>, which no
+    /// list row can report. The verdict comes from <see cref="Worker.ReadinessAt"/>, the same predicate a
+    /// claim refuses with, so a list and a refusal cannot disagree. SPEC §12.3, ADR-0025, ADR-0033.
+    /// </summary>
+    /// <param name="readiness">
+    /// Only workers holding this verdict, or <see langword="null"/> for every registered worker.
+    /// <see cref="WorkerReadiness.NotRegistered"/> is refused rather than answered with an empty list.
+    /// </param>
+    Task<IReadOnlyList<WorkerSummary>> ListAsync(
+        WorkerReadiness? readiness,
+        DateTimeOffset now,
+        CancellationToken cancellationToken);
 }

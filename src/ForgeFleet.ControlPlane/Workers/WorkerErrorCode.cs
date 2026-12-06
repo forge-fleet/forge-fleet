@@ -42,4 +42,10 @@ public enum WorkerErrorCode
     /// identities addressing one row. SPEC §9.1.
     /// </summary>
     NonCanonicalWorkerId,
+
+    /// <summary>
+    /// The caller's token does not carry the <c>workers</c> capability the platform-wide registry read
+    /// requires, so it is refused before the handler runs. ADR-0033.
+    /// </summary>
+    CapabilityRequired,
 }

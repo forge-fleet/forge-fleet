@@ -180,6 +180,7 @@ app.MapAgentRunEndpoints();
 app.MapAgentRunListEndpoints();
 app.MapAgentRunCommandEndpoints();
 app.MapWorkerEndpoints();
+app.MapWorkerListEndpoints();
 app.MapLeaseEndpoints();
 app.MapRunStartEndpoints();
 app.MapCommandDeliveryEndpoints();

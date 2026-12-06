@@ -323,4 +323,45 @@ public sealed class PostgresWorkerStoreTests(PostgresFixture fixture)
         await using var verify = await CreateDbContextAsync();
         Assert.Empty(await verify.AgentEvents.ToListAsync());
     }
+
+    [Fact]
+    public async Task List_ComputesReadinessPerRow_AndFiltersOnTheVerdict()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-ready", Ready("kubernetes"), Now, default);
+        await store.RegisterAsync("worker-draining", new WorkerRegistration { State = WorkerState.Draining }, Now, default);
+        // Registered and last beaten well before the others, so its row alone is past the timeout at Now.
+        await store.RegisterAsync("worker-stale", Ready(), Now.AddSeconds(-100), default);
+
+        var all = await store.ListAsync(readiness: null, Now.AddSeconds(1), default);
+
+        // Ordered by worker id; the verdict is decided per row rather than by one fleet-wide guess.
+        Assert.Equal(["worker-draining", "worker-ready", "worker-stale"], all.Select(w => w.WorkerId));
+        Assert.Equal(WorkerReadiness.Draining, all[0].Readiness);
+        Assert.Equal(WorkerReadiness.Ready, all[1].Readiness);
+        Assert.Equal(WorkerReadiness.HeartbeatExpired, all[2].Readiness);
+
+        var ready = await store.ListAsync(WorkerReadiness.Ready, Now.AddSeconds(1), default);
+        Assert.Equal("worker-ready", Assert.Single(ready).WorkerId);
+
+        var expired = await store.ListAsync(WorkerReadiness.HeartbeatExpired, Now.AddSeconds(1), default);
+        Assert.Equal("worker-stale", Assert.Single(expired).WorkerId);
+    }
+
+    [Fact]
+    public async Task List_OmitsATombstonedWorker_AndRefusesNotRegistered()
+    {
+        var store = CreateStore();
+        await store.RegisterAsync("worker-live", Ready(), Now, default);
+        await store.RegisterAsync("worker-gone", Ready(), Now, default);
+        await store.DeregisterAsync("worker-gone", Now.AddSeconds(1), default);
+
+        // A tombstone is what carries a platform verdict, not a registered worker: readiness says
+        // NotRegistered for it, so a list that showed it would report a worker no claim could serve.
+        var listed = await store.ListAsync(readiness: null, Now.AddSeconds(2), default);
+        Assert.Equal("worker-live", Assert.Single(listed).WorkerId);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => store.ListAsync(WorkerReadiness.NotRegistered, Now, default));
+    }
 }
