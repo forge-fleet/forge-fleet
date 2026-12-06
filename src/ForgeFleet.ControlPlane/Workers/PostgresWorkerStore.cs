@@ -177,4 +177,47 @@ public sealed class PostgresWorkerStore(
             ? WorkerReadiness.NotRegistered
             : record.ToDomain().ReadinessAt(now, options.Value.HeartbeatTimeout);
     }
+
+    public async Task<IReadOnlyList<WorkerSummary>> ListAsync(
+        WorkerReadiness? readiness,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        // A non-positive timeout throws inside ReadinessAt, so the filter is validated here too: a
+        // filter that could never match is a caller bug rather than an empty fleet.
+        if (readiness is WorkerReadiness.NotRegistered)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(readiness),
+                readiness,
+                "NotRegistered is the absence of a row, so it is not a verdict a listed worker can hold.");
+        }
+
+        // A tombstoned row is not a registered worker: readiness says NotRegistered for it, and the
+        // tombstone is what carries a platform Unready verdict across a deregister/register cycle
+        // (ADR-0025). It is therefore filtered in SQL, where the absence is a fact about the row.
+        var rows = await db.Workers
+            .AsNoTracking()
+            .Where(w => w.DeregisteredAt == null)
+            .OrderBy(w => w.WorkerId)
+            .ToListAsync(cancellationToken);
+
+        // The verdict is computed per row with the same pure predicate a claim refuses with, so the two
+        // cannot disagree. Filtering in memory rather than in a second WHERE keeps the boundary defined
+        // once: a SQL copy of "now < LastHeartbeatAt + timeout" could drift from ReadinessAt (ADR-0033).
+        var summaries = rows
+            .Select(row => row.ToDomain())
+            .Select(worker => new WorkerSummary(
+                worker.WorkerId,
+                worker.RegisteredAt,
+                worker.LastHeartbeatAt,
+                worker.State,
+                worker.ReadinessAt(now, options.Value.HeartbeatTimeout),
+                worker.Capabilities,
+                worker.EgressPolicyRevision))
+            .Where(summary => readiness is null || summary.Readiness == readiness)
+            .ToList();
+
+        return summaries;
+    }
 }

@@ -73,6 +73,21 @@ The capabilities are `steer` (also `Pause`, `Resume`, `RequestStatus`), `checkpo
 `403`, not allowed by default. A token may also use one space-separated `scope` claim with the same
 names.
 
+`GET /v1/workers` lists the worker registry and needs a sixth capability, `workers`: a worker belongs to
+no project, so reading the fleet is a platform-wide read rather than something a project-scoped operator
+token implies ([ADR-0033](adr/0033-worker-list-is-a-platform-wide-read.md)). Mint a token with it to use
+the list:
+
+```bash
+dotnet user-jwts create --name local-operator --audience forgefleet-control-plane \
+  --claim capabilities=workers --valid-for 1h
+```
+
+The body carries `workers`, each with its `state` and the `readiness` computed at this request's instant
+(`Ready`, `Draining`, `Unready`, or `HeartbeatExpired`); `?readiness=Ready` narrows it, and
+`NotRegistered` is refused because a worker the platform does not know is not in the registry. A token
+without `workers` is `403`, an anonymous caller `401`, and a deregistered worker is absent.
+
 The tool stores the signing key in .NET user-secrets and prints the token. Send it as
 `Authorization: Bearer <token>`. A token naming a project its actor does not own is also `403`.
 
