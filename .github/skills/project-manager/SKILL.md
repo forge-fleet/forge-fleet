@@ -32,8 +32,8 @@ This skill covers three things and refuses a fourth:
    missing is still worth proving — name the endpoint, state transition, or file the criterion
    exercises. "`IAgentRuntime` returns an explicit capability refusal" is a criterion; "the adapter
    layer is a declaration with no implementation" is a preamble nobody needs.
-3. **Do not over-claim status.** [§27][27-contract-status] is the one
-   place that says what exists. An issue may make a `PoC` row true; it may not call a row
+3. **Do not over-claim status.** [§27][27-contract-status] is the only place
+   that says what exists. An issue may make a `PoC` row true; it does not get to call a row
    `Implemented` because the issue was filed.
 4. **Never fabricate a link.** Every relative link resolves from the file's own directory, every
    `SPEC.md#anchor` matches the generated heading anchor, and every `#N` issue reference points to an
@@ -43,6 +43,10 @@ This skill covers three things and refuses a fourth:
 6. **Set every field the issue view shows.** A story with an empty type, milestone, or relationship is
    an unfinished ticket. See [Fields][fields-the-issue-view-is-the-ticket].
 7. **Re-verify what you set.** The command exiting `0` is not proof; read the issue back and compare.
+8. **Size it before you write it.** If the work may not fit one pull request, start the
+   [Solution Architect](../../agents/solution-architect.agent.md) and write one issue per slice it
+   returns. See [Sizing][sizing-before-you-write]. Splitting an invariant — a transitions table,
+   one transaction, one fencing predicate — is worse than filing one large issue.
 
 ## Reading the repository before writing anything
 
@@ -61,12 +65,60 @@ Reading is the expensive phase, so read in this order and stop when the design i
 Then answer, in one sentence each, before writing a ticket:
 
 - **Who is the user, and what do they want?** Pick one role from [SPEC §9][9-roles-and-authorization]
-  (`Owner`, `PM`, `Developer`, `QA`, `Worker`) or [§2][2-users] (the solopreneur, the platform
-  engineer, the small team). "The platform" is not a role.
+  (`Owner`, `PM`, `Developer`, `QA`, `Worker`) or [§2][2-users]
+  (the solopreneur, the platform engineer, the small team). "The platform" is not a role.
 - **What would prove the story arrived?** A test, a gate, a request that now returns a different
   answer. If nothing would prove it, the acceptance criteria are too vague to file.
 - **What is the smallest version that is still honest?** Cut the parts that need a cluster, a
   provider, or an adapter that does not exist, and list them in *Out of scope*.
+- **Is it bigger than one pull request?** If the answer is not obviously "no", start the
+  [Solution Architect](../../agents/solution-architect.agent.md) before writing anything. See
+  [Sizing][sizing-before-you-write].
+
+## Sizing before you write
+
+An issue that names three outcomes produces a pull request nobody can review. The largest merged
+change in this repository touched 82 files, and the worst review load came from a ticket whose work
+was really two projects sharing a branch. Size is decided **before** the issue is filed, not
+discovered in review.
+
+The counts are cheap to take and they are the whole test:
+
+| Count | How | A size signal |
+| --- | --- | --- |
+| **Projects touched** | `src/` folders the change edits | more than two |
+| **New types** | one type per file is enforced, so a type is a file — records and enums count | more than ~10 |
+| **Migrations** | schema changes, three files each plus an ordering question | more than one |
+| **Endpoints** | each is a contract, a handler, a store method, a test class | more than two |
+| **Independent test surfaces** | part of the work provable while the rest is unimplemented | two or more |
+
+None of these is a hard limit — an invariant that must stay whole outranks all of them. When a
+transitions table, one transaction, one fencing predicate, or one budget rule is involved, the work
+is one issue however many files it touches. Say that out loud rather than splitting a correctness
+rule in half.
+
+When the counts say "several", **do not split it yourself and do not write one large issue**. Start
+the [Solution Architect](../../agents/solution-architect.agent.md) as a subagent, give it the issue
+draft and the counts, and ask for a decomposition. It is read-only; it returns slices with their
+edges and it does not file anything. Then write one issue per slice, in its order, with
+`--blocked-by` set from the returned graph.
+
+If the architect returns `ONE PR`, write one issue and record in the report that the size was
+checked — a large issue is acceptable when a stated invariant keeps it whole, and unacceptable when
+nobody asked the question.
+
+### Splitting rules the architect applies
+
+- **One observable outcome per slice.** Its criteria are provable without its siblings, or the edge
+  is wrong.
+- **Siblings, not phases.** Prefer a split by capability; an issue that only prepares for another is
+  a blocker and must say so.
+- **A migration blocks the slice that needs its column**, rather than two migrations in one slice.
+- **Six acceptance criteria is the ceiling.** Beyond it the slice is a container again.
+- **Every slice names what it leaves out**, so the implementer does not rebuild the whole original
+  issue inside the first slice.
+
+A split you cannot defend with a count is not a split. Prefer `ONE PR` with a reason.
 
 ## Issue anatomy
 
@@ -116,41 +168,15 @@ blank one is an unfinished job — set it at creation, not "later" ([GitHub issu
 | **Milestone** | `--milestone` | The roadmap milestone from [§21][21-roadmap] that this story completes ([milestones docs](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work)). A story that belongs to no milestone is not planned; either find its milestone or say why it is untracked in the report back. |
 | **Labels** | `--label` | At least one label (`enhancement`, `bug`, `documentation`). `enhancement` is the default for a `Feature`. |
 | **Project** | `--project` | Add to the board the team tracks ([Projects](https://docs.github.com/en/issues/planning-and-tracking-with-projects)). Requires the `project` scope — if `gh` refuses, say so rather than silently skipping the field. |
-| **Priority** | GraphQL below | Repository **issue field**, not a project field, and `gh issue edit` has no flag for it. The options are `Urgent`, `High`, `Medium`, `Low` — read them rather than assuming `P1`. |
-| **Effort** | GraphQL below | Issue field with options `High`, `Medium`, `Low`. Optional; set it when the issue's size is a planning input. |
-| **Start date** / **Target date** | GraphQL below | Issue date fields (`YYYY-MM-DD`). Set a target when the milestone has a date the issue must fit under; leave both blank otherwise. |
+| **Priority** | `gh project item-edit --field Priority --value P1` | Set on the project item, because GitHub stores priority as a project field, not an issue field. If the board has no `Priority` field, say so and leave it for the board owner rather than inventing a label. Read the option names with `gh project field-list` before writing one — a value the field does not offer is rejected, and a field that does not exist is a silent no-op. |
 | **Parent / sub-issue** | `--parent`, `--add-sub-issue` | Use when the work is a slice of a larger epic. Omit when it stands alone. |
 | **Relationships** | `--blocked-by`, `--blocking` | See [Blocking][blocking]. This replaces any prose "Blocked by" section. |
 
 `gh issue create` and `gh issue edit` set type, milestone, label, and project directly
-(`gh issue create --help`). Priority, Effort, and the date fields are **repository issue fields**
-with no `gh` flag, so they go through one GraphQL call. Resolve the field and option ids first — they
-are per-repository and a wrong id fails or writes nothing:
-
-```bash
-gh api graphql -f query='
-query { repository(owner:"<org>", name:"<repo>") { issueFields(first:20) { nodes {
-  __typename
-  ... on IssueFieldSingleSelect { id name options { id name } }
-  ... on IssueFieldDate { id name }
-} } } }'
-```
-
-Then set values with `setIssueFieldValue`; several fields for one issue go in one call:
-
-```bash
-gh api graphql -f query='
-mutation {
-  setIssueFieldValue(input: { issueId: "<issue node id>", issueFields: [
-    { fieldId: "<Priority field id>",    singleSelectOptionId: "<High option id>" },
-    { fieldId: "<Effort field id>",      singleSelectOptionId: "<Medium option id>" },
-    { fieldId: "<Target date field id>", dateValue: "2026-06-30" }
-  ] }) { issue { number } }
-}'
-```
-
-Read the issue back afterwards: `setIssueFieldValue` returns the issue even when a field was skipped,
-so the mutation succeeding is not proof the value landed. Query `issueFieldValues` and compare.
+(`gh issue create --help`); priority and single-select project fields need
+`gh project item-edit --url <issue> --field Priority --value P1`. Read the board's actual field names
+with `gh project field-list <number> --owner <org>` before writing one — a wrong field name is a
+silent no-op.
 
 Delete the `/tmp/issue-*.md` files afterwards; the issue body is the artefact, not the file.
 
@@ -332,6 +358,7 @@ issue has its type, milestone, labels, and at least one edge or a stated "none".
 [27-contract-status]: ../../../SPEC.md#27-contract-status
 [blocking]: #blocking
 [fields-the-issue-view-is-the-ticket]: #fields-the-issue-view-is-the-ticket
+[sizing-before-you-write]: #sizing-before-you-write
 [21-roadmap]: ../../../SPEC.md#21-roadmap
 [211-lifecycle-implementation-order]: ../../../SPEC.md#211-lifecycle-implementation-order
 [20-acceptance-criteria]: ../../../SPEC.md#20-acceptance-criteria
