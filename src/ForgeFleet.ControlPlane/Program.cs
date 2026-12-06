@@ -39,7 +39,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 
 // Bind and validate at startup rather than reading configuration at the top level: a Control Plane
 // configured to mint must refuse to start when its Gateway coordinates are absent or unusable, instead
-// of starting and answering every claim with 503 because each mint is unauthorised. ValidateOnStart
+// of starting and answering every claim with 503 because each mint is unauthorized. ValidateOnStart
 // fails host construction, before the first request. SPEC §19.
 builder.Services
     .AddOptions<GatewayOptions>()
