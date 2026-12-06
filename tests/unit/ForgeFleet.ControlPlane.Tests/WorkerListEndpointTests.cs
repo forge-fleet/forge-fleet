@@ -165,7 +165,10 @@ public sealed class WorkerListEndpointTests(PostgresFixture fixture)
             capabilities: [ControlPlaneCapabilities.Steer]);
         using var client = factory.CreateClient();
 
-        var response = await client.GetAsync("/v1/workers");
+        // A readiness filter the store would refuse as an invalid query is not reached: the request is
+        // refused by the authorization pipeline, so the handler never runs. If the gate were an `if`
+        // inside the handler, a rejected filter would win and answer 400 instead of 403.
+        var response = await client.GetAsync("/v1/workers?readiness=NotRegistered");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();

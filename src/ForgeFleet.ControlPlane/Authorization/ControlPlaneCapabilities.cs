@@ -1,11 +1,15 @@
 namespace ForgeFleet.ControlPlane.Authorization;
 
 /// <summary>
-/// The capability names SPEC §9.1 makes separate policy decisions, so a command type names a
+/// The capability names this build enforces as named authorization policies, so a caller names a
 /// capability rather than each endpoint re-deriving one. The value is the policy name and the claim
-/// value, so the token vocabulary and the authorization vocabulary cannot drift apart. SPEC §9.1,
-/// ADR-0031.
+/// value, so the token vocabulary and the authorization vocabulary cannot drift apart.
 /// </summary>
+/// <remarks>
+/// The five command capabilities are the separate decisions SPEC §9.1 names (ADR-0031). <c>workers</c>
+/// is not one of them: SPEC §9.1 names no capability for a platform-wide read, so it is created by
+/// ADR-0033 for the worker registry. Do not look for it in §9.1.
+/// </remarks>
 public static class ControlPlaneCapabilities
 {
     public const string Budget = "budget";
