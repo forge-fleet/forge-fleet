@@ -15,6 +15,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<LeaseRecord> Leases => Set<LeaseRecord>();
     public DbSet<AgentEventRecord> AgentEvents => Set<AgentEventRecord>();
     public DbSet<WorkerRecord> Workers => Set<WorkerRecord>();
+    public DbSet<AuditEventRecord> AuditEvents => Set<AuditEventRecord>();
 
     /// <summary>
     /// Schema For this service's tables and its own migration history. Every service owns a
@@ -191,6 +192,31 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // A capability is a short, fixed advertisement, and PostgreSQL matches the whole array, so
             // this is the shape a future "which worker can run this" query wants. SPEC §16.7.
             worker.Property(w => w.Capabilities).HasColumnType("text[]");
+        });
+
+        modelBuilder.Entity<AuditEventRecord>(audit =>
+        {
+            audit.ToTable("audit_events");
+            audit.HasKey(e => e.AuditEventId);
+            // An audit id is minted by this service and only ever compared, so it is an integer key
+            // rather than a name. SPEC §10.
+            audit.Property(e => e.AuditEventId).UseIdentityByDefaultColumn();
+            audit.Property(e => e.ActorId).HasMaxLength(MaxIdentifierLength);
+            audit.Property(e => e.Capability).HasMaxLength(32);
+            audit.Property(e => e.AttemptId).HasMaxLength(MaxIdentifierLength);
+            // A closed vocabulary lives in code, so the column is a bounded string, not a lookup key.
+            // SPEC §9.1, §10, §27.
+            audit.Property(e => e.Reason).HasMaxLength(48);
+            audit.Property(e => e.Decision).HasConversion<string>().HasMaxLength(16);
+
+            // A project's page reads newest first under the project predicate, so the index leads with
+            // ProjectId and trails with the cursor column the query orders on. ProjectId is nullable
+            // because a caller whose token names no project still gets its refusal recorded.
+            // SPEC §12.3, ADR-0032.
+            audit.HasIndex(e => new { e.ProjectId, e.AuditEventId });
+
+            // No foreign key on RunId: a refusal may name a run in another project (so it would violate
+            // the project's own visibility), and an audit row must outlive the run it records. SPEC §10.
         });
 
         modelBuilder.Entity<LeaseRecord>(lease =>

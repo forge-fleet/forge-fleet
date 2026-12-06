@@ -1,6 +1,8 @@
+using ForgeFleet.Contracts.Audit;
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
+using ForgeFleet.ControlPlane.Audit;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -50,6 +52,9 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         public required DateTimeOffset Now { get; init; }
 
         public required Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction Transaction { get; init; }
+
+        /// <summary>The authorization verdict to commit with this mutation, when the route is gated. LC-08.</summary>
+        public AuditAllowance? Allowance { get; init; }
     }
 
     /// <summary>
@@ -93,13 +98,14 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         AgentCommand command,
         long projectId,
         DateTimeOffset now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AuditAllowance? allowance = null)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         try
         {
-            return await SubmitOnceAsync(command, projectId, now, cancellationToken);
+            return await SubmitOnceAsync(command, projectId, now, allowance, cancellationToken);
         }
         catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
         {
@@ -114,7 +120,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 logger.LogDebug(ex, "Retrying a command submission for run {RunId} after an event sequence collision.", command.RunId);
             }
 
-            return await SubmitOnceAsync(command, projectId, now, cancellationToken);
+            return await SubmitOnceAsync(command, projectId, now, allowance, cancellationToken);
         }
     }
 
@@ -122,6 +128,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         AgentCommand command,
         long projectId,
         DateTimeOffset now,
+        AuditAllowance? allowance,
         CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -148,7 +155,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 cancellationToken);
         }
 
-        return await SubmitNewCommandAsync(command, runRecord, now, transaction, cancellationToken);
+        return await SubmitNewCommandAsync(command, runRecord, now, transaction, allowance, cancellationToken);
     }
 
     private Task<CommandRecord?> FindPriorCommandAsync(
@@ -187,6 +194,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         AgentRunRecord runRecord,
         DateTimeOffset now,
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        AuditAllowance? allowance,
         CancellationToken cancellationToken)
     {
         var run = runRecord.ToDomain();
@@ -233,6 +241,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 Enforced = decision.Enforced,
                 Now = now,
                 Transaction = transaction,
+                Allowance = allowance,
             },
             cancellationToken);
     }
@@ -424,6 +433,23 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             context.NextSequence);
 
         db.Commands.Add(record);
+
+        // The allow is committed with the mutation it authorized, in this same transaction: a save that
+        // fails rolls the audit row back with the command, so an attempted change that never landed leaves
+        // no row claiming it was permitted. LC-08, ADR-0023.
+        if (context.Allowance is { } allowance)
+        {
+            AuditLog.Stage(db, new NewAuditEvent
+            {
+                ProjectId = context.Run.ProjectId,
+                ActorId = allowance.ActorId,
+                Capability = allowance.Capability,
+                Decision = AuditDecision.Allowed,
+                Target = AuditTarget.ForRun(context.Run.RunId),
+                Reason = AuditDecisionReason.CapabilityGranted,
+                OccurredAt = context.Now,
+            });
+        }
 
         // Save the command before writing its events, so the identity column has assigned CommandId and
         // the events name the real id rather than EF's pre-insert placeholder. The transaction is still

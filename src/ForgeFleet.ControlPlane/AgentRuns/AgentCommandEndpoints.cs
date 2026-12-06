@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Audit;
 using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
@@ -29,6 +30,8 @@ public static class AgentCommandEndpoints
         SubmitCommandRequest? request,
         ClaimsPrincipal user,
         [FromServices] CommandSubmissionServices services,
+        IAuthorizationAudit audit,
+        HttpContext httpContext,
         CancellationToken cancellationToken)
     {
         // The actor comes from the authenticated identity, never from the body. Refusing anonymous
@@ -95,7 +98,15 @@ public static class AgentCommandEndpoints
                 : DefaultCommandLifetime),
         };
 
-        var submission = await services.Store.SubmitAsync(command, project.ProjectId, now, cancellationToken);
+        // The allowance the middleware stashed is handed to the store call that performs the mutation, so the
+        // audit row commits with the command rather than in a second save after this handler returns. LC-08.
+        var allowance = audit.ReadAllowance(httpContext);
+        var submission = await services.Store.SubmitAsync(
+            command,
+            project.ProjectId,
+            now,
+            cancellationToken,
+            allowance);
 
         return MapSubmission(runId, submission);
     }

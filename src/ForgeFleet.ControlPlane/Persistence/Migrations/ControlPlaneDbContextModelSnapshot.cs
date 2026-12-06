@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206131205_AddAgentRunListIndex";
+    public override string LastMigrationId => "20261206180041_AddAuditEvents";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -165,6 +165,52 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("ProjectId", "RunId");
 
                 b.ToTable("agent_runs", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AuditEventRecord", b =>
+            {
+                var auditEventId = b.Property<long>("AuditEventId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(auditEventId);
+
+                b.Property<string>("ActorId")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string>("AttemptId")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string>("Capability")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("Decision")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<DateTimeOffset>("OccurredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long?>("ProjectId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Reason")
+                    .IsRequired()
+                    .HasMaxLength(48)
+                    .HasColumnType("character varying(48)");
+
+                b.Property<long?>("RunId")
+                    .HasColumnType("bigint");
+
+                b.HasKey("AuditEventId");
+
+                b.HasIndex("ProjectId", "AuditEventId");
+
+                b.ToTable("audit_events", "control_plane");
             });
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandDeliveryRecord", b =>

@@ -1,6 +1,9 @@
+using ForgeFleet.Contracts.Audit;
+using ForgeFleet.ControlPlane.Audit;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ForgeFleet.ControlPlane.Authorization;
 
@@ -55,6 +58,19 @@ public sealed class CapabilityAuthorizationResultHandler(IAuthenticationSchemePr
                 .OfType<CapabilityRequirement>()
                 .FirstOrDefault() is { } failed)
         {
+            // A refusal on a route gated by a static policy (the worker registry read, ADR-0033) never
+            // reaches a handler either, so it is recorded here in its own commit — the same treatment the
+            // command gate gives a refusal, for the same reason (LC-08).
+            // Resolved per request from the request's scope: this handler is a singleton and the audit
+            // store is scoped, so it must not capture one instance for the process's lifetime.
+            var audit = context.RequestServices.GetRequiredService<IAuthorizationAudit>();
+            await audit.RecordRefusalAsync(
+                context.User,
+                failed.Capability,
+                AuditRefusalReason.ForMissingCapability(failed.Capability),
+                AuditTarget.None,
+                context.RequestAborted);
+
             // The detail cites the mechanism only: which requirement made the capability necessary is
             // the command table (SPEC §9.1) for one capability and ADR-0033 for `workers`, and a generic
             // handler cannot tell them apart, so it must not guess.
