@@ -31,7 +31,7 @@ public static class ProjectIdentity
 
         if (OperatorIdentity.ActorIdOf(user) is not { } actorId)
         {
-            return ProjectResolution.Reject(Results.Problem(
+            return new ProjectResolution.Refused(Results.Problem(
                 title: "Authentication required",
                 detail: "Acting in a project needs an authenticated operator identity. Authentication is not configured yet (ADR-0003).",
                 statusCode: StatusCodes.Status401Unauthorized));
@@ -43,7 +43,7 @@ public static class ProjectIdentity
         var claimed = user.FindAll(ClaimType).Select(c => c.Value).Distinct(StringComparer.Ordinal).ToList();
         if (claimed.Count != 1 || string.IsNullOrWhiteSpace(claimed[0]))
         {
-            return ProjectResolution.Reject(Forbidden(
+            return new ProjectResolution.Refused(Forbidden(
                 claimed.Count == 0
                     ? "The token names no project, so the run cannot be bound. Issue a token with a 'project' claim for a project you own (ADR-0030)."
                     : "The token names more than one project, so the run cannot be bound to one. Issue a token with exactly one 'project' claim (ADR-0030)."));
@@ -54,16 +54,16 @@ public static class ProjectIdentity
         // 400, so a malformed token reveals nothing about which shape would have worked. SPEC §9.1.
         if (!long.TryParse(claimed[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var projectId))
         {
-            return ProjectResolution.Reject(Forbidden(
+            return new ProjectResolution.Refused(Forbidden(
                 "The token's 'project' claim is not a project this caller owns. SPEC §9.1, §12.3."));
         }
 
         // The claim is proved before it is used: an actor can only act in a project it owns.
         var project = await projects.FindOwnedAsync(projectId, actorId, cancellationToken);
         return project is null
-            ? ProjectResolution.Reject(Forbidden(
+            ? new ProjectResolution.Refused(Forbidden(
                 $"The token's project '{projectId}' does not exist or is not owned by this caller. SPEC §9.1, §12.3."))
-            : ProjectResolution.Resolve(project.ProjectId);
+            : new ProjectResolution.Resolved(project.ProjectId);
     }
 
     private static IResult Forbidden(string detail) =>

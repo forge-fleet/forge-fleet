@@ -20,10 +20,7 @@ public sealed class ControlPlaneFactory(
     bool authenticated = true,
     string subject = TestAuthHandler.Subject,
     IReadOnlyDictionary<string, string?>? extraSettings = null,
-    long? project = null,
-    string? projectOwner = null,
-    bool seedProject = true,
-    IReadOnlyList<string>? extraProjectClaims = null)
+    ProjectScopingOptions? scoping = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -39,7 +36,7 @@ public sealed class ControlPlaneFactory(
     /// The project the token names, or <see langword="null"/> when the token carries no claim. Set once
     /// the seeded project's identity is known, because the claim is a string and the id is a number.
     /// </summary>
-    private string? Project { get; set; } = project?.ToString(CultureInfo.InvariantCulture);
+    private string? Project { get; set; } = (scoping ?? ProjectScopingOptions.Default).Project?.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// The clock the host resolves. Only the replay-expiry test moves it; every other test reads it
@@ -93,9 +90,8 @@ public sealed class ControlPlaneFactory(
                         options.Subject = subject;
                         // The primary project is the one this factory proves ownership of; any extra
                         // claims model an ambiguous token, so a test can exercise that refusal.
-                        options.Projects = Project is null
-                            ? extraProjectClaims ?? []
-                            : [Project, .. extraProjectClaims ?? []];
+                        var extra = (scoping ?? ProjectScopingOptions.Default).ExtraClaims;
+                        options.Projects = Project is null ? extra : [Project, .. extra];
                     });
             }
             else
@@ -116,11 +112,12 @@ public sealed class ControlPlaneFactory(
     {
         var host = base.CreateHost(builder);
 
-        if (seedProject && subject.Length <= ControlPlaneDbContext.MaxIdentifierLength)
+        var options = scoping ?? ProjectScopingOptions.Default;
+        if (options.Seed && subject.Length <= ControlPlaneDbContext.MaxIdentifierLength)
         {
             using var scope = host.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-            var owner = projectOwner ?? subject;
+            var owner = options.Owner ?? subject;
             var existing = db.Projects.FirstOrDefault(p => p.OwnerActorId == owner);
             if (existing is null)
             {
