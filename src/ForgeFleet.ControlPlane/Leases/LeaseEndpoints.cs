@@ -84,7 +84,7 @@ public static class LeaseEndpoints
     /// </summary>
     private static async Task<IResult> HeartbeatAsync(
         string workerId,
-        string leaseId,
+        long leaseId,
         HeartbeatRequest? request,
         ClaimsPrincipal user,
         ILeaseStore store,
@@ -131,7 +131,7 @@ public static class LeaseEndpoints
     /// </summary>
     private static async Task<IResult> ReleaseAsync(
         string workerId,
-        string leaseId,
+        long leaseId,
         [FromQuery] long? leaseEpoch,
         ClaimsPrincipal user,
         ILeaseStore store,
@@ -176,7 +176,7 @@ public static class LeaseEndpoints
     /// fencing verdict so a worker can tell "I was superseded" from "I lost my lease to time".
     /// SPEC §11.3.
     /// </summary>
-    private static IResult Refused(string leaseId, LeaseFence fence) =>
+    private static IResult Refused(long leaseId, LeaseFence fence) =>
         Results.Problem(
             title: "Lease refused",
             detail: fence switch

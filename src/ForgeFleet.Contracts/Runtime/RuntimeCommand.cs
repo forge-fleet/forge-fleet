@@ -9,7 +9,7 @@ using ForgeFleet.Contracts.Lifecycle;
 /// </summary>
 public sealed record RuntimeCommand
 {
-    public required string CommandId { get; init; }
+    public required long CommandId { get; init; }
     public required long RunId { get; init; }
     public required AgentCommandType Type { get; init; }
     public required DeliveryMode Mode { get; init; }

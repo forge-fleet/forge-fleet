@@ -8,7 +8,7 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// UI can keep <c>Accepted</c> distinct from <c>Applied</c>. SPEC §12.3, §16.10.
 /// </summary>
 public sealed record CommandInspectionResponse(
-    string CommandId,
+    long CommandId,
     long RunId,
     long Sequence,
     AgentCommandType Type,

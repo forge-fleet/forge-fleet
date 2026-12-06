@@ -23,7 +23,7 @@ public interface ILeaseStore
     /// </summary>
     Task<LeaseHeartbeatResult> HeartbeatAsync(
         string workerId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken);
@@ -36,7 +36,7 @@ public interface ILeaseStore
     /// </summary>
     Task<LeaseReleaseResult> ReleaseAsync(
         string workerId,
-        string leaseId,
+        long leaseId,
         long leaseEpoch,
         DateTimeOffset now,
         CancellationToken cancellationToken);

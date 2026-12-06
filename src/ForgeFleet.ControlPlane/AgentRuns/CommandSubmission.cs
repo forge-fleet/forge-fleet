@@ -17,7 +17,7 @@ public sealed record CommandSubmission(
 
 /// <summary>The applier's verdict plus the run facts the API reports back. SPEC §12.3.</summary>
 public sealed record CommandAcceptance(
-    string CommandId,
+    long CommandId,
     long RunId,
     CommandApplyResult Result,
     long Sequence);

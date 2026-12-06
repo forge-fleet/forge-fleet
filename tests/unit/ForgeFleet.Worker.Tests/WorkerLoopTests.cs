@@ -21,7 +21,7 @@ public sealed class WorkerLoopTests
         HeartbeatInterval = heartbeatInterval ?? TimeSpan.FromSeconds(15),
     };
 
-    private static WorkerLease Lease() => new("lease-1", 1, 3, Now.AddSeconds(60));
+    private static WorkerLease Lease() => new(1, 1, 3, Now.AddSeconds(60));
 
     private static WorkerLoop CreateLoop(ILeaseClient client, out AutoAdvancingTimeProvider clock) =>
         CreateLoop(client, new FakeCommandClient(), new FakeWorkerClient(), out clock);
@@ -56,7 +56,7 @@ public sealed class WorkerLoopTests
             dispatcher);
     }
 
-    private static WorkerCommand Command(string id, long sequence) =>
+    private static WorkerCommand Command(long id, long sequence) =>
         new(id, 1, sequence, Contracts.Lifecycle.AgentCommandType.Steer, Attempt: 1);
 
 
@@ -113,7 +113,7 @@ public sealed class WorkerLoopTests
 
         Assert.Contains("heartbeat", client.Calls);
         var released = Assert.Single(client.Released);
-        Assert.Equal("lease-1", released.LeaseId);
+        Assert.Equal(1, released.LeaseId);
         Assert.Equal(3, released.LeaseEpoch);
     }
 
@@ -152,7 +152,7 @@ public sealed class WorkerLoopTests
         leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Pulled(
-            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+            new CommandBatch([Command(1, 1)], NextSequence: 1, HasMore: false)));
         var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
 
         await RunUntilAsync(loop, () => commands.Acknowledgements.Count >= 1);
@@ -160,7 +160,7 @@ public sealed class WorkerLoopTests
         // With no dispatcher configured nothing can apply a command, so the honest status is Acknowledged.
         // Reporting Applied would claim an adapter confirmation that does not exist. SPEC §12.3, §16.4.
         var acknowledged = Assert.Single(commands.Acknowledgements);
-        Assert.Equal("cmd-1", acknowledged.CommandId);
+        Assert.Equal(1, acknowledged.CommandId);
         Assert.Equal(CommandDeliveryStatus.Acknowledged, acknowledged.Report.Status);
     }
 
@@ -171,7 +171,7 @@ public sealed class WorkerLoopTests
         leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Pulled(
-            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+            new CommandBatch([Command(1, 1)], NextSequence: 1, HasMore: false)));
         var dispatcher = new FakeDispatcher();
         dispatcher.Enqueue(Contracts.Runtime.CommandApplication.Applied());
 
@@ -180,7 +180,7 @@ public sealed class WorkerLoopTests
 
         // The hand-over happened, and the report is the adapter's confirmation rather than a constant. SPEC §12.3.
         var offered = Assert.Single(dispatcher.Dispatched);
-        Assert.Equal("cmd-1", offered.CommandId);
+        Assert.Equal(1, offered.CommandId);
         var report = Assert.Single(commands.Acknowledgements);
         Assert.Equal(Contracts.Lifecycle.CommandDeliveryStatus.Applied, report.Report.Status);
     }
@@ -192,7 +192,7 @@ public sealed class WorkerLoopTests
         leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
         var commands = new FakeCommandClient();
         commands.Enqueue(new CommandPullOutcome.Pulled(
-            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+            new CommandBatch([Command(1, 1)], NextSequence: 1, HasMore: false)));
         var dispatcher = new FakeDispatcher();
         dispatcher.Enqueue(Contracts.Runtime.CommandApplication.Refused("UnsupportedDeliveryMode", "no immediate"));
 
@@ -214,7 +214,7 @@ public sealed class WorkerLoopTests
         var commands = new FakeCommandClient();
         commands.Enqueue(
             new CommandPullOutcome.Pulled(
-                new CommandBatch([Command("cmd-1", 1), Command("cmd-2", 2)], NextSequence: 2, HasMore: false)));
+                new CommandBatch([Command(1, 1), Command(2, 2)], NextSequence: 2, HasMore: false)));
 
         var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
         await RunUntilAsync(loop, () => commands.PullCount >= 2);
@@ -223,7 +223,7 @@ public sealed class WorkerLoopTests
         // that was acknowledged is not offered again. SPEC §16.4.
         Assert.Equal(0, commands.PullCursors[0]);
         Assert.Equal(2, commands.PullCursors[1]);
-        Assert.Equal(["cmd-1", "cmd-2"], commands.Acknowledgements.Select(a => a.CommandId));
+        Assert.Equal([1, 2], commands.Acknowledgements.Select(a => a.CommandId));
     }
 
     [Fact]
@@ -250,7 +250,7 @@ public sealed class WorkerLoopTests
         leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
         var commands = new FakeCommandClient { AcknowledgementOutcome = CommandAcknowledgementOutcome.Unavailable };
         commands.Enqueue(new CommandPullOutcome.Pulled(
-            new CommandBatch([Command("cmd-1", 1)], NextSequence: 1, HasMore: false)));
+            new CommandBatch([Command(1, 1)], NextSequence: 1, HasMore: false)));
 
         var loop = CreateLoop(leases, commands, new FakeWorkerClient(), out _);
         await RunUntilAsync(loop, () => commands.PullCount >= 2);

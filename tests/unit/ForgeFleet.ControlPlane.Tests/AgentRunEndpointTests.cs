@@ -357,6 +357,29 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_ClientSuppliedProject_Is400_NotAccepted()
+    {
+        // The project is derived from the token, never the body, so naming one is an unknown field
+        // rather than a request the server honours. ADR-0030.
+        var response = await PostAsync(
+            new
+            {
+                taskId = "task-1",
+                agentId = "developer",
+                attemptId = $"attempt-{Guid.NewGuid():n}",
+                durationMinutes = 10,
+                projectId = 2,
+            },
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("UnsupportedField", problem["reason"]?.GetValue<string>());
+        Assert.Contains("projectId", problem["detail"]?.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Create_UnknownBodyField_Is400_WithUnsupportedField()
     {
         var response = await PostAsync(

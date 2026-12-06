@@ -190,7 +190,6 @@ public sealed class ControlPlaneFactory(
         {
             db.AgentEvents.Add(new AgentEventRecord
             {
-                EventId = $"evt-{Guid.NewGuid():n}",
                 RunId = runId,
                 Sequence = start + i,
                 Type = Contracts.Events.AgentEventNames.CommandAccepted,

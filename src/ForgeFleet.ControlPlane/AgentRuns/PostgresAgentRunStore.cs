@@ -91,6 +91,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     }
     public async Task<CommandSubmission> SubmitAsync(
         AgentCommand command,
+        long projectId,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -98,7 +99,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         try
         {
-            return await SubmitOnceAsync(command, now, cancellationToken);
+            return await SubmitOnceAsync(command, projectId, now, cancellationToken);
         }
         catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
         {
@@ -113,12 +114,13 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 logger.LogDebug(ex, "Retrying a command submission for run {RunId} after an event sequence collision.", command.RunId);
             }
 
-            return await SubmitOnceAsync(command, now, cancellationToken);
+            return await SubmitOnceAsync(command, projectId, now, cancellationToken);
         }
     }
 
     private async Task<CommandSubmission> SubmitOnceAsync(
         AgentCommand command,
+        long projectId,
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
@@ -128,7 +130,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         // must wait for an ExtendBudget Gateway mutation to commit, then validate against the new
         // version before it can perform its own external effect.
         var runRecord = await RowLocks.LockRunAsync(db, command.RunId, cancellationToken);
-        if (runRecord is null)
+        if (runRecord is null || runRecord.ProjectId != projectId)
         {
             return new CommandSubmission(CommandSubmissionStatus.RunNotFound, null);
         }
@@ -800,11 +802,6 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     }
 
     /// <summary>
-    /// The next sequence for this run. Reading the maximum rather than counting rows keeps the
-    /// number stable if a row is ever soft-deleted, and the unique index catches two transactions
-    /// that compute the same value.
-    /// </summary>
-    /// <summary>
     /// Next value of the run identity sequence. Read from the sequence rather than the table so a
     /// concurrent create cannot pick the same number, and reserved before the insert so the event row
     /// written with the run references a value that exists.
@@ -814,6 +811,11 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             .SqlQuery<long>($"SELECT nextval(pg_get_serial_sequence('control_plane.agent_runs', 'RunId')) AS \"Value\"")
             .SingleAsync(cancellationToken);
 
+    /// <summary>
+    /// The next sequence for this run: one past the highest command already written. Reading the
+    /// maximum rather than counting rows keeps the number stable if a row is ever soft-deleted, and the
+    /// unique index catches two transactions that compute the same value.
+    /// </summary>
     private async Task<long> NextSequenceAsync(long runId, CancellationToken cancellationToken)
     {
         var highest = await db.Commands

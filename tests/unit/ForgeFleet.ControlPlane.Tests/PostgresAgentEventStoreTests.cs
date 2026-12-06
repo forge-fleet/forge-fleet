@@ -59,7 +59,6 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
             await using var db = await CreateDbContextAsync();
             db.AgentEvents.Add(new AgentEventRecord
             {
-                EventId = $"evt-{Guid.NewGuid():n}",
                 RunId = 1,
                 Sequence = 1,
                 Type = AgentEventNames.RunStarted,
@@ -126,7 +125,7 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
         var submission = await submitter.SubmitAsync(
             new AgentCommand
             {
-                CommandId = "cmd-1",
+                CommandId = 1,
                 RunId = 1,
                 Sequence = 0,
                 Type = AgentCommandType.Steer,
@@ -137,7 +136,8 @@ public sealed class PostgresAgentEventStoreTests(PostgresFixture fixture)
                 ExpiresAt = Now.AddMinutes(5),
                 Message = "Use PostgreSQL",
             },
-            Now,
+            _projectId,
+Now,
             default);
 
         Assert.IsType<CommandApplyResult.Applied>(submission.Acceptance!.Result);

@@ -95,7 +95,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
             submissionTask = submission.SubmitAsync(
                 new AgentCommand
                 {
-                    CommandId = "cmd-1",
+                    CommandId = 1,
                     RunId = 1,
                     Sequence = 0,
                     Type = AgentCommandType.ExtendBudget,
@@ -105,7 +105,8 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
                     CreatedAt = Now,
                     ExpiresAt = Now.AddMinutes(5),
                 },
-                Now,
+                _projectId,
+Now,
                 default);
             await commandLockStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
@@ -525,7 +526,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
     {
         var store = await CreateStoreAsync();
 
-        var result = await store.ReleaseAsync("worker-a", "lease-missing", 1, Now, default);
+        var result = await store.ReleaseAsync("worker-a", 466, 1, Now, default);
 
         Assert.Equal(LeaseReleaseOutcome.LeaseNotFound, result.Outcome);
     }

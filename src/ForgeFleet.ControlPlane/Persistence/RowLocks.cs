@@ -27,7 +27,7 @@ internal static class RowLocks
 
     public static async Task<LeaseRecord?> LockLeaseAsync(
         ControlPlaneDbContext db,
-        string leaseId,
+        long leaseId,
         CancellationToken cancellationToken)
     {
         var rows = await db.Leases

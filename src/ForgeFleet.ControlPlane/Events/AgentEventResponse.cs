@@ -8,7 +8,7 @@ namespace ForgeFleet.ControlPlane.Events;
 /// equally (SPEC §11.4, §16.11). <see cref="Payload"/> is redacted JSON that carries no secret.
 /// </summary>
 public sealed record AgentEventResponse(
-    string EventId,
+    long EventId,
     long RunId,
     long Sequence,
     string Type,

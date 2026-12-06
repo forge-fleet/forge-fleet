@@ -9,7 +9,7 @@ namespace ForgeFleet.ControlPlane.Persistence;
 /// </summary>
 public sealed class AgentEventRecord
 {
-    public string EventId { get; set; } = null!;
+    public long EventId { get; set; }
     public long RunId { get; set; }
     public long Sequence { get; set; }
 

@@ -17,7 +17,7 @@ public sealed class AgentCommandApplierTests
     /// </summary>
     private sealed class Decisions
     {
-        private readonly Dictionary<string, CommandDecision> _byCommandId = new(StringComparer.Ordinal);
+        private readonly Dictionary<long, CommandDecision> _byCommandId = [];
         private readonly Dictionary<string, CommandDecision> _byKey = new(StringComparer.Ordinal);
 
         public IReadOnlyCollection<CommandDecision> All => _byCommandId.Values;
@@ -101,7 +101,7 @@ public sealed class AgentCommandApplierTests
     private static AgentCommand CreateCommand(
         AgentCommandType type,
         long expectedRunVersion,
-        string commandId = "cmd-1",
+        long commandId = 1,
         string idempotencyKey = "key-1",
         DateTimeOffset? expiresAt = null) => new()
         {
@@ -320,8 +320,8 @@ public sealed class AgentCommandApplierTests
     {
         var run = CreateRun();
         var versionBefore = run.Version;
-        var original = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: "cmd-1", idempotencyKey: "key-1");
-        var retry = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: "cmd-2", idempotencyKey: "key-1");
+        var original = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: 1, idempotencyKey: "key-1");
+        var retry = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: 2, idempotencyKey: "key-1");
 
         var first = decisions.Apply(run, original, Now);
         var second = decisions.Apply(run, retry, Now);
@@ -362,8 +362,8 @@ public sealed class AgentCommandApplierTests
     {
         var run = CreateRun();
         var versionBefore = run.Version;
-        var original = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: "cmd-1", idempotencyKey: "key-1");
-        var different = CreateCommand(AgentCommandType.Kill, versionBefore + 1, commandId: "cmd-2", idempotencyKey: "key-1");
+        var original = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: 1, idempotencyKey: "key-1");
+        var different = CreateCommand(AgentCommandType.Kill, versionBefore + 1, commandId: 2, idempotencyKey: "key-1");
 
         decisions.Apply(run, original, Now);
         var versionAfterFirst = run.Version;
@@ -389,7 +389,7 @@ public sealed class AgentCommandApplierTests
 
     private static AgentCommand CreateBudgetCommand(long expectedVersion, int requestLimit) => new()
     {
-        CommandId = $"budget-{requestLimit}",
+        CommandId = requestLimit,
         RunId = 1,
         Sequence = 1,
         Type = AgentCommandType.ExtendBudget,
@@ -406,8 +406,8 @@ public sealed class AgentCommandApplierTests
     {
         var run = CreateRun();
         var versionBefore = run.Version;
-        var original = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: "cmd-1", idempotencyKey: "key-1");
-        var different = CreateCommand(AgentCommandType.Steer, versionBefore + 1, commandId: "cmd-1", idempotencyKey: "key-2");
+        var original = CreateCommand(AgentCommandType.Steer, versionBefore, commandId: 1, idempotencyKey: "key-1");
+        var different = CreateCommand(AgentCommandType.Steer, versionBefore + 1, commandId: 1, idempotencyKey: "key-2");
 
         decisions.Apply(run, original, Now);
         var versionAfterFirst = run.Version;
@@ -439,24 +439,24 @@ public sealed class AgentCommandApplierTests
 
         decisions.Apply(
             run,
-            CreateCommand(AgentCommandType.Steer, 4, commandId: "cmd-stale", idempotencyKey: "key-stale"),
+            CreateCommand(AgentCommandType.Steer, 4, commandId: 722, idempotencyKey: "key-stale"),
             Now);
         decisions.Apply(
             run,
             CreateCommand(
                 AgentCommandType.Steer,
                 run.Version,
-                commandId: "cmd-expired",
+                commandId: 678,
                 idempotencyKey: "key-expired",
                 expiresAt: Now.AddSeconds(-1)),
             Now);
         decisions.Apply(
             run,
-            CreateCommand(AgentCommandType.Steer, run.Version, commandId: "cmd-ok", idempotencyKey: "key-ok"),
+            CreateCommand(AgentCommandType.Steer, run.Version, commandId: 721, idempotencyKey: "key-ok"),
             Now);
 
         Assert.Equal(
-            ["cmd-expired", "cmd-ok"],
+            [678, 721],
             decisions.All.Select(d => d.Command.CommandId));
     }
 
@@ -466,7 +466,7 @@ public sealed class AgentCommandApplierTests
         var run = CreateRun();
         var foreign = new AgentCommand
         {
-            CommandId = "cmd-x",
+            CommandId = 373,
             RunId = 2,
             Sequence = 1,
             Type = AgentCommandType.Steer,

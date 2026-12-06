@@ -8,7 +8,7 @@ namespace ForgeFleet.ControlPlane.Leases;
 /// </summary>
 public sealed class RunStartedRequest
 {
-    public string? LeaseId { get; init; }
+    public long LeaseId { get; init; }
     public long? LeaseEpoch { get; init; }
 
     /// <summary>Present so a mistyped field is reported rather than ignored. SPEC §16.3.</summary>

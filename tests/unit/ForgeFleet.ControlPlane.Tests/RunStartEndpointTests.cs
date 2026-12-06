@@ -115,7 +115,7 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Creates a run and claims it, returning the run id, lease id, and fencing epoch to report under.</summary>
-    private async Task<(long RunId, string LeaseId, long Epoch)> ClaimRunAsync()
+    private async Task<(long RunId, long LeaseId, long Epoch)> ClaimRunAsync()
     {
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
@@ -134,10 +134,10 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.Created, claimed.StatusCode);
         var lease = await claimed.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal(runId, lease!["runId"]!.GetValue<long>());
-        return (runId, lease["leaseId"]!.GetValue<string>(), lease["leaseEpoch"]!.GetValue<long>());
+        return (runId, lease["leaseId"]!.GetValue<long>(), lease["leaseEpoch"]!.GetValue<long>());
     }
 
-    private Task<HttpResponseMessage> ReportAsync(long runId, string leaseId, long epoch) =>
+    private Task<HttpResponseMessage> ReportAsync(long runId, long leaseId, long epoch) =>
         _client.PostAsync(
             $"/v1/workers/{WorkerId}/runs/{runId.ToString(CultureInfo.InvariantCulture)}/started",
             new StringContent(

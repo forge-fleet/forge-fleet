@@ -49,7 +49,7 @@ public static class CommandDeliveryEndpoints
     private static async Task<IResult> PullAsync(
         string workerId,
         long runId,
-        [FromQuery] string? leaseId,
+        [FromQuery] long? leaseId,
         [FromQuery] long? leaseEpoch,
         [FromQuery] long? afterSequence,
         [FromQuery] int? max,
@@ -66,9 +66,9 @@ public static class CommandDeliveryEndpoints
         // The lease, its epoch, and the cursor are each required. Defaulting the epoch to zero would
         // accept a call that never presented the fence, and defaulting the cursor would silently replay
         // the stream from the start. SPEC §16.3, §11.3.
-        if (string.IsNullOrWhiteSpace(leaseId))
+        if (leaseId is null or <= 0)
         {
-            return Invalid("A pull must present the 'leaseId' it holds.");
+            return Invalid("A pull must present the numeric 'leaseId' it holds.");
         }
 
         if (leaseEpoch is null)
@@ -89,7 +89,7 @@ public static class CommandDeliveryEndpoints
         var request = new CommandPullRequest(
             runId,
             workerId,
-            leaseId,
+            leaseId.Value,
             leaseEpoch.Value,
             afterSequence.Value,
             Math.Clamp(max ?? DefaultBatchSize, 1, MaxBatchSize));
@@ -136,7 +136,7 @@ public static class CommandDeliveryEndpoints
     private static async Task<IResult> AcknowledgeAsync(
         string workerId,
         long runId,
-        string commandId,
+        long commandId,
         CommandAcknowledgementRequest? request,
         ClaimsPrincipal user,
         ICommandDeliveryStore store,
@@ -158,9 +158,9 @@ public static class CommandDeliveryEndpoints
             return Invalid($"Unsupported acknowledgement field(s): {string.Join(", ", unknown.Keys)}.");
         }
 
-        if (string.IsNullOrWhiteSpace(request.LeaseId))
+        if (request.LeaseId <= 0)
         {
-            return Invalid("An acknowledgement must present the 'leaseId' the command was delivered on.");
+            return Invalid("An acknowledgement must present the numeric 'leaseId' the command was delivered on.");
         }
 
         if (request.Status is not { } status)
@@ -222,7 +222,7 @@ public static class CommandDeliveryEndpoints
     /// </summary>
     private static async Task<IResult> InspectCommandAsync(
         long runId,
-        string commandId,
+        long commandId,
         ClaimsPrincipal user,
         ICommandDeliveryStore store,
         IProjectStore projects,

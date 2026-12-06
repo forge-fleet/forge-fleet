@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
@@ -26,6 +27,7 @@ public static class AgentCommandEndpoints
         SubmitCommandRequest? request,
         ClaimsPrincipal user,
         IAgentRunStore store,
+        IProjectStore projects,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
@@ -49,6 +51,18 @@ public static class AgentCommandEndpoints
             // Silently dropping these would let a client believe it set its own actor, command id,
             // or sequence. SPEC §9.1.
             return Invalid($"Unsupported command field(s): {string.Join(", ", unknown.Keys)}.");
+        }
+
+        // The command's run must be in the caller's project: a Steer aimed at another project's run is
+        // reported RunNotFound, not applied. This is the same boundary the read side uses. ADR-0030.
+        var resolution = await ProjectIdentity.ResolveAsync(user, projects, cancellationToken);
+        if (resolution is not ProjectResolution.Resolved project)
+        {
+            return resolution switch
+            {
+                ProjectResolution.Refused refused => refused.Refusal,
+                _ => throw new InvalidOperationException($"Unhandled project resolution {resolution.GetType().Name}."),
+            };
         }
 
         if (request.Type is not { } type)
@@ -80,7 +94,7 @@ public static class AgentCommandEndpoints
                     StatusCodes.Status422UnprocessableEntity,
                     "Command rejected",
                     "ExtendBudget requires the budget capability.",
-                    new CommandAcceptance(string.Empty, runId, new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState), 0),
+                    new CommandAcceptance(0, runId, new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState), 0),
                     "BudgetCapabilityRequired");
             }
 
@@ -101,8 +115,8 @@ public static class AgentCommandEndpoints
 
         var command = new AgentCommand
         {
-            // Server-assigned, never client-supplied. SPEC §9.1.
-            CommandId = $"cmd-{Guid.NewGuid():n}",
+            // Database-assigned on insert, never client-supplied. SPEC §9.1.
+            CommandId = 0,
             RunId = runId,
             Sequence = 0,
             ActorId = actorId,
@@ -120,7 +134,7 @@ public static class AgentCommandEndpoints
                 : DefaultCommandLifetime),
         };
 
-        var submission = await store.SubmitAsync(command, now, cancellationToken);
+        var submission = await store.SubmitAsync(command, project.ProjectId, now, cancellationToken);
 
         return submission switch
         {
@@ -238,9 +252,9 @@ public static class AgentCommandEndpoints
 /// The 202 body from SPEC §12.3. <see cref="Status"/> is <c>Accepted</c>, which means only that
 /// the command was recorded and will be delivered — not that the agent acted on it.
 /// </summary>
-public sealed record CommandAcceptedResponse(string CommandId, long RunId, string Status, long Sequence)
+public sealed record CommandAcceptedResponse(long CommandId, long RunId, string Status, long Sequence)
 {
-    public CommandAcceptedResponse(string commandId, long runId, long sequence)
+    public CommandAcceptedResponse(long commandId, long runId, long sequence)
         : this(commandId, runId, nameof(CommandDeliveryStatus.Accepted), sequence)
     {
     }

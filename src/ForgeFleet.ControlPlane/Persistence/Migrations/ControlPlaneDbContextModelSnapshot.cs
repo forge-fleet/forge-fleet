@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206105618_InitialControlPlaneSchema";
+    public override string LastMigrationId => "20261206113958_InitialControlPlaneSchema";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -30,8 +30,11 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentEventRecord", b =>
             {
-                b.Property<string>("EventId")
-                    .HasColumnType("text");
+                var eventId = b.Property<long>("EventId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(eventId);
 
                 b.Property<DateTimeOffset>("OccurredAt")
                     .HasColumnType("timestamp with time zone");
@@ -166,8 +169,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandDeliveryRecord", b =>
             {
-                b.Property<string>("CommandId")
-                    .HasColumnType("text");
+                b.Property<long>("CommandId")
+                    .HasColumnType("bigint");
 
                 b.Property<long>("LeaseEpoch")
                     .HasColumnType("bigint");
@@ -204,8 +207,11 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandRecord", b =>
             {
-                b.Property<string>("CommandId")
-                    .HasColumnType("text");
+                var commandId = b.Property<long>("CommandId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(commandId);
 
                 b.Property<string>("ActorId")
                     .IsRequired()
@@ -295,8 +301,11 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.LeaseRecord", b =>
             {
-                b.Property<string>("LeaseId")
-                    .HasColumnType("text");
+                var leaseId = b.Property<long>("LeaseId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(leaseId);
 
                 b.Property<string>("AttemptId")
                     .IsRequired()
@@ -396,12 +405,54 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("workers", "control_plane");
             });
 
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentEventRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", null)
+                    .WithMany()
+                    .HasForeignKey("RunId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", b =>
             {
                 b.HasOne("ForgeFleet.ControlPlane.Persistence.ProjectRecord", null)
                     .WithMany()
                     .HasForeignKey("ProjectId")
                     .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandDeliveryRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.CommandRecord", null)
+                    .WithMany()
+                    .HasForeignKey("CommandId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", null)
+                    .WithMany()
+                    .HasForeignKey("RunId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.CommandRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", null)
+                    .WithMany()
+                    .HasForeignKey("RunId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.LeaseRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", null)
+                    .WithMany()
+                    .HasForeignKey("RunId")
+                    .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
             });
 #pragma warning restore 612, 618

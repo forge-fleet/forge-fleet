@@ -17,7 +17,7 @@ namespace ForgeFleet.Contracts.Events;
 /// </remarks>
 public sealed record AgentEvent
 {
-    public required string EventId { get; init; }
+    public required long EventId { get; init; }
     public required long RunId { get; init; }
 
     /// <summary>Position in this run's stream, unique within the run and dense from 1. SPEC §10.</summary>

@@ -85,7 +85,7 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.NotNull(body);
-        Assert.StartsWith("cmd-", body["commandId"]!.GetValue<string>());
+        Assert.True(body["commandId"]!.GetValue<long>() > 0);
         Assert.Equal(RunId, body["runId"]!.GetValue<long>());
         Assert.Equal("Accepted", body["status"]!.GetValue<string>());
         Assert.True(body["sequence"]!.GetValue<long>() > 0);
@@ -303,8 +303,8 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
             firstBody!["sequence"]!.GetValue<long>(),
             retryBody!["sequence"]!.GetValue<long>());
         Assert.Equal(
-            firstBody["commandId"]!.GetValue<string>(),
-            retryBody["commandId"]!.GetValue<string>());
+            firstBody["commandId"]!.GetValue<long>(),
+            retryBody["commandId"]!.GetValue<long>());
 
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();

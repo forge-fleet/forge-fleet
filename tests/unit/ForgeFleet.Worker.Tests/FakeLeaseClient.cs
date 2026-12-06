@@ -51,7 +51,7 @@ public sealed class FakeLeaseClient : ILeaseClient
         CancellationToken cancellationToken)
     {
         Calls.Add("heartbeat");
-        OnCall?.Invoke("lease-heartbeat");
+        OnCall?.Invoke("heartbeat");
         return Task.FromResult<(LeaseCallOutcome, DateTimeOffset?)>(
             (HeartbeatOutcome, lease.ExpiresAt.AddSeconds(15)));
     }

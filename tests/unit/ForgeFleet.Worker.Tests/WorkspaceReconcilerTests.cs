@@ -44,7 +44,7 @@ public sealed class WorkspaceReconcilerTests
     private static WorkspaceFence Held() => _ => Task.FromResult(true);
 
     private static WorkerLease Lease(long epoch = 1) =>
-        new("lease-1", 1, epoch, DateTimeOffset.UtcNow.AddSeconds(60), AttemptId: "attempt-1");
+        new(1, 1, epoch, DateTimeOffset.UtcNow.AddSeconds(60), AttemptId: "attempt-1");
 
     [Fact]
     public async Task AClaimedRun_ProvisionsOnce_AndASecondPassConvergesWithoutReapplying()

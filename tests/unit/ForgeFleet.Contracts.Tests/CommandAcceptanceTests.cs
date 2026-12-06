@@ -33,7 +33,7 @@ public sealed class CommandAcceptanceTests
     {
         var command = new AgentCommand
         {
-            CommandId = "cmd-1",
+            CommandId = 1,
             RunId = 1,
             Sequence = 1,
             Type = type,
@@ -53,7 +53,7 @@ public sealed class CommandAcceptanceTests
         var now = DateTimeOffset.UnixEpoch.AddHours(2);
         var command = new AgentCommand
         {
-            CommandId = "cmd-1",
+            CommandId = 1,
             RunId = 1,
             Sequence = 1,
             Type = AgentCommandType.Steer,
