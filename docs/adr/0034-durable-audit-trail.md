@@ -75,8 +75,8 @@ A command a caller *is* authorized to submit but aimed at a run in another proje
 gate and is answered `RunNotFound` (`404`, [ADR-0030](0030-project-binding-and-scoped-run-reads.md)) by
 the store before any mutation or audit staging. That is deliberate: the capability decision was
 `Allowed`, and an `Allowed` row must accompany a change; a `404` is a scoping answer, not an
-authorization refusal, and it writes nothing. `AuditEndpointTests.AuthorizedCommandToAnotherProjectsRun_Is404_AndUnaudited`
-pins that answer.
+authorization refusal, and it writes nothing.
+`AuditEndpointTests.AnAuthorizedCommandToAnotherProjectsRun_Is404_AndUnaudited` pins that answer.
 
 ### The row names the target's identity and nothing else
 
@@ -89,7 +89,8 @@ shadow any `{id}` route.
 
 `ProjectId` is the caller's project when its token names one it owns, proved by the same
 `FindOwnedAsync` read the run API uses; a caller whose token names none still gets its refusal recorded,
-under no project, rather than being dropped. The audit table declares **no foreign key** to `agent_runs`
+under no project, rather than being dropped — recorded, though not yet readable, since the read is
+project-scoped. The audit table declares **no foreign key** to `agent_runs`
 or `projects`: an audit row must outlive both, and a refusal may name a run in another project.
 
 ### ADR-0023's one-transaction rule is narrowed, not broken
@@ -106,8 +107,10 @@ write plus a handler write, because that would make the allow case non-atomic.
   one predicate. The wire keeps `reason: CapabilityRequired` plus a `capability` field
   ([ADR-0031](0031-capabilities-as-authorization-policies.md)); the audit vocabulary is a different
   consumer asking a different question.
-- A refusal with a foreign or missing project claim records under no project and is still reachable by
-  the actor's own trail; it never files one tenant's refusal under another's visibility.
+- A refusal with a foreign or missing project claim records under no project — recorded rather than
+  dropped — but it is not readable until an actor-scoped read exists, because `GET /v1/audit-events` is
+  project-scoped and refuses a token that names no owned project. It never files one tenant's refusal
+  under another's visibility.
 - Retention is out of scope: nothing deletes a row. That is the same open gap the event log records in
   [§27](../../SPEC.md#27-contract-status), and [#54](https://github.com/forge-fleet/forge-fleet/issues/54)
   owns the retention decision for the event log.
