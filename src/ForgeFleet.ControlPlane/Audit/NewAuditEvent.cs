@@ -12,7 +12,10 @@ public sealed record NewAuditEvent
     /// <summary>The caller's owned project, or <see langword="null"/> when its token names none. SPEC §10, ADR-0030.</summary>
     public long? ProjectId { get; init; }
 
-    /// <summary>The authenticated actor, or <see langword="null"/> when the caller was anonymous.</summary>
+    /// <summary>
+    /// The authenticated actor. An unauthenticated caller is challenged `401` before any decision and
+    /// writes no row, so every writer supplies this (ADR-0034).
+    /// </summary>
     public string? ActorId { get; init; }
 
     /// <summary>The capability the action required, or <see langword="null"/> when no policy was mapped.</summary>

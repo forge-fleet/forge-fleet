@@ -18,12 +18,16 @@ public sealed record AuditEvent
 
     /// <summary>
     /// The caller's project, when its token names one the caller owns. <see langword="null"/> when it names
-    /// none — an anonymous caller, or a token refused before its claim could be proved — so the trail is
-    /// still reachable by the actor that asked.
+    /// none — a token refused before its claim could be proved — so the row is still recorded under the
+    /// actor rather than dropped. An unauthenticated caller writes no row at all: it is challenged `401`
+    /// before any decision, so the trail never holds an anonymous attempt (ADR-0034).
     /// </summary>
     public long? ProjectId { get; init; }
 
-    /// <summary>The authenticated actor that asked, or <see langword="null"/> when the caller was anonymous.</summary>
+    /// <summary>
+    /// The authenticated actor that asked. Nullable because it is a contract field, but every writer today
+    /// is reachable only with an authenticated principal (ADR-0034).
+    /// </summary>
     public required string? ActorId { get; init; }
 
     /// <summary>The capability the action required, or <see langword="null"/> when no policy was mapped.</summary>
