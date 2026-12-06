@@ -313,7 +313,7 @@ public sealed class PostgresCommandDeliveryStore(
             .OrderByDescending(d => d.LeaseEpoch)
             .FirstOrDefaultAsync(cancellationToken);
 
-        return new CommandInspection(command.ToDomain(), delivery?.ToDomain());
+        return new CommandInspection(command.ToDomain(), delivery?.ToDomain(), command.Status);
     }
 
     public async Task<CommandListPage?> ListAsync(

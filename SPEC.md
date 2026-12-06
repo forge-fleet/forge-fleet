@@ -539,8 +539,10 @@ when one exists.** `GET /v1/agent-runs/{id}/commands` returns the commands submi
 oldest sequence first, filtered by `status` and paged by the per-run command `sequence` — the same dense,
 unique cursor the event history uses ([ADR-0032](docs/adr/0032-run-list-cursor-paging.md)). No
 `command_deliveries` row is written until a worker is first handed a command, so a list reading only
-deliveries would omit every command not yet pulled: a never-pulled command reports `Accepted`, taken from
-its `commands` row, and after a pull the same command reports `Delivered` with the epoch that produced it
+deliveries would omit every command not yet pulled: an accepted command that has not been pulled reports
+`Accepted`, and one refused at submit reports the status its `commands` row was written with, because that
+row is the only record of the decision; after a pull the same command reports `Delivered` with the epoch
+that produced it
 ([ADR-0022](docs/adr/0022-command-delivery-pull.md), [ADR-0036](docs/adr/0036-command-list-delivery-status.md)).
 The response is a summary — identity, type, mode, the delivery status, and its epoch — not the delivery row
 or the command payload. The read is project-scoped like inspection, so another project's run is `404`, and

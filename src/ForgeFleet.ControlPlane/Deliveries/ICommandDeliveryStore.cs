@@ -5,9 +5,11 @@ namespace ForgeFleet.ControlPlane.Deliveries;
 /// <summary>
 /// The persistence boundary for command delivery. Operation-shaped like
 /// <see cref="ForgeFleet.ControlPlane.Leases.ILeaseStore"/>: a pull and an acknowledgement are each one call, because a
-/// caller composing several calls cannot make them atomic across processes. Every operation is
-/// epoch-fenced, so a worker that no longer holds the run can neither read its commands nor report on
-/// them. SPEC §16.4, §11.3, ADR-0011, ADR-0022.
+/// caller composing several calls cannot make them atomic across processes. The worker operations
+/// (<see cref="PullAsync"/>, <see cref="AcknowledgeAsync"/>) are epoch-fenced, so a worker that no longer
+/// holds the run can neither read its commands nor report on them; the operator reads
+/// (<see cref="FindCommandAsync"/>, <see cref="ListAsync"/>) are project-scoped instead and take no
+/// epoch. SPEC §16.4, §11.3, §12.3, ADR-0011, ADR-0022, ADR-0030.
 /// </summary>
 public interface ICommandDeliveryStore
 {
