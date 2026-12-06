@@ -19,6 +19,11 @@ using Microsoft.Extensions.Options;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddLocalSettingsFile();
 
+// Results.Problem writes through IProblemDetailsService, and several endpoints answer with a problem body.
+// Registering it explicitly makes that writer the host's rather than an implicit default, so a test that
+// boots a bare context supplies the same one. SPEC §12.3.
+builder.Services.AddProblemDetails();
+
 // The SPEC §12.3 examples use string enum values ("Steer", "Accepted"); without this converter
 // System.Text.Json would only accept numbers, so the documented wire shape would fail.
 builder.Services.ConfigureHttpJsonOptions(options =>
