@@ -4,6 +4,12 @@ namespace ForgeFleet.Contracts.Events;
 /// Stable event names emitted by the platform. Clients and tests match on these strings,
 /// so they are treated as a contract and changed deliberately. SPEC §16.11.
 /// </summary>
+/// <remarks>
+/// The set lives in code, not a lookup table, so a name outside it is a compile error rather than a row
+/// somebody inserted, and a consumer can switch exhaustively on the value the API returns. A database
+/// of names would also make SPEC §27 impossible to verify from the tree. ADR-0023, AGENTS.md
+/// "Working with the database".
+/// </remarks>
 public static class AgentEventNames
 {
     public const string RunStarted = nameof(RunStarted);
