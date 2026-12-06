@@ -83,33 +83,13 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         await ExpireLapsedLeasesAsync(now, cancellationToken);
 
-        // A run past its deadline is not offered: the reconciler is about to end it, and a worker handed
-        // an already-expired run would start work the platform must then stop. SKIP LOCKED is what
-        // separates two racing claims: the second one skips the run the first holds and, when that was
-        // the only run, finds nothing instead of serving it twice.
-        var candidates = await db.AgentRuns
-            .FromSql($"""
-                SELECT r.* FROM control_plane.agent_runs r
-                WHERE r."State" = {AgentRunState.Pending.ToString()}
-                  AND r."Deadline" > {now}
-                  AND NOT EXISTS (
-                      SELECT 1 FROM control_plane.leases l
-                      WHERE l."RunId" = r."RunId" AND l."EndedAt" IS NULL)
-                ORDER BY r."CreatedAt", r."RunId"
-                LIMIT 1
-                FOR UPDATE OF r SKIP LOCKED
-                """)
-            // Materialized rather than composed: EF wraps a further operator in a subquery, and a
-            // locking clause is only legal at the top level of the statement.
-            .ToListAsync(cancellationToken);
-
-        if (candidates.Count == 0)
+        var candidate = await NextClaimableRunAsync(now, cancellationToken);
+        if (candidate is null)
         {
             await transaction.CommitAsync(cancellationToken);
             return LeaseClaim.Nothing;
         }
 
-        var candidate = candidates[0];
         var run = candidate.ToDomain();
 
         if (!run.TryTransition(AgentRunState.Starting, now))
@@ -136,44 +116,8 @@ public sealed class PostgresLeaseStore : ILeaseStore
         candidate.State = run.State;
         candidate.Version = run.Version;
         candidate.LeaseEpoch = lease.LeaseEpoch;
-        db.Leases.Add(lease);
 
-        // The grant and the transition it caused are one fact, so they share a commit with the
-        // event that announces them. The run row is locked here, and command submissions take the
-        // same lock, so a submission cannot race this claim for the run's sequence. Another lease
-        // operation appending in its own transaction can still collide, so a lost sequence remains an
-        // ordinary retry. SPEC §16.4 step 1, ADR-0023.
-        var eventSequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
-        AgentEventLog.Append(
-            db,
-            candidate.RunId,
-            eventSequence,
-            AgentEventNames.RunLeased,
-            AgentEventSource.Observed,
-            now,
-            new
-            {
-                runId = candidate.RunId,
-                attemptId = candidate.AttemptId,
-                workerId,
-                leaseId = lease.LeaseId,
-                leaseEpoch = lease.LeaseEpoch,
-                state = run.State.ToString(),
-                version = run.Version,
-                expiresAt = lease.ExpiresAt,
-            });
-
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-        }
-        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
-        {
-            await transaction.RollbackAsync(cancellationToken);
-            db.ChangeTracker.Clear();
-            throw;
-        }
+        await SaveLeaseAndAnnounceAsync(candidate, lease, run, workerId, now, transaction, cancellationToken);
 
         if (gateway is DisabledLifecycleGatewayClient)
         {
@@ -255,6 +199,93 @@ public sealed class PostgresLeaseStore : ILeaseStore
             credential.MaxConcurrentRequests,
             credential.InputTokenLimit,
             credential.OutputTokenLimit);
+    }
+
+    /// <summary>
+    /// The one run this claim may take, locked against a competing claim, or <see langword="null"/> when
+    /// none is runnable. A run past its deadline is not offered: the reconciler is about to end it, and a
+    /// worker handed an expired run would start work the platform must then stop.
+    /// </summary>
+    /// <remarks>
+    /// <c>SKIP LOCKED</c> is what separates two racing claims: the second skips the run the first holds
+    /// and, when that was the only run, finds nothing instead of serving it twice. The query is
+    /// materialized rather than composed, because EF wraps a further operator in a subquery and a locking
+    /// clause is only legal at the top level of the statement. SPEC §11.3.
+    /// </remarks>
+    private async Task<AgentRunRecord?> NextClaimableRunAsync(
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var candidates = await db.AgentRuns
+            .FromSql($"""
+                SELECT r.* FROM control_plane.agent_runs r
+                WHERE r."State" = {AgentRunState.Pending.ToString()}
+                  AND r."Deadline" > {now}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM control_plane.leases l
+                      WHERE l."RunId" = r."RunId" AND l."EndedAt" IS NULL)
+                ORDER BY r."CreatedAt", r."RunId"
+                LIMIT 1
+                FOR UPDATE OF r SKIP LOCKED
+                """)
+            .ToListAsync(cancellationToken);
+
+        return candidates.Count == 0 ? null : candidates[0];
+    }
+
+    /// <summary>
+    /// Persists the lease and the transition, then writes the <c>RunLeased</c> event that announces
+    /// them, and commits both as one fact. The lease is saved first so the identity column has assigned
+    /// <c>LeaseId</c> and the event names the id the worker is actually granted, not EF's pre-insert
+    /// placeholder; the transaction stays open across both saves, so the lease and its event remain a
+    /// single commit. SPEC §16.4 step 1, ADR-0023.
+    /// </summary>
+    private async Task SaveLeaseAndAnnounceAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        AgentRun run,
+        string workerId,
+        DateTimeOffset now,
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        db.Leases.Add(lease);
+        await db.SaveChangesAsync(cancellationToken);
+
+        // The run row is locked here, and command submissions take the same lock, so a submission
+        // cannot race this claim for the run's sequence. Another lease operation appending in its own
+        // transaction can still collide, so a lost sequence remains an ordinary retry. ADR-0023.
+        var eventSequence = await AgentEventLog.NextSequenceAsync(db, candidate.RunId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            candidate.RunId,
+            eventSequence,
+            AgentEventNames.RunLeased,
+            AgentEventSource.Observed,
+            now,
+            new
+            {
+                runId = candidate.RunId,
+                attemptId = candidate.AttemptId,
+                workerId,
+                leaseId = lease.LeaseId,
+                leaseEpoch = lease.LeaseEpoch,
+                state = run.State.ToString(),
+                version = run.Version,
+                expiresAt = lease.ExpiresAt,
+            });
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (AgentEventLog.IsSequenceCollision(ex))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            throw;
+        }
     }
 
     private async Task<LeaseClaim.GatewayFailure> GatewayFailureAsync(

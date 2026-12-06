@@ -1,6 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
-using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
@@ -165,6 +165,12 @@ Now,
         var leased = await verify.AgentEvents.Where(e => e.Type == "RunLeased").ToListAsync();
         var only = Assert.Single(leased);
         Assert.Equal(1, only.RunId);
+
+        // The payload names the lease the worker was granted, not the placeholder the entity held
+        // before insert: the id is drawn from the sequence before the event is written. ADR-0023.
+        var payload = JsonElement.Parse(only.PayloadJson!);
+        Assert.Equal(granted.Lease.LeaseId, payload.GetProperty("leaseId").GetInt64());
+        Assert.NotEqual(0, payload.GetProperty("leaseId").GetInt64());
     }
 
     [Fact]
@@ -372,7 +378,8 @@ Now,
         var beat = await store.HeartbeatAsync("worker-a", granted.LeaseId, granted.LeaseEpoch, later, default);
 
         Assert.Equal(LeaseFence.Accepted, beat.Fence);
-        Assert.Equal(later.AddSeconds(60), beat.Lease!.ExpiresAt);
+        Assert.NotNull(beat.Lease);
+        Assert.Equal(later.AddSeconds(60), beat.Lease.ExpiresAt);
         Assert.Equal(later, beat.Lease.HeartbeatAt);
         Assert.Equal(granted.LeaseEpoch, beat.Lease.LeaseEpoch);
 

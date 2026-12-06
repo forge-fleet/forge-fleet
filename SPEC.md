@@ -453,7 +453,7 @@ Response `202 Accepted`:
 
 ```json
 {
-  "commandId": "cmd-103",
+  "commandId": 103,
   "runId": 42,
   "status": "Accepted",
   "sequence": 8
