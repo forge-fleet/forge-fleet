@@ -91,9 +91,11 @@ public sealed class ControlPlaneFactory(
                 services.AddSingleton(commandPolicy);
             }
 
-            // Production registers no scheme at all (ADR-0003), so a test that boots it must not add one:
-            // that absence is the condition the 401-vs-500 behaviour depends on.
-            if (environment == "Production")
+            // No scheme is registered outside Development (ADR-0003), so a test booting that environment must
+            // not add one: the absence is the condition the 401-vs-500 behaviour depends on. This is
+            // Program's own predicate, so the factory and the host cannot disagree about which environments
+            // have a scheme.
+            if (!string.Equals(environment, Environments.Development, StringComparison.OrdinalIgnoreCase))
             {
                 services.RemoveAll<IAuthenticationSchemeProvider>();
                 services.RemoveAll<IAuthenticationService>();
