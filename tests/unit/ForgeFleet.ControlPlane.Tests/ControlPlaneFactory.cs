@@ -22,7 +22,8 @@ public sealed class ControlPlaneFactory(
     IReadOnlyDictionary<string, string?>? extraSettings = null,
     long? project = null,
     string? projectOwner = null,
-    bool seedProject = true)
+    bool seedProject = true,
+    IReadOnlyList<string>? extraProjectClaims = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -90,7 +91,11 @@ public sealed class ControlPlaneFactory(
                     options =>
                     {
                         options.Subject = subject;
-                        options.Project = Project;
+                        // The primary project is the one this factory proves ownership of; any extra
+                        // claims model an ambiguous token, so a test can exercise that refusal.
+                        options.Projects = Project is null
+                            ? extraProjectClaims ?? []
+                            : [Project, .. extraProjectClaims ?? []];
                     });
             }
             else
