@@ -422,7 +422,13 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             context.Command.WithSequence(context.NextSequence),
             context.Result,
             context.NextSequence);
+
         db.Commands.Add(record);
+
+        // Save the command before writing its events, so the identity column has assigned CommandId and
+        // the events name the real id rather than EF's pre-insert placeholder. The transaction is still
+        // open, so the command and its events remain one commit. ADR-0023.
+        await db.SaveChangesAsync(cancellationToken);
 
         await AppendSubmissionEventsAsync(
             context.Command,
@@ -671,13 +677,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        // The id is the database's to assign, and it must be known before the event row is written in
-        // the same transaction, so it is drawn from the identity sequence up front rather than left for
-        // the insert to fill in after the event has already referenced a value. SPEC §10, ADR-0030.
-        var runId = await NextRunIdAsync(cancellationToken);
-
         var agentRun = AgentRun.Create(
-            runId,
+            AgentRun.UnassignedId,
             run.ProjectId,
             run.TaskId,
             run.AgentId,
@@ -687,14 +688,17 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         var record = AgentRunRecord.FromDomain(agentRun, run.IdempotencyKey);
 
+        // The id is the database's to assign. Save the run first so the identity column has filled
+        // RunId, then write the started event in the same open transaction against the real id: an
+        // event that referenced the pre-insert placeholder would record an id no run has. ADR-0023.
         db.AgentRuns.Add(record);
-        record.RunId = runId;
+        await db.SaveChangesAsync(cancellationToken);
 
         // The started event is the run's first event and belongs to the same transaction as the row,
         // so a crash cannot leave a run no consumer will ever see announced. SPEC §16.4 step 1.
         AgentEventLog.Append(
             db,
-            agentRun.RunId,
+            record.RunId,
             1,
             AgentEventNames.RunStarted,
             // Creation is the platform observing its own decision, not an agent's report.
@@ -702,7 +706,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             run.CreatedAt,
             new
             {
-                runId = agentRun.RunId,
+                runId = record.RunId,
                 taskId = agentRun.TaskId,
                 agentId = agentRun.AgentId,
                 attemptId = agentRun.AttemptId,
@@ -800,16 +804,6 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             ? new CreateRunResult.Conflicted(CreateRunConflictReason.ReplayOfExpiredRun)
             : new CreateRunResult.Replayed(existing.ToDomain());
     }
-
-    /// <summary>
-    /// Next value of the run identity sequence. Read from the sequence rather than the table so a
-    /// concurrent create cannot pick the same number, and reserved before the insert so the event row
-    /// written with the run references a value that exists.
-    /// </summary>
-    private async Task<long> NextRunIdAsync(CancellationToken cancellationToken) =>
-        await db.Database
-            .SqlQuery<long>($"SELECT nextval(pg_get_serial_sequence('control_plane.agent_runs', 'RunId')) AS \"Value\"")
-            .SingleAsync(cancellationToken);
 
     /// <summary>
     /// The next sequence for this run: one past the highest command already written. Reading the

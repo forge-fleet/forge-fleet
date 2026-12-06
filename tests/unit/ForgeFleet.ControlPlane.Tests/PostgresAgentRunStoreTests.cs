@@ -1,9 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeFleet.ControlPlane.Tests;
@@ -679,6 +679,31 @@ Now,
         Assert.Equal(Contracts.Events.AgentEventNames.RunStarted, started.Type);
         Assert.Equal(1, started.Sequence);
         Assert.Equal(Contracts.Events.AgentEventSource.Observed, started.Source);
+
+        // The event names the run id the row actually has, not EF's pre-insert placeholder. ADR-0023.
+        var payload = JsonElement.Parse(started.PayloadJson!);
+        Assert.Equal(created.Run.RunId, payload.GetProperty("runId").GetInt64());
+        Assert.NotEqual(0, payload.GetProperty("runId").GetInt64());
+    }
+
+    [Fact]
+    public async Task Submit_CommandEvents_CarryThePersistedCommandId_NotAPlaceholder()
+    {
+        // The command id is a database identity, so an event written before the insert would record 0.
+        // It is drawn from the sequence up front, so CommandAccepted names the id inspection returns.
+        // ADR-0023.
+        var store = await CreateStoreAsync();
+        await SeedRunningRunAsync(await fixture.CreateDbContextAsync());
+
+        var submission = await store.SubmitAsync(Command(AgentCommandType.Steer, 2), _projectId, Now, default);
+        var acceptance = Assert.IsType<CommandAcceptance>(submission.Acceptance);
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        var accepted = await verify.AgentEvents.SingleAsync(e => e.Type == Contracts.Events.AgentEventNames.CommandAccepted);
+
+        var payload = JsonElement.Parse(accepted.PayloadJson!);
+        Assert.Equal(acceptance.CommandId, payload.GetProperty("commandId").GetInt64());
+        Assert.NotEqual(0, payload.GetProperty("commandId").GetInt64());
     }
 
     [Fact]

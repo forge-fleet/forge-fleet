@@ -5,6 +5,9 @@ namespace ForgeFleet.Contracts.Lifecycle;
 /// </summary>
 public sealed class AgentRun
 {
+    /// <summary>The value a run carries before the database assigns its identity.</summary>
+    public const long UnassignedId = 0;
+
     public required long RunId { get; init; }
 
     /// <summary>
@@ -79,6 +82,11 @@ public sealed class AgentRun
     /// bounded lifetime, so a run that is born expired is a caller bug rather than a state.
     /// SPEC §3.
     /// </exception>
+    /// <param name="runId">
+    /// The run id, or <c>0</c> for a run the database will number on insert. A non-zero id is a caller
+    /// that already knows it; zero is the one permitted "not yet assigned" value, named by
+    /// <see cref="UnassignedId"/> so it is not a bare magic number at the call site.
+    /// </param>
     public static AgentRun Create(
         long runId,
         long projectId,
@@ -88,7 +96,7 @@ public sealed class AgentRun
         DateTimeOffset deadline,
         DateTimeOffset createdAt)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
+        ArgumentOutOfRangeException.ThrowIfNegative(runId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(projectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
