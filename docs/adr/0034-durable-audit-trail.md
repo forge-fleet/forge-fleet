@@ -56,6 +56,12 @@ is which.
   save that fails rolls the audit row back with the change, so an attempted mutation that never landed
   leaves no row claiming it was permitted.
 
+If the refusal row cannot be written — a database error, or the server-side bound firing — the write's
+exception escapes and the request answers `500` with no `AuditEvent`, not a `403` with no record. That is
+deliberate and **fail-closed**: the refusal half of `LC-08` is "`403` **and** a row", so a `403` whose row
+could not be stored would be the very gap this ADR closes. The two outcomes are ranked — the row is
+required, so failing to write it fails the request rather than silently dropping the record.
+
 The staged allowance is per request, not on a singleton. A singleton would be shared by every in-flight
 request on the instance, which is the in-process state [AGENTS.md](../../AGENTS.md) forbids.
 

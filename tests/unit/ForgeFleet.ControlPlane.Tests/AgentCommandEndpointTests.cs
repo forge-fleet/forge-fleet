@@ -194,6 +194,17 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal("CapabilityPolicyMissing", problem!["reason"]!.GetValue<string>());
 
+        // The refusal is a capability decision, so it leaves the one audit row — read back from the
+        // unmapped host so the row it wrote is the one asserted. LC-08, ADR-0034.
+        await using (var auditScope = unmappedFactory.Services.CreateAsyncScope())
+        {
+            var auditDb = auditScope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var row = Assert.Single(await auditDb.AuditEvents.Where(e => e.RunId == RunId).ToListAsync());
+            Assert.Equal(ForgeFleet.Contracts.Audit.AuditDecision.Refused, row.Decision);
+            Assert.Equal(ForgeFleet.Contracts.Audit.AuditDecisionReason.CapabilityPolicyMissing, row.Reason);
+            Assert.Null(row.Capability);
+        }
+
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
         Assert.Empty(await db.Commands.Where(c => c.RunId == RunId).ToListAsync());
