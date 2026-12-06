@@ -61,6 +61,12 @@ Reading is the expensive phase, so read in this order and stop when the design i
 | The code the change touches | Never plan against a file you have not opened |
 | `gh issue list --state all` | What was already built, so you do not re-file a closed issue |
 
+Read those six sources **once each**, and stop. A whole `ADR index` is one read, not four
+`sed` ranges; a SPEC section is one `sed -n` of its range. Do not read a sibling issue to
+"understand the area" — a ticket you are not filing is a different task, and four of them is how a
+planning session spends its context before writing one issue. The eight-file stop condition in
+[AGENTS.md](../../../AGENTS.md) applies here too.
+
 Then answer, in one sentence each, before writing a ticket:
 
 - **Who is the user, and what do they want?** Pick one role from [SPEC §9][9-roles-and-authorization]
