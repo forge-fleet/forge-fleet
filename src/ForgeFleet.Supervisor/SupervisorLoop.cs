@@ -32,6 +32,10 @@ public sealed class SupervisorLoop(
     {
         await RegisterAtStartupAsync(stoppingToken);
 
+        // Due at once, so the loop checks the registration before its first claim rather than trusting the startup
+        // answer for a whole interval. A registration heartbeat is independent of holding a lease: an idle Supervisor
+        // must stay ready to be offered one. ADR-0025.
+        var nextRegistrationBeat = timeProvider.GetUtcNow();
         WorkerLease? held = null;
         var cursor = 0L;
 
@@ -39,6 +43,23 @@ public sealed class SupervisorLoop(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
+                if (timeProvider.GetUtcNow() >= nextRegistrationBeat)
+                {
+                    var beat = await BeatRegistrationAsync(stoppingToken);
+                    if (beat is RegistrationBeatOutcome.Draining)
+                    {
+                        break;
+                    }
+
+                    if (beat is RegistrationBeatOutcome.Unavailable)
+                    {
+                        await DelayAsync(options.PollInterval, stoppingToken);
+                        continue;
+                    }
+
+                    nextRegistrationBeat = timeProvider.GetUtcNow() + options.HeartbeatInterval;
+                }
+
                 if (held is null)
                 {
                     held = await TryClaimAsync(stoppingToken);
@@ -88,6 +109,43 @@ public sealed class SupervisorLoop(
             throw new InvalidOperationException(
                 $"Supervisor '{options.WorkerId}' could not register with the Control Plane ({registration.Outcome}, {registration.State}), so it must not start and pretend to take work (SPEC §19 LC-09).");
         }
+    }
+
+    /// <summary>
+    /// Sends one registration heartbeat and reports whether the Supervisor should keep running. A beat the platform does
+    /// not confirm is re-registered once; if that also fails, the caller waits rather than taking work on an unconfirmed
+    /// identity. A <c>Draining</c> answer ends the loop, and an <c>Unready</c> verdict stops claiming without letting the
+    /// Supervisor re-register itself ready. SPEC §19, ADR-0025.
+    /// </summary>
+    private async Task<RegistrationBeatOutcome> BeatRegistrationAsync(CancellationToken stoppingToken)
+    {
+        var state = await workers.HeartbeatAsync(stoppingToken);
+
+        if (state is null)
+        {
+            var reRegistered = await workers.RegisterAsync(WorkerState.Ready, stoppingToken);
+            if (!reRegistered.CanClaim)
+            {
+                logger.LogWarning("Registration heartbeat and re-registration did not confirm readiness; taking no new work.");
+                return RegistrationBeatOutcome.Unavailable;
+            }
+
+            state = WorkerState.Ready;
+        }
+
+        if (state is WorkerState.Draining)
+        {
+            logger.LogInformation("Control Plane assigned Draining; stopping after releasing any lease.");
+            return RegistrationBeatOutcome.Draining;
+        }
+
+        if (state is WorkerState.Unready)
+        {
+            logger.LogWarning("Control Plane marked this Supervisor Unready; taking no new work. SPEC §16.3, ADR-0025.");
+            return RegistrationBeatOutcome.Unavailable;
+        }
+
+        return RegistrationBeatOutcome.Ready;
     }
 
     /// <summary>

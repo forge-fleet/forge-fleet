@@ -37,6 +37,9 @@ public sealed class AgentSupervisor(
             // revision rather than a number invented here. SPEC §16.6 leaves resume to a later change.
             RequirementsRevision = 1,
             Instruction = null,
+            // The attempt-scoped credential the lease carried, if any. The adapter presents it to the Gateway; it is
+            // never the provider key. LLM-01.
+            AttemptToken = assignment.AttemptToken,
         };
 
         RuntimeSession session;
@@ -110,14 +113,21 @@ public sealed class AgentSupervisor(
         };
     }
 
-    public Task StopAsync(string runId, CancellationToken cancellationToken)
+    public async Task StopAsync(string runId, CancellationToken cancellationToken)
     {
+        string? sessionId;
         lock (_gate)
         {
-            _sessions.Remove(runId);
+            if (!_sessions.Remove(runId, out sessionId))
+            {
+                return;
+            }
         }
 
-        return Task.CompletedTask;
+        // Tell the adapter, not just this dictionary: otherwise a refused report or a lost lease leaves an orphan
+        // session running. The interface has a stop operation precisely so a real adapter can honour this contract.
+        // SPEC §16.7.
+        await runtime.StopSessionAsync(sessionId, cancellationToken);
     }
 
     private async Task<CommandApplication> SteerAsync(

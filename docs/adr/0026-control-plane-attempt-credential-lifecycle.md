@@ -269,6 +269,8 @@ without a second Gateway call.
   refusal rather than a silent clamp. `RevokingTheOrdinaryScope_LeavesTheFinalizationCredentialUsable` and
   `RevokingWithoutAScope_WithdrawsBothCredentials` pin the scope semantics the transitions rely on.
 
-What these tests do not prove: that a Worker injects either token into a runtime, because no adapter
-exists; that a real Kubernetes workload ever holds one; and mutual TLS or attestation on the Control
-Plane → Gateway channel, which remains open in [§25](../../SPEC.md#25-open-decisions-and-adr-backlog).
+What these tests do not prove: that a real container runs with one of these tokens, or that the Supervisor forwards it
+to a real engine — [ADR-0029](0029-supervisor-fake-runtime-adapter.md) forwards the attempt token into the fake adapter,
+but no Copilot adapter exists, so the token's use against the Gateway is unverified; that a real Kubernetes workload
+ever holds one; and mutual TLS or attestation on the Control Plane → Gateway channel, which remains open in
+[§25](../../SPEC.md#25-open-decisions-and-adr-backlog).

@@ -54,12 +54,16 @@ public sealed class FakeAgentRuntime : IAgentRuntime
     /// <summary>The abort results this adapter returned, so a test can prove none claims billing stopped.</summary>
     public List<RuntimeAbort> Aborts { get; } = [];
 
+    /// <summary>The task each session was started with, so a test can prove the attempt token reached the adapter.</summary>
+    public List<AgentTask> StartedTasks { get; } = [];
+
     public Task<RuntimeSession> StartAsync(AgentTask task, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(task);
 
         lock (_gate)
         {
+            StartedTasks.Add(task);
             var sessionId = $"fake-session-{++_nextSession}";
             _sessions[sessionId] = AgentRunState.Running;
             _events[sessionId] = Channel.CreateUnbounded<RuntimeEvent>();
@@ -172,8 +176,7 @@ public sealed class FakeAgentRuntime : IAgentRuntime
         }
     }
 
-    /// <summary>Ends a session so a later steer or status sees it gone. Used by the host's stop path.</summary>
-    public void EndSession(string sessionId)
+    public Task StopSessionAsync(string sessionId, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
@@ -182,6 +185,21 @@ public sealed class FakeAgentRuntime : IAgentRuntime
             {
                 channel.Writer.TryComplete();
             }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Whether a session is still open. A test asserts this is false after the host stops a run, which is the evidence
+    /// that the stop path reaches the adapter rather than only the Supervisor's own dictionary (S2365: a method, since
+    /// it observes live state).
+    /// </summary>
+    public bool HasSession(string sessionId)
+    {
+        lock (_gate)
+        {
+            return _sessions.ContainsKey(sessionId);
         }
     }
 }

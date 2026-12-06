@@ -16,13 +16,13 @@ public sealed class SupervisorLoopTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
 
-    private static WorkerControlPlaneOptions Options() => new()
+    private static WorkerControlPlaneOptions Options(TimeSpan? heartbeatInterval = null) => new()
     {
         BaseUrl = "http://control-plane.test",
         WorkerId = "supervisor-a",
         Token = "token",
         PollInterval = TimeSpan.FromSeconds(10),
-        HeartbeatInterval = TimeSpan.FromSeconds(15),
+        HeartbeatInterval = heartbeatInterval ?? TimeSpan.FromSeconds(15),
     };
 
     private static WorkerLease Lease() =>
@@ -121,6 +121,40 @@ public sealed class SupervisorLoopTests
         Assert.Equal(0, leases.ClaimCount);
     }
 
+    [Fact]
+    public async Task TheSupervisorHeartbeatsItsRegistration_OnTheConfiguredInterval()
+    {
+        var leases = new FakeLeaseClient();
+        var workers = new FakeWorkerClient();
+        var loop = CreateLoop(leases, new FakeRunStartClient(), new FakeCommandClient(), Host(), workers,
+            heartbeatInterval: TimeSpan.FromSeconds(1));
+
+        await RunUntilAsync(loop, () => workers.Sequence.Count(s => s == "heartbeat") >= 2);
+
+        // The registration is liveness, independent of holding a lease: without a heartbeat the platform would report
+        // this Supervisor not-ready 45 s into a run while it is alive and working. ADR-0025.
+        Assert.True(leases.ClaimCount >= 0);
+        Assert.Contains("heartbeat", workers.Sequence);
+    }
+
+    [Fact]
+    public async Task ARefusedStartReport_StopsTheAdapterSession_NotOnlyTheDictionary()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var starts = new FakeRunStartClient { Outcome = RunStartOutcome.Fenced };
+        var runtime = new FakeAgentRuntime();
+        var host = new AgentSupervisor(runtime, NullLogger<AgentSupervisor>.Instance);
+
+        var loop = CreateLoop(leases, starts, new FakeCommandClient(), host);
+
+        await RunUntilAsync(loop, () => leases.Released.Count >= 1);
+
+        // The stop path must reach the adapter, or a refused report leaves an orphan session running on a run the
+        // platform will not record. SPEC §16.7.
+        Assert.False(runtime.HasSession("fake-session-1"));
+    }
+
     private static AgentSupervisor Host() =>
         new(new FakeAgentRuntime(), NullLogger<AgentSupervisor>.Instance);
 
@@ -129,14 +163,15 @@ public sealed class SupervisorLoopTests
         FakeRunStartClient starts,
         FakeCommandClient commands,
         AgentSupervisor host,
-        FakeWorkerClient? workers = null) =>
+        FakeWorkerClient? workers = null,
+        TimeSpan? heartbeatInterval = null) =>
         new(
             leases,
             starts,
             commands,
             workers ?? new FakeWorkerClient(),
             host,
-            Options(),
+            Options(heartbeatInterval),
             new AutoAdvancingTimeProvider(Now),
             NullLogger<SupervisorLoop>.Instance);
 

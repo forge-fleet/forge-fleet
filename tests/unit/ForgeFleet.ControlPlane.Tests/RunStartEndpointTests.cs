@@ -3,7 +3,9 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace ForgeFleet.ControlPlane.Tests;
@@ -65,6 +67,34 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         Assert.Equal("Starting", await StateAsync(runId));
+    }
+
+    [Fact]
+    public async Task AReportForARunMovedOutOfStartingBeforeAnyStart_Is409_AndTheSupervisorDoesNotKeepIt()
+    {
+        var (runId, leaseId, epoch) = await ClaimRunAsync();
+
+        // The reconciler moves Starting -> Terminating on a deadline before any start report, and it never ends the
+        // lease, so the fence still passes. There is no StartedAt, so this is not a repeat of a real start: accepting it
+        // would let the Supervisor run an agent on a run the platform has already ended. SPEC §11.2, ADR-0027.
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var record = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+            var run = record.ToDomain();
+            Assert.True(run.TryTerminate(RunTerminationReason.Deadline, DateTimeOffset.UtcNow, TimeSpan.Zero));
+            record.State = run.State;
+            record.Version = run.Version;
+            record.TerminationReason = run.TerminationReason;
+            record.GraceExpiresAt = run.GraceExpiresAt;
+            await db.SaveChangesAsync();
+        }
+
+        var refused = await ReportAsync(runId, leaseId, epoch);
+
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var body = await refused.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("RunNotStartable", body!["reason"]!.GetValue<string>());
     }
 
     [Fact]

@@ -1,8 +1,8 @@
 namespace ForgeFleet.Contracts.Runtime;
 
 /// <summary>
-/// The task handed to a runtime adapter. Carries the current requirements revision and
-/// the attempt-scoped credential, never the upstream model key. SPEC §16.1, LLM-01.
+/// The task handed to a runtime adapter. Carries the current requirements revision and, when the platform issued one,
+/// the attempt-scoped credential — never the upstream model key. SPEC §16.1, LLM-01.
 /// </summary>
 public sealed record AgentTask
 {
@@ -24,6 +24,12 @@ public sealed record AgentTask
     /// that the agent is free to guess one (SPEC §16.1).
     /// </summary>
     public string? Instruction { get; init; }
+
+    /// <summary>
+    /// The opaque attempt-scoped token the adapter presents to the Gateway. It is not the provider key: a Supervisor
+    /// that forwarded the key would break LLM-01, so this field carries only what the platform minted for the attempt.
+    /// </summary>
+    public string? AttemptToken { get; init; }
 
     public string? CheckpointArtifactRef { get; init; }
 }

@@ -6,7 +6,7 @@
 | **Date**         | 2026-12-05                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | **Spec**         | [§11.2 AgentRun](../../SPEC.md#112-agentrun) · [§11.3 Leases and fencing](../../SPEC.md#113-leases-and-fencing) · [§11.4 Message trust](../../SPEC.md#114-message-trust) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.3 Steering modes](../../SPEC.md#163-steering-modes) · [§16.4 Delivery](../../SPEC.md#164-delivery-and-reconciliation) · [§16.7 Supervisor and runtime adapter](../../SPEC.md#167-agent-supervisor-and-runtime-adapter-net) · [§20.2 LC-02, LC-09](../../SPEC.md#202-lifecycle-lc) · [§25 Open decisions](../../SPEC.md#25-open-decisions-and-adr-backlog) |
 | **Related**      | [ADR index](README.md) · [ADR-0003](0003-development-jwt-authentication.md) auth · [ADR-0021](0021-lease-lifecycle-and-expiry.md) leases · [ADR-0022](0022-command-delivery-pull.md) command delivery · [ADR-0023](0023-durable-agent-event-log.md) event log · [ADR-0025](0025-worker-registration-and-readiness.md) worker readiness · [ADR-0028](0028-worker-workspace-reconciler.md) workspace |
-| **Verification** | [RuntimeCapabilityTests](../../tests/unit/ForgeFleet.Contracts.Tests/RuntimeCapabilityTests.cs) · [CommandDeliveryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CommandDeliveryTests.cs) · [FakeAgentRuntimeTests](../../tests/unit/ForgeFleet.Supervisor.Tests/FakeAgentRuntimeTests.cs) · [AgentSupervisorTests](../../tests/unit/ForgeFleet.Supervisor.Tests/AgentSupervisorTests.cs) · [SupervisorLoopTests](../../tests/unit/ForgeFleet.Supervisor.Tests/SupervisorLoopTests.cs) · [SupervisorAcceptanceTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/SupervisorAcceptanceTests.cs) · [RunStartEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/RunStartEndpointTests.cs) · [PostgresCommandDeliveryStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresCommandDeliveryStoreTests.cs) · [WorkerLoopTests](../../tests/unit/ForgeFleet.Worker.Tests/WorkerLoopTests.cs) |
+| **Verification** | [RuntimeCapabilityTests](../../tests/unit/ForgeFleet.Contracts.Tests/RuntimeCapabilityTests.cs) · [CommandDeliveryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CommandDeliveryTests.cs) · [FakeAgentRuntimeTests](../../tests/unit/ForgeFleet.Supervisor.Tests/FakeAgentRuntimeTests.cs) · [AgentSupervisorTests](../../tests/unit/ForgeFleet.Supervisor.Tests/AgentSupervisorTests.cs) · [SupervisorControlPlaneOptionsTests](../../tests/unit/ForgeFleet.Supervisor.Tests/SupervisorControlPlaneOptionsTests.cs) · [SupervisorLoopTests](../../tests/unit/ForgeFleet.Supervisor.Tests/SupervisorLoopTests.cs) · [SupervisorAcceptanceTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/SupervisorAcceptanceTests.cs) · [RunStartEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/RunStartEndpointTests.cs) · [PostgresCommandDeliveryStoreTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/PostgresCommandDeliveryStoreTests.cs) · [WorkerLoopTests](../../tests/unit/ForgeFleet.Worker.Tests/WorkerLoopTests.cs) |
 
 ## Context
 
@@ -55,8 +55,11 @@ transient in the other.
 
 ### The capability predicate is one function, and an unsupported mode is a refusal
 
-`RuntimeCapabilities.Supports(DeliveryMode)` is the single predicate the Supervisor and adapter both call. A mode
-outside the declared set is `false`, not a mapping onto a neighbour, so `Immediate` cannot silently become `Enqueue`.
+`RuntimeCapabilities.Supports(DeliveryMode)` is the one predicate that decides whether a mode is offered at all, and it
+is the predicate an adapter consults before accepting an instruction. The Supervisor passes the mode through unchanged
+rather than checking it, so the refusal is the adapter's to make and cannot become a silent substitution on the way:
+a mode outside the declared set is `false`, not a mapping onto a neighbour, so `Immediate` cannot silently become
+`Enqueue`.
 The fake adapter advertises `Queueing` only, which makes an `Immediate` steer a genuine refusal: `SteerAsync` returns
 `Rejected` with `RuntimeErrorCodes.UnsupportedDeliveryMode`, the queue log stays empty, the Supervisor reports
 `Failed`, and inspection shows `CommandFailed` with that code. [LC-02](../../SPEC.md#202-lifecycle-lc) passes on the
@@ -116,6 +119,14 @@ rather than a success that implies spend has ended.
   empty; a refused start report stops the session and releases the run; an unconfirmable registration stops the
   Supervisor before it claims.
 - `SupervisorAcceptanceTests`: claim → report → `Running`, then the reconciler ends it → `Finished`/`Lost`.
+- `SupervisorControlPlaneOptionsTests`: the Supervisor reads `Supervisor:ControlPlane` and not `Worker:ControlPlane`, so
+  the documented configuration starts the host. `SupervisorLoopTests.TheSupervisorHeartbeatsItsRegistration_OnTheConfiguredInterval`
+  proves the registration stays live past one interval.
+- `RunStartEndpointTests.AReportForARunMovedOutOfStartingBeforeAnyStart_Is409_...`: a repeat is accepted only when the run
+  has a `StartedAt`; a run the reconciler moved out of `Starting` before any start is refused rather than reported
+  running.
+- `AgentSupervisorTests.TheAttemptToken_ReachesTheAdapter_...` and `Stop_EndsTheAdapterSession_...`: the attempt-scoped
+  token reaches the adapter, and stopping a run ends the adapter session rather than only the Supervisor's dictionary.
 - `RunStartEndpointTests`: the report moves the run, a repeat is idempotent, a stale epoch is `409`, a body without the
   epoch is `400`.
 - `PostgresCommandDeliveryStoreTests`: a delivery failed with a permanent code is not redelivered, a transient one is.
