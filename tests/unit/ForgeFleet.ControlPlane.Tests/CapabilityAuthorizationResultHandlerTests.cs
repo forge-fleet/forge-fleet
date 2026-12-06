@@ -10,9 +10,12 @@ using Microsoft.Extensions.Options;
 namespace ForgeFleet.ControlPlane.Tests;
 
 /// <summary>
-/// The result handler that decorates a capability refusal. It is unit-tested rather than booted through the
-/// host because the branch under test only exists outside Development, where no authentication scheme is
-/// registered (ADR-0003); the test factory always supplies one, so an HTTP test could never reach it.
+/// The result handler that renders a capability refusal and the no-scheme challenge. It is unit-tested
+/// because it must be driven with an exact <see cref="PolicyAuthorizationResult"/> and a scheme provider
+/// that has no default challenge scheme — the branch a host reaches only in an environment with no
+/// authentication registered (ADR-0003). The same branch is also reached end to end by
+/// <c>WorkerListEndpointTests.List_AnonymousOutsideDevelopment_Is401_NotA500_BecauseNoSchemeIsRegistered</c>,
+/// which boots the host in Production; these tests pin the handler's two outcomes directly.
 /// </summary>
 public sealed class CapabilityAuthorizationResultHandlerTests
 {
@@ -24,8 +27,9 @@ public sealed class CapabilityAuthorizationResultHandlerTests
         PolicyAuthorizationResult result,
         IAuthenticationSchemeProvider schemes)
     {
-        // Results.Problem writes through IProblemDetailsService, which the real host registers and a bare
-        // unit context must supply. The endpoint's own tests reach the same writer through HTTP.
+        // Results.Problem writes through IProblemDetailsService and logs through ILoggerFactory; a host
+        // supplies both, and a bare unit context must as well. The endpoint's tests reach the same writer
+        // over HTTP.
         var services = new ServiceCollection().AddLogging().AddProblemDetails().BuildServiceProvider();
 
         var context = new DefaultHttpContext { RequestServices = services };

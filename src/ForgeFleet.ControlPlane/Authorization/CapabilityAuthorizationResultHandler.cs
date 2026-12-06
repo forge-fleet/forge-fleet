@@ -10,16 +10,18 @@ namespace ForgeFleet.ControlPlane.Authorization;
 /// answers a bare <c>403</c> with no body, so a client would lose the name it branches on.
 /// </summary>
 /// <remarks>
-/// This is the decoration, not the decision. The verdict is still the authorization pipeline's — the
-/// endpoint is marked <c>RequireAuthorization(policy)</c>, so the handler can never run for a caller the
-/// policy refused (ADR-0031, ADR-0033). Every outcome other than a capability refusal is left to the
-/// framework's handler, so an unrelated route is unaffected.
-/// <para>
-/// A challenge is the one exception: outside Development no authentication scheme is registered
-/// (ADR-0003), so the framework's challenge throws and would answer <c>500</c> where the API promises
-/// <c>401</c>. When there is no default challenge scheme to delegate to, this writes the <c>401</c>
-/// directly.
-/// </para>
+/// This renders the verdict; it cannot change it. The decision is the authorization pipeline's — the
+/// endpoint is marked <c>RequireAuthorization(policy)</c>, so the endpoint handler never runs for a caller
+/// the policy refused (ADR-0031, ADR-0033), and this class only writes the response that refusal earns.
+/// It handles exactly two outcomes:
+/// <list type="bullet">
+/// <item>a capability refusal, where the default <c>403</c> would name nothing;</item>
+/// <item>a challenge with no default challenge scheme to delegate to — outside Development none is
+/// registered (ADR-0003), so the framework's challenge would throw and answer <c>500</c> where the API
+/// promises <c>401</c>. With a scheme, the framework's challenge is used so <c>WWW-Authenticate</c> is
+/// still set.</item>
+/// </list>
+/// Any other outcome goes to the framework's handler unchanged.
 /// </remarks>
 public sealed class CapabilityAuthorizationResultHandler(IAuthenticationSchemeProvider schemes)
     : IAuthorizationMiddlewareResultHandler
@@ -36,16 +38,11 @@ public sealed class CapabilityAuthorizationResultHandler(IAuthenticationSchemePr
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(authorizeResult);
 
-        if (authorizeResult.Challenged)
+        if (authorizeResult.Challenged && await schemes.GetDefaultChallengeSchemeAsync() is null)
         {
-            // With a scheme the framework's challenge is the right answer (it sets WWW-Authenticate);
-            // without one it throws, so the 401 is written here rather than surfacing as a 500. SPEC §9.1.
-            if (await schemes.GetDefaultChallengeSchemeAsync() is not null)
-            {
-                await _default.HandleAsync(next, context, policy, authorizeResult);
-                return;
-            }
-
+            // No scheme outside Development (ADR-0003), so the framework's challenge would throw and answer
+            // 500 where the API promises 401. With a scheme, the default branch below keeps
+            // WWW-Authenticate. SPEC §9.1, §12.3.
             await Results.Problem(
                 title: "Authentication required",
                 detail: "This request needs an authenticated identity. Authentication is not configured yet (ADR-0003).",
