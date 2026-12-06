@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
+using ForgeFleet.ControlPlane.Audit;
 using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
@@ -177,6 +178,12 @@ if (builder.Configuration.GetValue($"{ReconcilerOptions.SectionName}:Enabled", t
 // run's cleanup is the Worker's, not the deadline reconciler's. SPEC §11.2, §16.8, LC-13, ADR-0028.
 builder.Services.AddScoped<IWorkspaceStore, PostgresWorkspaceStore>();
 
+// Every authorization decision is recorded, the allow as well as the refusal: a refusal commits on its
+// own because the handler it refused never ran, and an allow commits inside the handler's transaction
+// with the change it authorized. LC-08, SPEC §9.1, §10.
+builder.Services.AddScoped<IAuditStore, PostgresAuditStore>();
+builder.Services.AddScoped<IAuthorizationAudit, PostgresAuthorizationAudit>();
+
 var app = builder.Build();
 
 app.UseAuthentication();
@@ -196,6 +203,7 @@ app.MapRunStartEndpoints();
 app.MapCommandDeliveryEndpoints();
 app.MapAgentRunEventEndpoints();
 app.MapWorkspaceEndpoints();
+app.MapAuditEventEndpoints();
 
 app.InitializeDatabase();
 

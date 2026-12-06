@@ -1,4 +1,5 @@
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Audit;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
@@ -16,11 +17,18 @@ public interface IAgentRunStore
     /// The caller's project. The run is resolved in that project only, so a command for a run in another
     /// project is reported as <c>RunNotFound</c> rather than applied. SPEC §9.1, ADR-0030.
     /// </param>
+    /// <param name="allowance">
+    /// The capability verdict the authorization pipeline already reached for this request, when the route
+    /// is gated by a command capability. It is staged into the same transaction as the command, so an
+    /// allow that mutates state writes its audit row with the mutation and a failed mutation leaves no row
+    /// behind — the ADR-0023 discipline applied to a decision that has a change to join. LC-08.
+    /// </param>
     Task<CommandSubmission> SubmitAsync(
         AgentCommand command,
         long projectId,
         DateTimeOffset now,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        AuditAllowance? allowance = null);
 
     /// <summary>
     /// Persists a new run and its <c>RunStarted</c> event in one transaction, or reports why it could

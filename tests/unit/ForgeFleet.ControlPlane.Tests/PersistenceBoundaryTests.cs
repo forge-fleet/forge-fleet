@@ -22,6 +22,7 @@ public sealed class PersistenceBoundaryTests
     {
         typeof(IAgentRunStore),
         typeof(IProjectStore),
+        typeof(Audit.IAuditStore),
     };
 
     [Theory]
