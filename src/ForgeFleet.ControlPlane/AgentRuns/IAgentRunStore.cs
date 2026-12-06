@@ -1,5 +1,4 @@
 using ForgeFleet.Contracts.Lifecycle;
-using ForgeFleet.ControlPlane.Persistence;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
@@ -42,4 +41,12 @@ public interface IAgentRunStore
     /// <c>403</c> would confirm the id exists. SPEC §12.3, ADR-0030.
     /// </summary>
     Task<AgentRun?> FindAsync(long runId, long projectId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One page of the caller's project's runs, newest first, filtered and keyset-paged on run id. The
+    /// cursor is a run id, not an offset, so a run created while a caller is paging — which always
+    /// receives a larger id — can neither be skipped nor shift a row already returned. The project is
+    /// filtered in the query, so another project's runs are never on the page. SPEC §12.3, ADR-0032.
+    /// </summary>
+    Task<AgentRunPage> ListAsync(AgentRunListQuery query, CancellationToken cancellationToken);
 }
