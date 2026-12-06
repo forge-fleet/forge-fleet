@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -260,6 +261,84 @@ public sealed class AuditEndpointTests(PostgresFixture fixture)
         // The two trails are separate: B's page never shows A's allow, because the row is filed under the
         // project it belongs to. SPEC §12.3, ADR-0030.
         Assert.Single(await ReadAuditTrailAsync(clientB));
+    }
+
+    [Fact]
+    public async Task AnAuthorizedCommandToAnotherProjectsRun_Is404_AndUnaudited()
+    {
+        // The capability decision was `Allowed`, and an Allowed row must accompany a change. A 404 is a
+        // scoping answer, not an authorization refusal, so the store returns before any staging and the
+        // trail stays empty — the same `capability`-gate-only row this PR does not invent. LC-08, ADR-0030.
+        using var bootstrapA = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
+        using var bootstrapB = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-b", scoping: ProjectScopingOptions.NoClaim);
+
+        var projectA = await CreateProjectAsync(bootstrapA);
+        var projectB = await CreateProjectAsync(bootstrapB);
+
+        using var ownerA = FactoryFor(projectA, "owner-a");
+        using var clientA = ownerA.CreateClient();
+        var runId = await CreateRunningRunAsync(ownerA, clientA);
+
+        // B holds `kill`, so the capability gate passes and the store's project predicate is what refuses.
+        using var ownerB = FactoryFor(projectB, "owner-b");
+        using var clientB = ownerB.CreateClient();
+
+        var response = await PostRunCommandAsync(clientB, runId, new { type = "Kill", expectedRunVersion = 2 }, "kill-b");
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+
+        Assert.Empty(await ReadAuditTrailAsync(clientB));
+        Assert.Equal(2L, await RunVersionAsync(runId));
+    }
+
+    [Fact]
+    public void RefusalWrite_TakesNoCallerToken_SoTheSubjectCannotSuppressItsOwnRow()
+    {
+        // The one place an audit row could be deleted by the party it records: a caller that drops the
+        // connection carries RequestAborted, so a refusal written with that token would be cancellable by
+        // its own subject. The method signature is the guard — it takes no CancellationToken at all, and a
+        // reintroduced parameter fails here. LC-08.
+        var method = typeof(ControlPlane.Audit.IAuthorizationAudit).GetMethod(
+            nameof(ControlPlane.Audit.IAuthorizationAudit.RecordRefusalAsync));
+
+        Assert.NotNull(method);
+        Assert.DoesNotContain(method.GetParameters(), p => p.ParameterType == typeof(CancellationToken));
+    }
+
+    [Fact]
+    public async Task Refusal_IsWritten_ThroughTheRecorder_WhenNoHandlerRuns()
+    {
+        // Drives the recorder directly, exactly as the middleware calls it, so the row is committed on its
+        // own with no handler transaction in play. LC-08.
+        await using var seed = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(seed);
+
+        await using var db = await fixture.CreateDbContextAsync();
+        var recorder = new ControlPlane.Audit.PostgresAuthorizationAudit(
+            new ControlPlane.Audit.PostgresAuditStore(db),
+            new ControlPlane.Projects.PostgresProjectStore(db),
+            TimeProvider.System);
+
+        var user = new ClaimsPrincipal(new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.NameIdentifier, TestProjects.OwnerId),
+                new Claim("project", projectId.ToString(CultureInfo.InvariantCulture)),
+            ],
+            "test"));
+
+        await recorder.RecordRefusalAsync(
+            user,
+            "budget",
+            AuditDecisionReason.BudgetCapabilityRequired,
+            AuditTarget.ForRun(7));
+
+        await using var verify = await fixture.CreateDbContextAsync();
+        var row = Assert.Single(await verify.AuditEvents.ToListAsync());
+        Assert.Equal(AuditDecision.Refused, row.Decision);
+        Assert.Equal(projectId, row.ProjectId);
+        Assert.Equal(TestProjects.OwnerId, row.ActorId);
+        Assert.Equal(7, row.RunId);
     }
 
     [Fact]

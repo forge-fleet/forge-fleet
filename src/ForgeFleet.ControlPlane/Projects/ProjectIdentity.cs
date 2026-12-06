@@ -37,25 +37,19 @@ public static class ProjectIdentity
                 statusCode: StatusCodes.Status401Unauthorized));
         }
 
-        // More than one project in one token is ambiguous rather than "any of them": the run would be
-        // filed under whichever the server happened to pick. A person acting in two projects needs two
-        // tokens until a membership model exists (ADR-0030).
-        var claimed = user.FindAll(ClaimType).Select(c => c.Value).Distinct(StringComparer.Ordinal).ToList();
-        if (claimed.Count != 1 || string.IsNullOrWhiteSpace(claimed[0]))
+        var claimCount = ClaimCount(user);
+        if (claimCount == 0 || !TryParseClaim(user, out var projectId))
         {
             return new ProjectResolution.Refused(Forbidden(
-                claimed.Count == 0
-                    ? "The token names no project, so the run cannot be bound. Issue a token with a 'project' claim for a project you own (ADR-0030)."
-                    : "The token names more than one project, so the run cannot be bound to one. Issue a token with exactly one 'project' claim (ADR-0030)."));
-        }
-
-        // A claim is a string; the project id is an integer, so a non-numeric claim is simply not a
-        // project this caller owns. It answers the same 403 as an unknown id rather than a framework
-        // 400, so a malformed token reveals nothing about which shape would have worked. SPEC §9.1.
-        if (!long.TryParse(claimed[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var projectId))
-        {
-            return new ProjectResolution.Refused(Forbidden(
-                "The token's 'project' claim is not a project this caller owns. SPEC §9.1, §12.3."));
+                claimCount switch
+                {
+                    0 => "The token names no project, so the run cannot be bound. Issue a token with a 'project' claim for a project you own (ADR-0030).",
+                    > 1 => "The token names more than one project, so the run cannot be bound to one. Issue a token with exactly one 'project' claim (ADR-0030).",
+                    // A claim is a string; the project id is an integer, so a non-numeric claim is simply not a
+                    // project this caller owns. It answers the same 403 as an unknown id rather than a framework
+                    // 400, so a malformed token reveals nothing about which shape would have worked. SPEC §9.1.
+                    _ => "The token's 'project' claim is not a project this caller owns. SPEC §9.1, §12.3.",
+                }));
         }
 
         // The claim is proved before it is used: an actor can only act in a project it owns.
@@ -65,6 +59,36 @@ public static class ProjectIdentity
                 $"The token's project '{projectId}' does not exist or is not owned by this caller. SPEC §9.1, §12.3."))
             : new ProjectResolution.Resolved(project.ProjectId);
     }
+
+    /// <summary>
+    /// The single project id a token names, proved to be well-formed but not proved to be owned. Shared with
+    /// the audit writer, which records a refusal under the caller's project only when this resolves, so a
+    /// change to how a <c>project</c> claim is read reaches both callers. ADR-0030.
+    /// </summary>
+    /// <returns>
+    /// <see langword="false"/> when the token names no project, more than one, or a value that is not a
+    /// project id — the three cases <see cref="ResolveAsync"/> turns into a <c>403</c>.
+    /// </returns>
+    public static bool TryParseClaim(ClaimsPrincipal user, out long projectId)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        projectId = 0;
+        return ClaimCount(user) == 1
+            && long.TryParse(
+                user.FindAll(ClaimType).Select(c => c.Value).First().Trim(),
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out projectId);
+    }
+
+    /// <summary>
+    /// How many distinct project claims the token carries. More than one is ambiguous rather than "any of
+    /// them": the run would be filed under whichever the server happened to pick. A person acting in two
+    /// projects needs two tokens until a membership model exists (ADR-0030).
+    /// </summary>
+    private static int ClaimCount(ClaimsPrincipal user) =>
+        user.FindAll(ClaimType).Select(c => c.Value).Distinct(StringComparer.Ordinal).Count();
 
     private static IResult Forbidden(string detail) =>
         Results.Problem(

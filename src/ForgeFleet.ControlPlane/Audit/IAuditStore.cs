@@ -3,21 +3,14 @@ using ForgeFleet.Contracts.Audit;
 namespace ForgeFleet.ControlPlane.Audit;
 
 /// <summary>
-/// The write side of the audit trail. One store call per decision, so an allow that mutates state joins
-/// the handler's own transaction and a refusal — which has no handler to join — is its own unit of work.
-/// A getter plus a setter could not be atomic across processes; this is the single composition point the
-/// issue's acceptance criteria name. SPEC §9.1, §10, LC-08, ADR-0023.
+/// The write and read side of the audit trail. A refusal — which has no handler to join — is one call to
+/// <see cref="RecordAsync"/>, and an allow is staged inside the mutation's own transaction by
+/// <c>IAgentRunStore.SubmitAsync</c>, so neither is a middleware write followed by a second handler write.
+/// A getter plus a setter could not be atomic across processes; this is the composition point the issue's
+/// acceptance criteria name. SPEC §9.1, §10, LC-08, ADR-0023, ADR-0034.
 /// </summary>
 public interface IAuditStore
 {
-    /// <summary>
-    /// Stages the row in the caller's context without committing it. An allow that mutates state calls
-    /// this inside the same transaction as the mutation, so a failed mutation rolls the audit row back
-    /// with it — the [ADR-0023](../../../../docs/adr/0023-durable-agent-event-log.md) discipline. The
-    /// caller owns <c>SaveChanges</c> and the commit.
-    /// </summary>
-    void Stage(NewAuditEvent auditEvent);
-
     /// <summary>
     /// Writes the row and commits it on its own, for a refusal that has no handler transaction to join.
     /// This exists rather than <see cref="Stage"/> because a refusal writes nothing else: requiring a

@@ -72,8 +72,7 @@ public sealed class CommandCapabilityMiddleware(RequestDelegate next)
                 context.User,
                 capability: null,
                 AuditDecisionReason.CapabilityPolicyMissing,
-                TargetOf(context),
-                context.RequestAborted);
+                TargetOf(context));
             await RefuseAsync(
                 context,
                 "Capability required",
@@ -90,8 +89,7 @@ public sealed class CommandCapabilityMiddleware(RequestDelegate next)
                 context.User,
                 capability,
                 AuditRefusalReason.ForMissingCapability(capability),
-                TargetOf(context),
-                context.RequestAborted);
+                TargetOf(context));
             await RefuseAsync(
                 context,
                 "Capability required",

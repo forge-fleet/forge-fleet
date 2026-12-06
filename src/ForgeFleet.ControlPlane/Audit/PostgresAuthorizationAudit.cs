@@ -1,4 +1,3 @@
-using System.Globalization;
 using ForgeFleet.Contracts.Audit;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Http;
@@ -15,6 +14,12 @@ public sealed class PostgresAuthorizationAudit(
     IProjectStore projects,
     TimeProvider timeProvider) : IAuthorizationAudit
 {
+    /// <summary>
+    /// The bound on a refusal write. It is server-side rather than the request's token because the caller
+    /// must not be able to cancel the record of its own refusal by disconnecting. LC-08.
+    /// </summary>
+    private static readonly TimeSpan RefusalWriteTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>The request slot the allowed verdict travels in, from middleware to handler.</summary>
     private static readonly object AllowanceKey = new();
 
@@ -22,12 +27,13 @@ public sealed class PostgresAuthorizationAudit(
         System.Security.Claims.ClaimsPrincipal user,
         string? capability,
         string reason,
-        AuditTarget target,
-        CancellationToken cancellationToken)
+        AuditTarget target)
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(target);
 
+        using var timeout = new CancellationTokenSource(RefusalWriteTimeout);
+        var cancellationToken = timeout.Token;
         var actorId = OperatorIdentity.ActorIdOf(user);
 
         await audit.RecordAsync(
@@ -78,13 +84,7 @@ public sealed class PostgresAuthorizationAudit(
             return null;
         }
 
-        var claimed = user.FindAll(ProjectIdentity.ClaimType)
-            .Select(c => c.Value)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        if (claimed.Count != 1
-            || !long.TryParse(claimed[0].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var projectId))
+        if (!ProjectIdentity.TryParseClaim(user, out var projectId))
         {
             return null;
         }

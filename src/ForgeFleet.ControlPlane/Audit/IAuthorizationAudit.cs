@@ -20,12 +20,17 @@ public interface IAuthorizationAudit
     /// Writes one refusal row and commits it on its own. The row survives the request because the handler
     /// it refused never ran, so there is no work-in-progress to roll back. SPEC §9.1, LC-08.
     /// </summary>
+    /// <remarks>
+    /// It takes no cancellation token on purpose. A refusal is written for a caller that is about to be
+    /// told "no", so a token the caller owns would let it suppress the record of its own refusal by
+    /// dropping the connection — the one place the subject of an audit could delete it. The write is
+    /// bounded by a short server-side timeout instead, which the caller cannot influence. LC-08.
+    /// </remarks>
     Task RecordRefusalAsync(
         System.Security.Claims.ClaimsPrincipal user,
         string? capability,
         string reason,
-        AuditTarget target,
-        CancellationToken cancellationToken);
+        AuditTarget target);
 
     /// <summary>
     /// Stashes the allowed verdict on the request, where the mutating handler reads it. Staging rather than

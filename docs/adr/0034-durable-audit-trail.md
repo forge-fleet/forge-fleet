@@ -59,6 +59,25 @@ is which.
 The staged allowance is per request, not on a singleton. A singleton would be shared by every in-flight
 request on the instance, which is the in-process state [AGENTS.md](../../AGENTS.md) forbids.
 
+A refusal is written with a **server-side bound**, not the request's `RequestAborted`. A caller about to
+be told "no" holds that token, so passing it through would let the subject of the audit suppress the
+record of its own refusal by dropping the connection — the one place an audit row could be deleted by the
+party it records. The write is bounded by a short `CancellationTokenSource` the caller cannot influence.
+
+### A capability-gated read that changes nothing writes no row, and a cross-project `404` is unaudited
+
+`GET /v1/workers` is a capability-gated **allow** with no state change ([ADR-0033](0033-worker-list-is-a-platform-wide-read.md));
+it has no change to join and is not an `LC-08` refusal, so it writes no row. The SPEC and AGENTS.md
+claims say "every command-capability decision" rather than "every authorization decision" for exactly
+this reason.
+
+A command a caller *is* authorized to submit but aimed at a run in another project passes the capability
+gate and is answered `RunNotFound` (`404`, [ADR-0030](0030-project-binding-and-scoped-run-reads.md)) by
+the store before any mutation or audit staging. That is deliberate: the capability decision was
+`Allowed`, and an `Allowed` row must accompany a change; a `404` is a scoping answer, not an
+authorization refusal, and it writes nothing. `AuditEndpointTests.AuthorizedCommandToAnotherProjectsRun_Is404_AndUnaudited`
+pins that answer.
+
 ### The row names the target's identity and nothing else
 
 A refusal may concern a run in another project ([ADR-0030](0030-project-binding-and-scoped-run-reads.md)),
@@ -111,6 +130,11 @@ write plus a handler write, because that would make the allow case non-atomic.
   read is project-scoped, cursor-paged, and refuses a negative cursor and an anonymous caller.
 - `CapabilityAuthorizationResultHandlerTests.ACapabilityRefusal_Is403_WithTheReasonAndCapability` — the
   static-policy refusal (the `workers` registry read) records one row and the challenge records none.
+- `AuditEndpointTests.AnAuthorizedCommandToAnotherProjectsRun_Is404_AndUnaudited` and
+  `Refusal_IsWritten_ThroughTheRecorder_WhenNoHandlerRuns` — the cross-project `404` leaves the trail
+  empty, and the recorder commits a refusal on its own.
+- `AuditEndpointTests.RefusalWrite_TakesNoCallerToken_SoTheSubjectCannotSuppressItsOwnRow` — the
+  recorder's signature has no `CancellationToken`, so a disconnected caller cannot cancel its own row.
 - `AuditEventTests` — the contract: `IsAllowed`, an empty target, and `AttemptId` staying text.
 - `PersistenceBoundaryTests` — the audit store is added to the store-boundary guard, so it cannot return
   a `*Record`.
