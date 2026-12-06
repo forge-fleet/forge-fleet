@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
+using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Leases;
@@ -11,6 +12,7 @@ using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.ControlPlane.Workspaces;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -34,6 +36,19 @@ else
 {
     builder.Services.AddAuthentication();
 }
+
+// Capabilities are named policies, so a missing one is refused by the authorization pipeline with 403
+// and an endpoint never keeps its own capability `if` that the next endpoint has to remember. SPEC §9.1, ADR-0031.
+builder.Services.AddAuthorization(options =>
+{
+    foreach (var capability in ControlPlaneCapabilities.All)
+    {
+        options.AddPolicy(capability, policy =>
+            policy.RequireAuthenticatedUser().AddRequirements(new CapabilityRequirement(capability)));
+    }
+});
+builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHandler>();
+builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 
@@ -91,6 +106,11 @@ builder.Services.AddScoped<IAgentRunStore>(sp => new PostgresAgentRunStore(
     sp.GetRequiredService<ILogger<PostgresAgentRunStore>>(),
     sp.GetRequiredService<ILifecycleGatewayClient>(),
     sp.GetRequiredService<IOptions<LifecycleOptions>>().Value));
+
+// The services one command submission needs, grouped so the endpoint signature stays within the
+// analyzer's parameter budget. The container builds it from the record's constructor, so no factory
+// repeats the dependency list. SPEC §12.3.
+builder.Services.AddScoped<CommandSubmissionServices>();
 
 // A lease is what makes Pending -> Starting reachable: the Worker claims one, renews it while it
 // holds the run, and gives it up on shutdown. SPEC §11.3, ADR-0021.
@@ -150,6 +170,8 @@ builder.Services.AddScoped<IWorkspaceStore, PostgresWorkspaceStore>();
 var app = builder.Build();
 
 app.UseAuthentication();
+app.UseAuthorization();
+app.UseMiddleware<CommandCapabilityMiddleware>();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 

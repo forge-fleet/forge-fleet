@@ -20,7 +20,9 @@ public sealed class ControlPlaneFactory(
     bool authenticated = true,
     string subject = TestAuthHandler.Subject,
     IReadOnlyDictionary<string, string?>? extraSettings = null,
-    ProjectScopingOptions? scoping = null)
+    ProjectScopingOptions? scoping = null,
+    IReadOnlyList<string>? capabilities = null,
+    Authorization.ICommandCapabilityPolicy? commandPolicy = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -76,6 +78,14 @@ public sealed class ControlPlaneFactory(
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Clock);
 
+            if (commandPolicy is not null)
+            {
+                // A substitute policy lets a test prove an unmapped command type is refused rather than
+                // relying on the contract having a type with no mapping today. SPEC §9.1, ADR-0031.
+                services.RemoveAll<Authorization.ICommandCapabilityPolicy>();
+                services.AddSingleton(commandPolicy);
+            }
+
             var authentication = services.AddAuthentication(
                 authenticated ? TestAuthHandler.SchemeName : AnonymousAuthHandler.SchemeName);
 
@@ -88,6 +98,9 @@ public sealed class ControlPlaneFactory(
                     options =>
                     {
                         options.Subject = subject;
+                        // The capability claims the authorization policies read. Default is every
+                        // capability, so a test opts into a refusal rather than out of one. ADR-0031.
+                        options.Capabilities = capabilities ?? Authorization.ControlPlaneCapabilities.All;
                         // The primary project is the one this factory proves ownership of; any extra
                         // claims model an ambiguous token, so a test can exercise that refusal.
                         var extra = (scoping ?? ProjectScopingOptions.Default).ExtraClaims;

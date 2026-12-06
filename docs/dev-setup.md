@@ -56,13 +56,22 @@ curl -s http://localhost:5031/v1/projects \
 # {"projectId":1,"ownerActorId":"local-operator","displayName":"local","createdAt":"…"}
 ```
 
-Then mint a token that names that project, because a token with no `project` claim is refused `403`
-rather than defaulted into some project:
+Then mint a token that names that project and carries the capabilities it will use. A token with no
+`project` claim is refused `403` rather than defaulted into some project, and a token without the
+capability a command needs is refused `403` by the authorization policy
+([ADR-0031](adr/0031-capabilities-as-authorization-policies.md)):
 
 ```bash
 dotnet user-jwts create --name local-operator --audience forgefleet-control-plane \
-  --claim project=1 --valid-for 1h
+  --claim project=1 --valid-for 1h \
+  --claim capabilities=steer --claim capabilities=checkpoint \
+  --claim capabilities=budget --claim capabilities=finalize --claim capabilities=kill
 ```
+
+The capabilities are `steer` (also `Pause`, `Resume`, `RequestStatus`), `checkpoint`, `budget`
+(`ExtendBudget`), `finalize` (also `Cancel`), and `kill`. A command type with no policy is refused
+`403`, not allowed by default. A token may also use one space-separated `scope` claim with the same
+names.
 
 The tool stores the signing key in .NET user-secrets and prints the token. Send it as
 `Authorization: Bearer <token>`. A token naming a project its actor does not own is also `403`.
