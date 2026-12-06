@@ -225,7 +225,7 @@ public static class AgentCommandApplier
             return new CommandApplyResult.Rejected(CommandRejectionReason.NotAcceptableInCurrentState);
         }
 
-        if (TargetState(command.Type) is not { } target)
+        if (command.TargetState is not { } target)
         {
             // Instruction-only command: recorded against the run but with no lifecycle edge.
             // Advancing the version makes a command written against the pre-acceptance view
@@ -251,25 +251,6 @@ public static class AgentCommandApplier
 
         return new CommandApplyResult.Applied(run.State);
     }
-
-    /// <summary>
-    /// The state a lifecycle command moves the run to, or <see langword="null"/> for commands
-    /// that change instructions without moving the run by themselves. SPEC §11.2, §16.2.
-    /// </summary>
-    /// <remarks>
-    /// <see cref="AgentCommandType.Checkpoint"/> has no target here: the closed table only enters
-    /// <see cref="AgentRunState.Checkpointing"/> from <see cref="AgentRunState.Terminating"/>, and
-    /// that edge is the platform's forced checkpoint after writers stop (SPEC §16.6), not an
-    /// operator's request to save at the next safe point.
-    /// </remarks>
-    private static AgentRunState? TargetState(AgentCommandType type) => type switch
-    {
-        AgentCommandType.Pause => AgentRunState.Pausing,
-        AgentCommandType.Resume => AgentRunState.Running,
-        AgentCommandType.Finalize or AgentCommandType.Cancel => AgentRunState.Finalizing,
-        AgentCommandType.Kill => AgentRunState.Terminating,
-        _ => null,
-    };
 
     /// <summary>
     /// The outcome a command implies. Only a command that ends the run outright has one — <c>Kill</c> and

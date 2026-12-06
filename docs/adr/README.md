@@ -45,6 +45,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0032](0032-run-list-cursor-paging.md)                     | A run list pages by run-id keyset over a `(ProjectId, RunId)` index                          | Accepted (PoC)                             |
 | [0033](0033-worker-list-is-a-platform-wide-read.md)        | The worker list is a platform-wide read gated by a `workers` capability                      | Accepted (PoC), supersedes 0031 in part    |
 | [0034](0034-durable-audit-trail.md)                        | A durable audit trail: the allow joins the change, the refusal stands alone                  | Accepted (PoC)                             |
+| [0035](0035-command-permission-read.md)                    | Command availability is a read computed by the submit path's own predicates                  | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write
