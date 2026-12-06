@@ -370,6 +370,18 @@ shows up as a schema drift, a missing index, or a caller that now depends on a c
 - **Migrations are reversible in the sense that matters.** Adding a required column backfills before
   it tightens; reshaping or dropping a column recreates the indexes and constraints that referenced
   it; and the migration is tested against a database that already holds rows, not only an empty one.
+- **A closed vocabulary is a `Contracts` constant, not a lookup table.** `AgentEventNames`,
+  `AgentCommandType`, `AgentRunState`, and the other closed sets are `string`/enum columns with the
+  vocabulary in code, because the compiler then rejects a name that is not in the set and the wire
+  value stays readable (`"RunFinished"`). A `TypeId` foreign key would turn the vocabulary into data:
+  a writer could insert an id outside the set, a reader could no longer `switch` exhaustively, and the
+  API would need a join to say what an event is. Introduce a lookup table only when a *measured* need
+  — cross-run filtering or aggregation over a large table — justifies it, and change
+  [SPEC §10](SPEC.md#10-data-model) first. The vocabulary is tracked by
+  [§27](SPEC.md#27-contract-status), which a database cannot be verified against.
+- **A table holds facts, not the platform's own name for a fact.** The same test decides both this and
+  the rule above: if the value is a fixed part of the contract, it belongs in `Contracts`; if it is
+  something a caller supplies or that changes at runtime, it is a row.
 
 ## When adding a feature
 

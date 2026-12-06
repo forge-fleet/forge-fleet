@@ -42,7 +42,12 @@ a migration, or an entity. It is binding, not advice. The three that bite:
 2. **The field type is the contract.** `long` for a key this platform mints, `string` for an external
    identity, and the migration, the EF property, the domain value, and the DTO agree. Do not widen a
    column to `string` because it is easier, and do not add an index "later".
-3. **A migration that alters a live table must survive its rows.** Adding a required column means
+3. **A closed vocabulary stays in code, not in a table.** `AgentEventNames`, `AgentCommandType`,
+   `AgentRunState`, and the other closed sets are `string`/enum columns; making one a `*Id` foreign key
+   to a lookup table trades a compile error for a runtime insert, an exhaustive switch for a join, and a
+   §27 that no longer matches the tree. Reach for a lookup table only when a measured query needs it,
+   and change SPEC §10 first.
+4. **A migration that alters a live table must survive its rows.** Adding a required column means
    backfill-then-tighten; reshaping a column means recreating the indexes and constraints that
    referenced it. Do not squash or delete migration history once any database has run it — append a new
    migration instead.

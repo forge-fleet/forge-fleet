@@ -130,6 +130,10 @@ deliberately:
 - **Persistence boundary.** A store that returns an EF class (`AgentRunRecord`, `CommandRecord`, …) is a
   finding: the row must be mapped to a domain type at the store's edge
   ([AGENTS.md](../../../AGENTS.md#working-with-the-database), SPEC §10).
+- **A vocabulary turned into data.** A closed set (`AgentEventNames`, `AgentCommandType`, …) replaced
+  by a lookup-table foreign key is a finding unless a measured query justified it and SPEC §10 changed:
+  it removes the compile-time check, the exhaustive switch, and §27's verifiability
+  ([AGENTS.md](../../../AGENTS.md#working-with-the-database)).
 - **A silenced nullable.** A `!` on a domain or request member hides an invariant the compiler cannot
   see; prefer a pattern match or a closed result type
   ([AGENTS.md](../../../AGENTS.md#style)). EF `= null!` initializers are fine.

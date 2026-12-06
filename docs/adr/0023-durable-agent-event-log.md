@@ -189,7 +189,11 @@ not discovered during an incident.
 - The outbox and its `DispatchedAt` dispatcher are gone. ADR-0004's "outbox written though nothing
   consumes it" and ADR-0022's "the outbox is written as before but not drained here" are superseded in
   that one respect: there is no outbox; the event log is written and read.
-- The event vocabulary stays in [`AgentEventNames`](../../src/ForgeFleet.Contracts/Events/AgentEventNames.cs).
+- The event vocabulary stays in [`AgentEventNames`](../../src/ForgeFleet.Contracts/Events/AgentEventNames.cs),
+  as a `varchar(64)` column and not a `TypeId` lookup table. It is a closed contract, so a name outside
+  the set must be a compile error, a consumer must be able to switch on the wire value, and §27 must be
+  verifiable from the tree; a table would trade all three for a join on every read. A lookup table is
+  worth revisiting only if a measured cross-run query needs it, and that is a SPEC §10 change first.
   Only the transitions that exist emit. `BudgetWarning`, `CheckpointSaved`, and `AgentTerminated` are
   named but nothing produces them, so nothing emits them — emitting an event nothing observed would
   be the "claim a capability works" failure [AGENTS.md](../../AGENTS.md) forbids.
