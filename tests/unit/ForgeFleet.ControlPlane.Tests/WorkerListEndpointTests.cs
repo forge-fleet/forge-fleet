@@ -186,9 +186,9 @@ public sealed class WorkerListEndpointTests(PostgresFixture fixture)
             capabilities: [ControlPlaneCapabilities.Steer]);
         using var client = factory.CreateClient();
 
-        // A readiness filter the store would refuse as an invalid query is not reached: the request is
-        // refused by the authorization pipeline, so the handler never runs. If the gate were an `if`
-        // inside the handler, a rejected filter would win and answer 400 instead of 403.
+        // A filter the handler would reject as an invalid query is supplied so the 403 is the only
+        // refusal in play. This is the wire-shape check — reason, capability, status; the proof that the
+        // gate runs before the handler is TheEndpoint_CarriesTheWorkersPolicy_SoThePipelineEnforcesIt.
         var response = await client.GetAsync("/v1/workers?readiness=NotRegistered");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
