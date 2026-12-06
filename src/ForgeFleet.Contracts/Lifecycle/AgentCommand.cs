@@ -52,6 +52,26 @@ public sealed class AgentCommand
     };
 
     /// <summary>
+    /// The state a lifecycle command moves the run to, or <see langword="null"/> for a command that
+    /// changes instructions without moving the run by itself. SPEC §11.2, §16.2.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="AgentCommandType.Checkpoint"/> has no target: the closed table only enters
+    /// <see cref="AgentRunState.Checkpointing"/> from <see cref="AgentRunState.Terminating"/>, and that
+    /// edge is the platform's forced checkpoint after writers stop (SPEC §16.6), not an operator's
+    /// request to save at the next safe point. It lives here rather than in the applier because the
+    /// applier and the command-permission projection must agree on it; one table, two readers.
+    /// </remarks>
+    public AgentRunState? TargetState => Type switch
+    {
+        AgentCommandType.Pause => AgentRunState.Pausing,
+        AgentCommandType.Resume => AgentRunState.Running,
+        AgentCommandType.Finalize or AgentCommandType.Cancel => AgentRunState.Finalizing,
+        AgentCommandType.Kill => AgentRunState.Terminating,
+        _ => null,
+    };
+
+    /// <summary>
     /// Whether the command may be accepted for a run in the given state. A rejected
     /// command is never silently downgraded to another mode or type. SPEC §9.1, §16.3.
     /// </summary>

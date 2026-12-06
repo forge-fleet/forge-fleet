@@ -196,6 +196,7 @@ app.MapProjectEndpoints();
 app.MapAgentRunEndpoints();
 app.MapAgentRunListEndpoints();
 app.MapAgentRunCommandEndpoints();
+app.MapCommandPermissionEndpoints();
 app.MapWorkerEndpoints();
 app.MapWorkerListEndpoints();
 app.MapLeaseEndpoints();

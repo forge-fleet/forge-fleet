@@ -192,9 +192,26 @@ public sealed class ControlPlaneFactory(
         };
         run.AdvanceLeaseEpoch();
 
-        Contracts.Lifecycle.AgentRunState[] path = target == Contracts.Lifecycle.AgentRunState.Finalizing
-            ? [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Finalizing]
-            : [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running];
+        Contracts.Lifecycle.AgentRunState[] path = target switch
+        {
+            Contracts.Lifecycle.AgentRunState.Pending => [],
+            Contracts.Lifecycle.AgentRunState.Starting => [Contracts.Lifecycle.AgentRunState.Starting],
+            Contracts.Lifecycle.AgentRunState.Running =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running],
+            Contracts.Lifecycle.AgentRunState.Pausing =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Pausing],
+            Contracts.Lifecycle.AgentRunState.Paused =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Pausing, Contracts.Lifecycle.AgentRunState.Paused],
+            Contracts.Lifecycle.AgentRunState.Finalizing =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Finalizing],
+            Contracts.Lifecycle.AgentRunState.Terminating =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Terminating],
+            Contracts.Lifecycle.AgentRunState.Checkpointing =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Terminating, Contracts.Lifecycle.AgentRunState.Checkpointing],
+            Contracts.Lifecycle.AgentRunState.Finished =>
+                [Contracts.Lifecycle.AgentRunState.Starting, Contracts.Lifecycle.AgentRunState.Running, Contracts.Lifecycle.AgentRunState.Terminating, Contracts.Lifecycle.AgentRunState.Finished],
+            _ => throw new ArgumentOutOfRangeException(nameof(target), target, "Unhandled seed state."),
+        };
 
         foreach (var step in path)
         {
