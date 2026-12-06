@@ -19,10 +19,11 @@ Reading is the expensive phase with the models this repo uses. Budget it:
 1. Read the issue, then the code the change actually touches — not every file that shares a
    noun with it.
 2. Retrieve at most the SPEC sections and ADRs the requirement IDs point at.
-3. **Stop reading at eight files.** If you have opened eight and edited none, stop and write the
-   design with what you have. The first build or test run names the file you missed, and that is
-   cheaper than a ninth read. A session that logs sixty reads before its first edit has already
-   lost the context it needed to write the change.
+3. **Stop reading at eight tool calls.** Count the calls, not the files: eight is roughly eight
+   greps, and a reading loop does not feel long while it is running. At eight, write the design
+   with what you have. The first build or test run names the file you missed, and that is cheaper
+   than a ninth read. A session that logs sixty reads before its first edit has already lost the
+   context it needed to write the change — and "one more grep to be sure" is how it gets there.
 4. **A sibling is not context.** Do not read another issue, another feature's test class, or a
    whole ADR index. Read the issue you were given, the SPEC sections it cites, and the files the
    change edits. Another issue is a different task.
