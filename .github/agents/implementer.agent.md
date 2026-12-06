@@ -35,6 +35,9 @@ spends 5–10× the output tokens for the same result.
    ran with their result. Say plainly if something is unverified. When you open the pull request,
    write its body from [the template](../pull_request_template.md): every criterion mapped to the
    test that proves it, the gate output pasted, and the excluded parts stated.
+7. Keep the prose short ([Output][output-rule]). Do not narrate the steps, restate the issue, or
+   close with a summary of the summary. Each PR body section is one to three sentences or a bullet
+   list; the evidence stays.
 
 ## The database is not an afterthought
 
@@ -81,3 +84,4 @@ a migration, or an entity. It is binding, not advice. The three that bite:
 
 [when-to-write-one]: ../../docs/adr/README.md#when-to-write-one
 [database-rules]: ../../AGENTS.md#working-with-the-database
+[output-rule]: ../../AGENTS.md#output-brief-prose-full-evidence

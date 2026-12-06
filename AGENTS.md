@@ -442,6 +442,27 @@ preference.
   split them, even when they are closely related. Nested types and private helpers
   inside a type are fine; multiple top-level types are not.
 
+## Output: brief prose, full evidence
+
+Written output — a chat reply, a report, a PR body — is read once by someone who already knows the
+question. Cut everything that does not answer it.
+
+- **Do not narrate what you are about to do.** "I'll start by reading the issue" is not information;
+  do it. The same applies to a closing summary that repeats the steps.
+- **One claim per sentence.** Short sentences. No preamble, no restating the question, no
+  "Great question".
+- **Three or more items is a list**, not a paragraph. A PR body section is one to three sentences or
+  a bullet list.
+- **Never pad to look thorough.** A two-line answer to a two-line question is correct.
+
+This is brevity of *prose*, not of *evidence*. A rule reference, a `file:line`, a command and its
+output, an acceptance criterion mapped to a test — those stay, however long. A finding without its
+evidence is not short, it is unproven.
+
+When asked to explain: answer in the main context if you did the work, because you hold the
+conversation. If the answer needs more than eight files you have not opened, that is research — use
+a search subagent and summarise the result.
+
 ## Cross-linking
 
 Every document in this repository is reachable from every other document that depends on

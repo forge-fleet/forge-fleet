@@ -129,14 +129,14 @@ deliberately:
   explicit error ([§16.3][163-steering-modes]), never a downgrade.
 - **Persistence boundary.** A store that returns an EF class (`AgentRunRecord`, `CommandRecord`, …) is a
   finding: the row must be mapped to a domain type at the store's edge
-  ([AGENTS.md](../../../AGENTS.md#working-with-the-database), SPEC §10).
+  ([AGENTS.md][database-rules], SPEC §10).
 - **A vocabulary turned into data.** A closed set (`AgentEventNames`, `AgentCommandType`, …) replaced
   by a lookup-table foreign key is a finding unless a measured query justified it and SPEC §10 changed:
   it removes the compile-time check, the exhaustive switch, and §27's verifiability
-  ([AGENTS.md](../../../AGENTS.md#working-with-the-database)).
+  ([AGENTS.md][database-rules]).
 - **A silenced nullable.** A `!` on a domain or request member hides an invariant the compiler cannot
   see; prefer a pattern match or a closed result type
-  ([AGENTS.md](../../../AGENTS.md#style)). EF `= null!` initializers are fine.
+  ([AGENTS.md][style-rules]). EF `= null!` initializers are fine.
 - **Schema contract.** A key typed `string` where this platform mints it, a missing foreign key, an
   index dropped or not recreated by a migration, or a required column added without a backfill is a
   finding rather than a style choice — each is a silent conversion or a failed migration on real data.
@@ -193,7 +193,9 @@ gh api repos/<owner>/<repo>/pulls/<n>/reviews --input review.json
 Guidelines for the text:
 
 - **Lead with the evidence.** The observed status code, the test that stays green, the line number. A
-  finding without evidence is an opinion.
+  finding without evidence is an opinion. Keep the prose short ([Output][output-rule]): one claim per
+  sentence, no restatement of the PR description, no preamble. The evidence is not prose and is not
+  trimmed.
 - **Say when something is fixed.** A re-review that only lists new problems hides that the author fixed
   the old ones; state what was verified and how.
 - **Name the remedy, do not apply it.** "Resolve the deadline after the lookup" is a finding; editing the
@@ -229,3 +231,6 @@ and what was verified fixed since the last review. Keep it short; the detail liv
 [123-control-plane-api-agent-runs]: ../../../SPEC.md#123-control-plane-api--agent-runs
 [27-contract-status]: ../../../SPEC.md#27-contract-status
 [163-steering-modes]: ../../../SPEC.md#163-steering-modes
+[output-rule]: ../../../AGENTS.md#output-brief-prose-full-evidence
+[database-rules]: ../../../AGENTS.md#working-with-the-database
+[style-rules]: ../../../AGENTS.md#style

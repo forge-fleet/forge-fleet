@@ -4,6 +4,10 @@ Closes #
   Every section below is required unless it says otherwise. The reviewer traces each claim
   here to a test that would fail without the change, so a claim with no test is a finding.
   See the [pr-review skill](.github/skills/pr-review/SKILL.md) for how this body is reviewed.
+
+  Keep each section to one to three sentences or a bullet list. Do not narrate the steps, restate
+  the issue, or close with a summary. Evidence - the mapped test, the gate output, the rule cited -
+  stays, however long.
 -->
 
 ## What this makes true
