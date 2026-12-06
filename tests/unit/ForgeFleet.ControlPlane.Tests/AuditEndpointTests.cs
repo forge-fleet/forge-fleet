@@ -188,7 +188,7 @@ public sealed class AuditEndpointTests(PostgresFixture fixture)
             default,
             new ControlPlane.Audit.AuditAllowance("owner-1", "steer"));
 
-        Assert.IsType<Contracts.Lifecycle.CommandApplyResult.Applied>(submission.Acceptance!.Result);
+        Assert.IsType<Contracts.Lifecycle.CommandApplyResult.Applied>(submission.Acceptance?.Result);
 
         await using var verify = await fixture.CreateDbContextAsync();
         var row = Assert.Single(await verify.AuditEvents.ToListAsync());
