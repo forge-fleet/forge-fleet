@@ -316,6 +316,81 @@ public sealed class PostgresCommandDeliveryStore(
         return new CommandInspection(command.ToDomain(), delivery?.ToDomain());
     }
 
+    public async Task<CommandListPage?> ListAsync(
+        CommandListQuery query,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentOutOfRangeException.ThrowIfLessThan(query.Max, 1);
+
+        // An unknown run is a 404, not an empty page: a caller must be able to tell "no such run" from
+        // "this run has no commands". The project predicate is part of the check, so another project's
+        // run is a 404 too rather than a 403 that would confirm it exists. SPEC §12.3, ADR-0030.
+        var exists = await db.AgentRuns
+            .AsNoTracking()
+            .AnyAsync(r => r.RunId == query.RunId && r.ProjectId == query.ProjectId, cancellationToken);
+
+        if (!exists)
+        {
+            return null;
+        }
+
+        // The latest delivery is the row at the command's highest epoch; earlier epochs are history. A
+        // command with no row has never been pulled, so its status comes from the command row. The
+        // subquery keeps the status filter inside SQL and before the page bound: filtering after paging
+        // would drop rows from a page that was already limited and report a short page as complete.
+        // ADR-0036.
+        var joined = db.Commands
+            .AsNoTracking()
+            .Where(command => command.RunId == query.RunId && command.Sequence > query.AfterSequence)
+            .Select(command => new
+            {
+                Command = command,
+                Delivery = db.CommandDeliveries
+                    .Where(delivery => delivery.CommandId == command.CommandId)
+                    .OrderByDescending(delivery => delivery.LeaseEpoch)
+                    .FirstOrDefault(),
+            });
+
+        if (query.Status is { } status)
+        {
+            // The effective status is the delivery's when one exists, the command row's otherwise. An
+            // unknown filter is refused by the endpoint, so this never widens the page silently.
+            joined = joined.Where(row =>
+                (row.Delivery == null ? row.Command.Status : row.Delivery.Status) == status);
+        }
+
+        // One extra row distinguishes "the page was full" from "that was everything".
+        var rows = await joined
+            .OrderBy(row => row.Command.Sequence)
+            .Take(query.Max + 1)
+            .ToListAsync(cancellationToken);
+
+        var hasMore = rows.Count > query.Max;
+        if (hasMore)
+        {
+            rows.RemoveAt(rows.Count - 1);
+        }
+
+        var summaries = rows.ConvertAll(row => new CommandSummary(
+            row.Command.CommandId,
+            row.Command.RunId,
+            row.Command.Sequence,
+            row.Command.Type,
+            row.Command.Mode,
+            row.Command.ActorId,
+            row.Command.CreatedAt,
+            row.Command.ExpiresAt,
+            row.Delivery?.Status ?? row.Command.Status,
+            row.Delivery?.LeaseEpoch));
+
+        // The cursor is the last sequence handed back, so a resumed read neither repeats nor skips the
+        // boundary. An empty page leaves the caller's cursor where it was.
+        var nextSequence = summaries.Count > 0 ? summaries[^1].Sequence : query.AfterSequence;
+
+        return new CommandListPage(summaries, nextSequence, hasMore);
+    }
+
     private async Task<List<CommandRecord>> CandidatesAsync(
         CommandPullRequest request,
         CancellationToken cancellationToken) =>

@@ -45,4 +45,13 @@ public interface ICommandDeliveryStore
         long projectId,
         long commandId,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One page of a run's commands with their current delivery status, oldest sequence first, or
+    /// <see langword="null"/> when no run with that id exists in the caller's project. The status is the
+    /// latest delivery row's when one exists and the command row's otherwise, because no delivery row is
+    /// written until a worker is first handed the command — a list reading only deliveries would omit
+    /// every command not yet pulled. SPEC §12.3, ADR-0030, ADR-0036.
+    /// </summary>
+    Task<CommandListPage?> ListAsync(CommandListQuery query, CancellationToken cancellationToken);
 }

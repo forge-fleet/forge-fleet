@@ -202,6 +202,7 @@ app.MapWorkerListEndpoints();
 app.MapLeaseEndpoints();
 app.MapRunStartEndpoints();
 app.MapCommandDeliveryEndpoints();
+app.MapCommandListEndpoints();
 app.MapAgentRunEventEndpoints();
 app.MapWorkspaceEndpoints();
 app.MapAuditEventEndpoints();
