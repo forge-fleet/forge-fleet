@@ -2,7 +2,7 @@
 
 |                  |                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Status**       | Accepted (PoC)                                                                                                                                                                                                                                                                                                                                                                             |
+| **Status**       | Accepted (PoC; **supersedes in part** — narrows [ADR-0031](0031-capabilities-as-authorization-policies.md)’s “worker surfaces remain outside capability policy”)                                                                                                                                                                                                                                                                                                                                                                             |
 | **Date**         | 2026-12-06                                                                                                                                                                                                                                                                                                                                                                                 |
 | **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§9 Roles and authorization](../../SPEC.md#9-roles-and-authorization) · [§9.1 Command authorization and precedence](../../SPEC.md#91-command-authorization-and-precedence) · [§19 Reliability](../../SPEC.md#19-reliability-data-and-operations)              |
 | **Related**      | [ADR index](README.md) · [ADR-0025](0025-worker-registration-and-readiness.md) worker registration · [ADR-0031](0031-capabilities-as-authorization-policies.md) capabilities as policies · [ADR-0030](0030-project-binding-and-scoped-run-reads.md) project scope · [ADR-0032](0032-run-list-cursor-paging.md) the runs list · [#57](https://github.com/forge-fleet/forge-fleet/issues/57) |
@@ -29,8 +29,10 @@ does not answer:
 
 ### A worker registry read is platform-wide, and it is a separate capability
 
-`GET /v1/workers` requires authentication **and** the `workers` capability. Any authenticated caller
-without that capability is refused `403` before the handler runs; an unauthenticated caller is `401`.
+`GET /v1/workers` requires authentication **and** the `workers` capability. The capability is endpoint
+metadata (`RequireAuthorization`), so the authorization pipeline refuses a caller without it **before the
+handler runs** — the endpoint has no `if` to remember to repeat — and `CapabilityAuthorizationResultHandler`
+writes the `reason`/`capability` body the default `403` lacks. An unauthenticated caller is `401`.
 
 The capability is a *platform*-scope read, not a command capability. [§9](../../SPEC.md#9-roles-and-authorization)
 gives the Owner role the infrastructure view ("Configures projects, domains, budgets, approvals") and no
@@ -46,8 +48,12 @@ belongs to none, so filtering by a project would invent a binding the data model
 
 The gate is a named authorization policy, the mechanism
 [ADR-0031](0031-capabilities-as-authorization-policies.md) established for command capabilities, rather
-than an `if` in the handler. It is registered in `ControlPlaneCapabilities` beside the five command
-capabilities so the token vocabulary and the policy vocabulary stay one list.
+than an `if` in the handler: `MapGet(...).RequireAuthorization(workers)` marks the endpoint, the pipeline
+makes the decision, and only a successful decision reaches the handler. It is registered in
+`ControlPlaneCapabilities` beside the five command capabilities so the token vocabulary and the policy
+vocabulary stay one list. A `workers` token is therefore refused `403` with `reason=CapabilityRequired`
+and `capability=workers`, exactly as a command without its capability is, and a test proves the handler
+never runs for it.
 
 ### Readiness is computed on every read and never stored
 

@@ -1,7 +1,5 @@
-using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Authorization;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace ForgeFleet.ControlPlane.Workers;
@@ -14,16 +12,21 @@ namespace ForgeFleet.ControlPlane.Workers;
 /// <remarks>
 /// A worker belongs to no project (SPEC §10), so this is a platform-wide read rather than a
 /// project-scoped one: the tenancy decision of ADR-0033 is a separate <c>workers</c> capability
-/// ([ADR-0031](https://github.com/forge-fleet/forge-fleet/blob/main/docs/adr/0031-capabilities-as-authorization-policies.md)'s
-/// mechanism), refused <c>403</c> for a caller that does not hold it and <c>401</c> for one the platform
-/// cannot authenticate. No readiness value is read from a column, because none exists: it is the same
-/// pure <see cref="Worker.ReadinessAt"/> a claim refuses with. SPEC §12.3, §19, ADR-0025, ADR-0033.
+/// enforced as a named policy, so the authorization pipeline refuses a caller that does not hold it
+/// (<c>403</c>, with the capability named) and answers an unauthenticated caller <c>401</c> before this
+/// handler runs. No readiness value is read from a column, because none exists: it is the same pure
+/// <see cref="Worker.ReadinessAt"/> a claim refuses with. SPEC §12.3, §19, ADR-0025, ADR-0031, ADR-0033.
 /// </remarks>
 public static class WorkerListEndpoints
 {
     public static IEndpointRouteBuilder MapWorkerListEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/v1/workers", ListAsync);
+        // The capability is endpoint metadata, so the authorization pipeline refuses a caller without it
+        // before this handler is reached; the handler has no `if` to remember to repeat (ADR-0031).
+        // CapabilityAuthorizationResultHandler adds the reason/capability body the client branches on.
+        endpoints
+            .MapGet("/v1/workers", ListAsync)
+            .RequireAuthorization(ControlPlaneCapabilities.Workers);
         return endpoints;
     }
 
@@ -34,38 +37,10 @@ public static class WorkerListEndpoints
     /// </summary>
     private static async Task<IResult> ListAsync(
         [FromQuery] string? readiness,
-        ClaimsPrincipal user,
-        IAuthorizationService authorization,
         IWorkerStore store,
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        // An unauthenticated caller learns nothing about the fleet: 401 before any authorization
-        // decision, so the answer cannot distinguish "no capability" from "no identity". SPEC §9.1.
-        if (OperatorIdentity.ActorIdOf(user) is null)
-        {
-            return Results.Problem(
-                title: "Authentication required",
-                detail: "Listing workers needs an authenticated operator identity. Authentication is not configured yet (ADR-0003).",
-                statusCode: StatusCodes.Status401Unauthorized);
-        }
-
-        // Reading the whole registry is a platform-wide read, so it is a named policy rather than an
-        // implicit consequence of being authenticated. ADR-0033.
-        var decision = await authorization.AuthorizeAsync(user, resource: null, ControlPlaneCapabilities.Workers);
-        if (!decision.Succeeded)
-        {
-            return Results.Problem(
-                title: "Capability required",
-                detail: $"Listing the worker registry requires the '{ControlPlaneCapabilities.Workers}' capability, which this token does not carry. ADR-0033.",
-                statusCode: StatusCodes.Status403Forbidden,
-                extensions: new Dictionary<string, object?>
-                {
-                    ["reason"] = WorkerErrorCode.CapabilityRequired.ToString(),
-                    ["capability"] = ControlPlaneCapabilities.Workers,
-                });
-        }
-
         WorkerReadiness? parsed = null;
         if (readiness is not null)
         {

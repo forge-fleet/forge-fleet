@@ -88,6 +88,9 @@ reserved for a command the Contracts applier rejects. The two ADRs do not both g
   table, the row, and `GET /v1/audit-events`, plus the end-to-end LC-08 test that cannot pass before it exists.
 - Worker and lease surfaces are unchanged and remain outside capability policy; tenant isolation for them is
   [#43](https://github.com/forge-fleet/forge-fleet/issues/43)'s companion concern, not this decision.
+  **Superseded in part by [ADR-0033](0033-worker-list-is-a-platform-wide-read.md):** the worker registry read
+  (`GET /v1/workers`) is now gated by a `workers` capability. Registration, heartbeat, deregistration, and the
+  lease endpoints are still unchanged.
 
 ## Verification
 

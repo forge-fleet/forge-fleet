@@ -48,6 +48,11 @@ builder.Services.AddAuthorization(options =>
     }
 });
 builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHandler>();
+
+// A capability refusal keeps its name in the body: the framework's default 403 has none, and a client
+// branches on `reason`/`capability` rather than on prose. The decision stays the pipeline's; this only
+// decorates a failed CapabilityRequirement. SPEC §9.1, ADR-0031, ADR-0033.
+builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, CapabilityAuthorizationResultHandler>();
 builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
 
 builder.Services.AddSingleton(TimeProvider.System);
