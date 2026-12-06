@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using ForgeFleet.Contracts.Lifecycle;
 
 namespace ForgeFleet.ControlPlane.Deliveries;
@@ -18,7 +19,7 @@ public sealed record CommandAcknowledgementResult(
     /// <see cref="RecordedDelivery"/> is set. A caller matches this instead of asserting non-null on the
     /// optional payload.
     /// </summary>
-    public bool TryGetRecorded(out CommandDeliveryResult? recorded)
+    public bool TryGetRecorded([NotNullWhen(true)] out CommandDeliveryResult? recorded)
     {
         recorded = RecordedDelivery;
         return Outcome == CommandAcknowledgementOutcome.Recorded && recorded is not null;

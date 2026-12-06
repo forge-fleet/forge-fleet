@@ -70,7 +70,15 @@ public sealed class PostgresCommandDeliveryStore(
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var run = await RowLocks.LockRunAsync(db, request.RunId, cancellationToken);
-        var lease = await RowLocks.LockLeaseAsync(db, request.LeaseId, cancellationToken);
+        if (request.LeaseId is not { } leaseId)
+        {
+            // The endpoint refuses a blank lease id, so this is a caller bug rather than a request:
+            // an acknowledgement must be fenced by the lease it was delivered on. SPEC §11.3.
+            throw new ArgumentException(
+                "An acknowledgement must name the lease it was delivered on.", nameof(request));
+        }
+
+        var lease = await RowLocks.LockLeaseAsync(db, leaseId, cancellationToken);
 
         if (run is null || lease is null)
         {
@@ -175,6 +183,7 @@ public sealed class PostgresCommandDeliveryStore(
             throw new ArgumentException("An acknowledgement must name a delivery status.", nameof(request));
         }
 
+
         try
         {
             return await AcknowledgeOnceAsync(workerId, runId, commandId, request, status, now, cancellationToken);
@@ -208,7 +217,15 @@ public sealed class PostgresCommandDeliveryStore(
             return CommandAcknowledgementResult.RunNotFound();
         }
 
-        var lease = await RowLocks.LockLeaseAsync(db, request.LeaseId, cancellationToken);
+        if (request.LeaseId is not { } leaseId)
+        {
+            // The endpoint refuses a blank lease id, so this is a caller bug rather than a request:
+            // an acknowledgement must be fenced by the lease it was delivered on. SPEC §11.3.
+            throw new ArgumentException(
+                "An acknowledgement must name the lease it was delivered on.", nameof(request));
+        }
+
+        var lease = await RowLocks.LockLeaseAsync(db, leaseId, cancellationToken);
         if (lease is null)
         {
             await transaction.CommitAsync(cancellationToken);
