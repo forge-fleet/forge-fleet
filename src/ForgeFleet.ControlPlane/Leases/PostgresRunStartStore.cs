@@ -84,13 +84,15 @@ public sealed class PostgresRunStartStore(
             return new RunStartResult.Refused(fence);
         }
 
-        // Already started, by this report or an earlier retry: accepted and unchanged, so an unconfirmed answer
-        // is safe to repeat. A run that reached Running and has since moved on still satisfies "the runtime
-        // started", so any state past Starting is accepted rather than reported as a fault. SPEC §11.2.
+        // Already started, by this report or an earlier retry: accepted and unchanged, so an unconfirmed answer is safe
+        // to repeat. `StartedAt` is the proof it started — a run the reconciler moved Starting -> Terminating before any
+        // start has no `StartedAt`, so its live lease still passes the fence but its report is not this holder's to
+        // satisfy. Treating that as a repeat would let the Supervisor keep an agent running on a run the platform has
+        // already ended. SPEC §11.2, ADR-0027.
         if (record.State != AgentRunState.Starting)
         {
             await transaction.CommitAsync(cancellationToken);
-            return CanStartFrom(record.State)
+            return CanAcceptRepeat(record)
                 ? new RunStartResult.Recorded(record.State)
                 : new RunStartResult.NotStartable(record.State);
         }
@@ -113,10 +115,11 @@ public sealed class PostgresRunStartStore(
     }
 
     /// <summary>
-    /// Whether a run in <paramref name="state"/> may answer a start report with success. Only a state the run
-    /// reached after it started does; <c>Pending</c> means the lease was lost and requeued, so the report is not
-    /// this holder's to satisfy. <c>Starting</c> never reaches here — it takes the transition above.
+    /// Whether a repeat start report may be answered with success. The run must actually have started (it has a
+    /// <c>StartedAt</c>) and must not be back in a pre-start state — <c>Pending</c> is a requeued run, and a record with
+    /// no <c>StartedAt</c> was never moved by a start. <c>Starting</c> never reaches here; it takes the transition above.
+    /// SPEC §11.2.
     /// </summary>
-    private static bool CanStartFrom(AgentRunState state) =>
-        state is not (AgentRunState.Pending or AgentRunState.Starting);
+    private static bool CanAcceptRepeat(AgentRunRecord record) =>
+        record.StartedAt is not null && record.State is not (AgentRunState.Pending or AgentRunState.Starting);
 }

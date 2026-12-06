@@ -47,6 +47,33 @@ public sealed class AgentSupervisorTests
     }
 
     [Fact]
+    public async Task TheAttemptToken_ReachesTheAdapter_AsTheAttemptScopedCredential_NotTheProviderKey()
+    {
+        var (supervisor, runtime) = Create();
+        await supervisor.StartAsync(
+            Assignment() with { AttemptToken = "attempt-token-123" },
+            CancellationToken.None);
+
+        // LLM-01: the adapter gets the opaque attempt-scoped token the lease carried, so it can present it to the
+        // Gateway; the provider key never reaches here. SPEC §16.1, LLM-01.
+        var started = Assert.Single(runtime.StartedTasks);
+        Assert.Equal("attempt-token-123", started.AttemptToken);
+    }
+
+    [Fact]
+    public async Task Stop_EndsTheAdapterSession_SoNoOrphanSessionRemains()
+    {
+        var (supervisor, runtime) = Create();
+        await supervisor.StartAsync(Assignment(), CancellationToken.None);
+        Assert.True(runtime.HasSession("fake-session-1"));
+
+        await supervisor.StopAsync("run-1", CancellationToken.None);
+
+        // The stop path reaches the adapter, not only the Supervisor's dictionary. SPEC §16.7.
+        Assert.False(runtime.HasSession("fake-session-1"));
+    }
+
+    [Fact]
     public async Task AnUnsupportedDeliveryMode_IsRefused_WithTheCapabilityError_AndNothingIsQueued()
     {
         var (supervisor, runtime) = Create();

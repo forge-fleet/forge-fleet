@@ -6,10 +6,7 @@ using ForgeFleet.Supervisor;
 var builder = Host.CreateApplicationBuilder(args);
 builder.Configuration.AddLocalSettingsFile();
 
-var options = builder.Configuration
-    .GetSection(WorkerControlPlaneOptions.SectionName)
-    .Get<WorkerControlPlaneOptions>()
-    ?? new WorkerControlPlaneOptions();
+var options = SupervisorControlPlaneOptions.Bind(builder.Configuration);
 
 // A Supervisor that cannot reach the Control Plane cannot report the run it starts, and a run the platform does not
 // see as running is one nobody can end. Refuse to start instead of idling, exactly as the Worker does.

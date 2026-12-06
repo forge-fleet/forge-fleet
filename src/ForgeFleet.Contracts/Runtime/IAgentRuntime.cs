@@ -33,4 +33,11 @@ public interface IAgentRuntime
     Task<RuntimeStatus> GetStatusAsync(string sessionId, CancellationToken cancellationToken);
 
     IAsyncEnumerable<RuntimeEvent> EventsAsync(string sessionId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Ends the session: stops the turn and releases the adapter's resources for it. Called when the Supervisor is
+    /// closing a run it will no longer hold — a refused start report, a lost lease, or shutdown — so no orphan session
+    /// outlives the run. It is not a checkpoint and does not promise the provider stopped billing. SPEC §16.7, LLM-04.
+    /// </summary>
+    Task StopSessionAsync(string sessionId, CancellationToken cancellationToken);
 }
