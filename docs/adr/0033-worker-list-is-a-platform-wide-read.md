@@ -52,8 +52,15 @@ than an `if` in the handler: `MapGet(...).RequireAuthorization(workers)` marks t
 makes the decision, and only a successful decision reaches the handler. It is registered in
 `ControlPlaneCapabilities` beside the five command capabilities so the token vocabulary and the policy
 vocabulary stay one list. A `workers` token is therefore refused `403` with `reason=CapabilityRequired`
-and `capability=workers`, exactly as a command without its capability is, and a test proves the handler
-never runs for it.
+and `capability=workers`, exactly as a command without its capability is. The wiring is proven by a test
+that asserts the endpoint carries the `workers` policy in its metadata — an in-handler `if` leaves that
+metadata empty — rather than by a response, which the handler could produce either way.
+
+**An unauthenticated caller is `401` in every environment, including one with no registered
+authentication scheme.** The challenge is answered by `CapabilityAuthorizationResultHandler`, which writes
+the `401` itself when there is no default challenge scheme to delegate to. Outside Development no scheme
+is registered ([ADR-0003](0003-development-jwt-authentication.md)), so the framework's own challenge would
+throw and answer `500`; a test boots the host in that environment and asserts `401`.
 
 ### Readiness is computed on every read and never stored
 
@@ -116,6 +123,10 @@ principles).
   test pins the column set from `information_schema`.
 - `List_WithoutTheWorkersCapability_Is403` and `List_Anonymous_Is401` — the platform-wide gate is the
   policy, and an unclassifiable caller does not see the fleet.
+- `TheEndpoint_CarriesTheWorkersPolicy_SoThePipelineEnforcesIt` — the `workers` policy is endpoint
+  metadata, so the pipeline refuses before the handler; removing `RequireAuthorization` fails it.
+- `List_AnonymousOutsideDevelopment_Is401_NotA500_BecauseNoSchemeIsRegistered` and
+  `CapabilityAuthorizationResultHandlerTests` — no scheme still answers `401`, never the framework throw.
 - `WorkerEndpointTests.Claim_AfterTheHeartbeatTimeout_Is409_WithHeartbeatExpired` — unchanged, and the
   anchor the list's verdict is compared against.
 - `PostgresWorkerStoreTests.List_ComputesReadinessPerRow_AndFiltersOnTheVerdict` and

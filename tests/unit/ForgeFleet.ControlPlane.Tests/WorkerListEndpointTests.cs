@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -153,6 +155,25 @@ public sealed class WorkerListEndpointTests(PostgresFixture fixture)
         Assert.Equal("worker-live", Assert.Single(workers)!["workerId"]!.GetValue<string>());
     }
 
+    /// <summary>
+    /// The gate is metadata on the endpoint, so `UseAuthorization` refuses before the handler. Checking the
+    /// metadata rather than a response is what distinguishes the pipeline from an `if` inside the handler:
+    /// an in-handler check leaves this metadata empty, which is the shape this test fails on.
+    /// </summary>
+    [Fact]
+    public void TheEndpoint_CarriesTheWorkersPolicy_SoThePipelineEnforcesIt()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var dataSource = scope.ServiceProvider.GetRequiredService<EndpointDataSource>();
+
+        var endpoint = Assert.Single(
+            dataSource.Endpoints.OfType<RouteEndpoint>(),
+            e => e.RoutePattern.RawText == "/v1/workers");
+
+        var authorize = Assert.Single(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());
+        Assert.Equal(ControlPlaneCapabilities.Workers, authorize.Policy);
+    }
+
     [Fact]
     public async Task List_WithoutTheWorkersCapability_Is403()
     {
@@ -181,6 +202,20 @@ public sealed class WorkerListEndpointTests(PostgresFixture fixture)
     {
         using var anonymous = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
         using var client = anonymous.CreateClient();
+
+        var response = await client.GetAsync("/v1/workers");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task List_AnonymousOutsideDevelopment_Is401_NotA500_BecauseNoSchemeIsRegistered()
+    {
+        // Production registers no authentication scheme (ADR-0003), so a framework challenge would throw
+        // and the request would be a 500 where SPEC §12.3 promises 401. Removing the explicit 401 branch in
+        // CapabilityAuthorizationResultHandler fails this test.
+        using var production = new ControlPlaneFactory(fixture.ConnectionString, environment: "Production");
+        using var client = production.CreateClient();
 
         var response = await client.GetAsync("/v1/workers");
 

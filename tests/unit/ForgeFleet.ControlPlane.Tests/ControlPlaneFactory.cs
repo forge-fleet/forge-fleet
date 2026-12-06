@@ -22,7 +22,8 @@ public sealed class ControlPlaneFactory(
     IReadOnlyDictionary<string, string?>? extraSettings = null,
     ProjectScopingOptions? scoping = null,
     IReadOnlyList<string>? capabilities = null,
-    Authorization.ICommandCapabilityPolicy? commandPolicy = null)
+    Authorization.ICommandCapabilityPolicy? commandPolicy = null,
+    string environment = "Development")
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -49,6 +50,10 @@ public sealed class ControlPlaneFactory(
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        // Production boots the real "no authentication scheme" wiring of ADR-0003, which is the only way to
+        // reach a challenge that has no scheme to delegate to. Every other test stays in Development.
+        builder.UseEnvironment(environment);
+
         // The fixture created the schema already; migrating again per host is wasted work.
         builder.ConfigureAppConfiguration((_, config) =>
         {
@@ -86,32 +91,43 @@ public sealed class ControlPlaneFactory(
                 services.AddSingleton(commandPolicy);
             }
 
-            var authentication = services.AddAuthentication(
-                authenticated ? TestAuthHandler.SchemeName : AnonymousAuthHandler.SchemeName);
-
-            if (authenticated)
+            // Production registers no scheme at all (ADR-0003), so a test that boots it must not add one:
+            // that absence is the condition the 401-vs-500 behaviour depends on.
+            if (environment == "Production")
             {
-                // The subject is carried per factory, so a test can authenticate as an id of a chosen
-                // length without a static that a parallel test class would share.
-                authentication.AddScheme<TestAuthOptions, TestAuthHandler>(
-                    TestAuthHandler.SchemeName,
-                    options =>
-                    {
-                        options.Subject = subject;
-                        // The capability claims the authorization policies read. Default is every
-                        // capability, so a test opts into a refusal rather than out of one. ADR-0031.
-                        options.Capabilities = capabilities ?? Authorization.ControlPlaneCapabilities.All;
-                        // The primary project is the one this factory proves ownership of; any extra
-                        // claims model an ambiguous token, so a test can exercise that refusal.
-                        var extra = (scoping ?? ProjectScopingOptions.Default).ExtraClaims;
-                        options.Projects = Project is null ? extra : [Project, .. extra];
-                    });
+                services.RemoveAll<IAuthenticationSchemeProvider>();
+                services.RemoveAll<IAuthenticationService>();
+                services.AddAuthentication();
             }
             else
             {
-                authentication.AddScheme<AuthenticationSchemeOptions, AnonymousAuthHandler>(
-                    AnonymousAuthHandler.SchemeName,
-                    configureOptions: null);
+                var authentication = services.AddAuthentication(
+                    authenticated ? TestAuthHandler.SchemeName : AnonymousAuthHandler.SchemeName);
+
+                if (authenticated)
+                {
+                    // The subject is carried per factory, so a test can authenticate as an id of a chosen
+                    // length without a static that a parallel test class would share.
+                    authentication.AddScheme<TestAuthOptions, TestAuthHandler>(
+                        TestAuthHandler.SchemeName,
+                        options =>
+                        {
+                            options.Subject = subject;
+                            // The capability claims the authorization policies read. Default is every
+                            // capability, so a test opts into a refusal rather than out of one. ADR-0031.
+                            options.Capabilities = capabilities ?? Authorization.ControlPlaneCapabilities.All;
+                            // The primary project is the one this factory proves ownership of; any extra
+                            // claims model an ambiguous token, so a test can exercise that refusal.
+                            var extra = (scoping ?? ProjectScopingOptions.Default).ExtraClaims;
+                            options.Projects = Project is null ? extra : [Project, .. extra];
+                        });
+                }
+                else
+                {
+                    authentication.AddScheme<AuthenticationSchemeOptions, AnonymousAuthHandler>(
+                        AnonymousAuthHandler.SchemeName,
+                        configureOptions: null);
+                }
             }
         });
     }
