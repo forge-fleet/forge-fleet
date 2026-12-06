@@ -89,5 +89,7 @@ eligibility before the Gateway call. It also pins the paused and finalizing beha
 refusals, the `Transition`-versus-`StateMachine` split, and the confirmation table.
 [CommandPermissionEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/CommandPermissionEndpointTests.cs) proves
 over HTTP that a token without `budget` sees `Refused(Capability)` naming `budget` and that the same submission is `403`
-with the same capability; that every enum type is listed; that `deliveryModes.status` is the literal word `unknown` with no mode advertised; and
+with the same capability; that a token without `steer` on a finalizing run — a state that would also refuse `Steer` —
+gets the capability answer and the `403` naming it, which pins the gate-before-handler order end to end; that every enum
+type is listed; that `deliveryModes.status` is the literal word `unknown` with no mode advertised; and
 the `404` and `401` boundaries.

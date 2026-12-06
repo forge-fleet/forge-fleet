@@ -159,6 +159,44 @@ public sealed class CommandPermissionEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task CapabilityIsJudgedBeforeState_SoAFinalizingRunStillNamesTheMissingCapability()
+    {
+        // The run is finalizing, so the state accepts Kill; pick a command the state would *also* refuse so
+        // the two answers differ. Steer is refused by the state, and the token lacks `steer` too: the gate
+        // runs before the handler, so the answer must name the capability, exactly as the middleware's 403
+        // does. Pinning this over HTTP is what proves the order, not the projection's unit test alone.
+        using var factory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ControlPlaneCapabilities.Kill]);
+        using var client = factory.CreateClient();
+
+        var body = (await (await ReadAsync(client, FinalizingRunId)).Content.ReadFromJsonAsync<JsonObject>())!;
+        var steer = EntryOf(body, AgentCommandType.Steer);
+
+        Assert.False(steer["allowed"]!.GetValue<bool>());
+        Assert.Equal("Capability", steer["reason"]!.GetValue<string>());
+        Assert.Equal("steer", steer["capability"]!.GetValue<string>());
+
+        var submit = await client.PostAsync(
+            $"/v1/agent-runs/{FinalizingRunId}/commands",
+            new StringContent(
+                JsonSerializer.Serialize(new
+                {
+                    type = "Steer",
+                    idempotencyKey = "steer-without-capability",
+                    expectedRunVersion = 2,
+                    message = "This submission is refused by the gate, never by the state.",
+                }),
+                Encoding.UTF8,
+                "application/json"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, submit.StatusCode);
+        var problem = (await submit.Content.ReadFromJsonAsync<JsonObject>())!;
+        Assert.Equal("CapabilityRequired", problem["reason"]!.GetValue<string>());
+        Assert.Equal(steer["capability"]!.GetValue<string>(), problem["capability"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task NoRuntimeAdapter_ReportsUnknownDeliveryModes_AndAdvertisesNone()
     {
         var body = (await (await ReadAsync(_client, RunningRunId)).Content.ReadFromJsonAsync<JsonObject>())!;
