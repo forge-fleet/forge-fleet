@@ -1,6 +1,9 @@
 using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.AgentRuns;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.ControlPlane.Authorization;
 
@@ -15,11 +18,13 @@ public sealed class CommandCapabilityMiddleware(RequestDelegate next)
     public async Task InvokeAsync(
         HttpContext context,
         IAuthorizationService authorization,
-        ICommandCapabilityPolicy policy)
+        ICommandCapabilityPolicy policy,
+        IOptions<JsonOptions> jsonOptions)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(authorization);
         ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(jsonOptions);
 
         if (context.GetEndpoint()?.Metadata.GetMetadata<RequireCommandCapabilityMetadata>() is null)
         {
@@ -37,29 +42,19 @@ public sealed class CommandCapabilityMiddleware(RequestDelegate next)
             return;
         }
 
-        var (stated, type) = await ReadCommandTypeAsync(context.Request, context.RequestAborted);
+        var type = await ReadCommandTypeAsync(context.Request, jsonOptions.Value.SerializerOptions, context.RequestAborted);
 
         // A body that states no type is not an authorization answer: the endpoint returns its own 400
-        // naming the missing field, rather than a capability the caller never needed.
-        if (!stated)
+        // naming the missing field, rather than a capability the caller never needed. A malformed body
+        // is the same: binding fails here exactly as it would there, so the endpoint answers the 400.
+        if (type is null)
         {
             await next(context);
             return;
         }
 
-        // A stated type this build cannot name is refused here rather than handed to the applier, where
-        // an undefined numeric enum would surface as a state rejection instead of a policy answer.
-        if (type is null)
-        {
-            await RefuseAsync(
-                context,
-                "Capability required",
-                "The command 'type' is not a command type this build defines, so it has no authorization policy and is refused. SPEC §9.1.",
-                StatusCodes.Status403Forbidden,
-                reason: "CapabilityPolicyMissing");
-            return;
-        }
-
+        // An undefined enum value binds rather than throws, and has no policy, so it is refused here
+        // rather than handed to the applier, where it would surface as a state rejection.
         if (policy.RequiredCapability(type.Value) is not { } capability)
         {
             await RefuseAsync(
@@ -111,50 +106,37 @@ public sealed class CommandCapabilityMiddleware(RequestDelegate next)
     }
 
     /// <summary>
-    /// Whether the body states a type at all, and which one when this build can name it. A stated type
-    /// that cannot be named is reported as stated with no value. The stream is rewound so the endpoint
-    /// binds the same bytes.
+    /// The command type the submitted body states, or <see langword="null"/> when it states none or
+    /// cannot be bound at all. The body is deserialized into the same <see cref="SubmitCommandRequest"/>
+    /// with the same options the endpoint binds it with, so the gate and the handler cannot disagree
+    /// about which command was submitted — a differently-cased key, a JSON <c>null</c>, and a duplicate
+    /// key all resolve identically on both sides. The stream is rewound so the endpoint reads the same
+    /// bytes. SPEC §9.1, §16.2, ADR-0031.
     /// </summary>
-    private static async Task<(bool Stated, AgentCommandType? Type)> ReadCommandTypeAsync(
+    private static async Task<AgentCommandType?> ReadCommandTypeAsync(
         HttpRequest request,
+        JsonSerializerOptions options,
         CancellationToken cancellationToken)
     {
         if (request.ContentLength == 0)
         {
-            return (false, null);
+            return null;
         }
 
         request.EnableBuffering();
         try
         {
-            using var document = await JsonDocument.ParseAsync(request.Body, cancellationToken: cancellationToken);
-            if (document.RootElement.ValueKind != JsonValueKind.Object
-                || !document.RootElement.TryGetProperty("type", out var element))
-            {
-                return (false, null);
-            }
+            var submitted = await JsonSerializer.DeserializeAsync<SubmitCommandRequest>(
+                request.Body,
+                options,
+                cancellationToken);
 
-            if (element.ValueKind == JsonValueKind.String
-                && Enum.TryParse<AgentCommandType>(element.GetString(), ignoreCase: true, out var parsed)
-                && Enum.IsDefined(parsed))
-            {
-                return (true, parsed);
-            }
-
-            // The enum converter accepts a numeric value too, so a defined number is the same command.
-            if (element.ValueKind == JsonValueKind.Number
-                && element.TryGetInt32(out var number)
-                && Enum.IsDefined(typeof(AgentCommandType), number))
-            {
-                return (true, (AgentCommandType)number);
-            }
-
-            return (true, null);
+            return submitted?.Type;
         }
         catch (JsonException)
         {
             // A malformed body is the endpoint's 400, not an authorization decision.
-            return (false, null);
+            return null;
         }
         finally
         {

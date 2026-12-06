@@ -284,6 +284,69 @@ public sealed class AgentCommandEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("type")]
+    [InlineData("Type")]
+    [InlineData("TYPE")]
+    public async Task DifferentlyCasedTypeKey_IsGated_GateAndHandlerAgree(string key)
+    {
+        // The endpoint binds case-insensitively, so the gate must too: a `Type` key must not slip past
+        // the policy and reach the handler as a Kill. SPEC §9.1, LC-08, ADR-0031.
+        using var steerOnlyFactory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.Steer]);
+        using var client = steerOnlyFactory.CreateClient();
+
+        var body = new Dictionary<string, object>
+        {
+            [key] = "Kill",
+            ["idempotencyKey"] = $"kill-{key}",
+            ["expectedRunVersion"] = SeededRunVersion,
+        };
+
+        var response = await client.PostAsync($"/v1/agent-runs/{RunId}/commands", Json(body));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("kill", problem!["capability"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task DuplicateTypeKey_IsGatedOnWhatTheHandlerBinds()
+    {
+        // The serializer takes the last duplicate, so the gate must authorize what the handler will
+        // actually apply, not the first spelling it happens to see. SPEC §9.1, LC-08, ADR-0031.
+        using var steerOnlyFactory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.Steer]);
+        using var client = steerOnlyFactory.CreateClient();
+
+        var response = await client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            new StringContent(
+                "{\"type\":\"Steer\",\"Type\":\"Kill\",\"idempotencyKey\":\"dup\",\"expectedRunVersion\":2}",
+                Encoding.UTF8,
+                "application/json"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("kill", problem!["capability"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task NullType_Is400_NamingTheMissingField_Not403()
+    {
+        // A JSON null states no type, so it is the endpoint's 400 rather than an authorization refusal
+        // for a capability the caller never needed. SPEC §16.3, ADR-0031.
+        var response = await _client.PostAsync(
+            $"/v1/agent-runs/{RunId}/commands",
+            Json(new { type = (string?)null, idempotencyKey = "null-type", expectedRunVersion = SeededRunVersion }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Contains("type", problem!["detail"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task CommandRejectedByAcceptanceRule_Is422()
     {

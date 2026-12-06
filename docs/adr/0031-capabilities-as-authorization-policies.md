@@ -42,8 +42,10 @@ does not need a new claim shape.
 `POST /v1/agent-runs/{id}/commands` is one endpoint for nine command types, so a single static policy cannot name
 the capability: the body does. The endpoint is marked with `RequireCommandCapabilityMetadata`, and
 [`CommandCapabilityMiddleware`](../../src/ForgeFleet.ControlPlane/Authorization/CommandCapabilityMiddleware.cs)
-reads the submitted `type`, resolves its capability through [`ICommandCapabilityPolicy`](../../src/ForgeFleet.ControlPlane/Authorization/ICommandCapabilityPolicy.cs),
-and calls `IAuthorizationService.AuthorizeAsync` with the policy name **before** the handler runs. The mapping
+resolves the capability and calls `IAuthorizationService.AuthorizeAsync` with the policy name **before** the handler
+runs. The middleware deserializes the body into the *same* `SubmitCommandRequest` with the *same* `JsonSerializerOptions`
+the endpoint binds it with, so the gate and the handler can never disagree about which command was submitted: a
+differently-cased `Type` key, a duplicate key, or a JSON `null` all resolve identically on both sides. The mapping
 lives in one place:
 
 | Command type                                | Capability   |
@@ -60,7 +62,8 @@ lives in one place:
 
 A command type the policy does not map is refused `403` with `reason: CapabilityPolicyMissing`, not allowed by
 default. A `type` value outside the enum is refused the same way rather than reaching the applier as a
-state rejection. This is the fail-closed shape [§9.1](../../SPEC.md#91-command-authorization-and-precedence)
+state rejection. A body that states no `type`, or states `null`, is not an authorization answer: it binds to a null
+`Type` and is left to the endpoint's `400`, which names the missing field. This is the fail-closed shape [§9.1](../../SPEC.md#91-command-authorization-and-precedence)
 requires: a command added to the contract without an entry in the table above cannot inherit access. A body with
 no `type` at all is left to the endpoint, whose `400` names the missing field — that is a malformed request, not
 an authorization answer.
@@ -93,5 +96,8 @@ token without `budget` is refused `403 CapabilityRequired` carrying the capabili
 persisted and the run version is unchanged — so the handler never ran; a token without `kill` is refused the same
 way; a token with no capability claim at all is refused, not granted anonymous access; a substitute policy that
 maps nothing (`UnmappedCommandCapabilityPolicy`) refuses `403 CapabilityPolicyMissing` and writes nothing; and an
-undefined numeric `type` is refused `403` rather than answered `422`. [ProjectScopingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ProjectScopingTests.cs)
-still passes, so the capability policy does not disturb the project-scoped `404`.
+undefined numeric `type` is refused `403` rather than answered `422`. `DifferentlyCasedTypeKey_IsGated_GateAndHandlerAgree`
+and `DuplicateTypeKey_IsGatedOnWhatTheHandlerBinds` prove a `Type` key and a last-wins duplicate are gated on what the
+handler binds; `NullType_Is400_NamingTheMissingField_Not403` proves a JSON `null` is the endpoint's `400`.
+[ProjectScopingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ProjectScopingTests.cs) still passes, so the
+capability policy does not disturb the project-scoped `404`.
