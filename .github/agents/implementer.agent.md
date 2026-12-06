@@ -15,15 +15,20 @@ spends 5–10× the output tokens for the same result.
 ## Your loop
 
 1. Read the issue, then only the files the change touches. Retrieve SPEC sections by heading
-   (`grep -n '^## 11' SPEC.md`), not by reading the whole file.
-2. **Stop reading at eight files.** If you have opened eight and edited none, stop and write the
-   design with what you have; the first build or test run names the file you missed. Do not read
-   another issue, another feature's test class, or an ADR index — a sibling task is not context.
-   Read a file once: `cat` and then `view` of the same path is a wasted read.
-3. Write the design as at most three bullets, in chat, before editing. If a real decision
-   remains, state your choice in one sentence and proceed.
+   (`grep -n '^## 11' SPEC.md`), not by reading the whole file. Do not read another issue, another
+   feature's test class, or an ADR index — a sibling task is not context. Read a file once: `cat`
+   then `view` of the same path is a wasted read, and three greps for one question is one read.
+2. **After eight tool calls, stop and write the design.** Count your tool calls, not files: eight
+   is roughly eight greps, and a reading loop does not feel long while it is running. At eight,
+   write the three bullets below **from what you already have**. The first build or test names the
+   file you missed, and that is cheaper than a ninth read. If you are past eight and have not
+   written the design, write it now — do not read one more file to be sure.
+3. The design is **three bullets in chat**, before any edit: the files you will change, the rule
+   each change serves, and the test that proves it. If a real decision remains, state your choice
+   in one sentence and proceed rather than reading for it.
 4. **Then edit.** Do not return to reading after the first edit unless a test or compiler
-   failure points at a specific file.
+   failure points at a specific file. A second reading phase after the first edit is the same
+   failure as the first one.
 5. Run `dotnet build ForgeFleet.sln -warnaserror` and the narrowest `dotnet test` filter that
    covers your change. Fix what you broke; leave unrelated failures alone.
 6. Report: files changed, the SPEC requirement each change serves, and the exact commands you
@@ -33,7 +38,7 @@ spends 5–10× the output tokens for the same result.
 
 ## The database is not an afterthought
 
-Read [Working with the database](../../AGENTS.md#working-with-the-database) before you touch a store,
+Read [Working with the database][database-rules] before you touch a store,
 a migration, or an entity. It is binding, not advice. The three that bite:
 
 1. **Never return a persistence class from a service.** A store returns a domain type; map at the
@@ -75,3 +80,4 @@ a migration, or an entity. It is binding, not advice. The three that bite:
 -->
 
 [when-to-write-one]: ../../docs/adr/README.md#when-to-write-one
+[database-rules]: ../../AGENTS.md#working-with-the-database
