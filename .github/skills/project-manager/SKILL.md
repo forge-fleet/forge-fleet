@@ -44,9 +44,8 @@ This skill covers three things and refuses a fourth:
    an unfinished ticket. See [Fields][fields-the-issue-view-is-the-ticket].
 7. **Re-verify what you set.** The command exiting `0` is not proof; read the issue back and compare.
 8. **Size it before you write it.** If the work may not fit one pull request, start the
-   [Solution Architect](../../agents/solution-architect.agent.md) and write one issue per slice it
-   returns. See [Sizing][sizing-before-you-write]. Splitting an invariant — a transitions table,
-   one transaction, one fencing predicate — is worse than filing one large issue.
+   [Solution Architect](../../agents/solution-architect.agent.md) and file one issue per slice it
+   returns. Splitting an invariant is worse than a large issue — see [Sizing][sizing-before-you-write].
 
 ## Reading the repository before writing anything
 
@@ -77,48 +76,17 @@ Then answer, in one sentence each, before writing a ticket:
 
 ## Sizing before you write
 
-An issue that names three outcomes produces a pull request nobody can review. The largest merged
-change in this repository touched 82 files, and the worst review load came from a ticket whose work
-was really two projects sharing a branch. Size is decided **before** the issue is filed, not
-discovered in review.
+An issue that names several unrelated outcomes produces a pull request nobody can review. Decide the
+size before the issue is filed: if the work might not fit one PR, start the
+[Solution Architect](../../agents/solution-architect.agent.md) as a subagent with the issue draft and
+write **one issue per slice it returns**, with the edges it names. If it returns `ONE PR`, file one
+issue.
 
-The counts are cheap to take and they are the whole test:
+The architect owns the method — the five counts, the invariant that keeps work whole, the split
+rules. Do not restate them here; pass it the draft and read its answer.
 
-| Count | How | A size signal |
-| --- | --- | --- |
-| **Projects touched** | `src/` folders the change edits | more than two |
-| **New types** | one type per file is enforced, so a type is a file — records and enums count | more than ~10 |
-| **Migrations** | schema changes, three files each plus an ordering question | more than one |
-| **Endpoints** | each is a contract, a handler, a store method, a test class | more than two |
-| **Independent test surfaces** | part of the work provable while the rest is unimplemented | two or more |
-
-None of these is a hard limit — an invariant that must stay whole outranks all of them. When a
-transitions table, one transaction, one fencing predicate, or one budget rule is involved, the work
-is one issue however many files it touches. Say that out loud rather than splitting a correctness
-rule in half.
-
-When the counts say "several", **do not split it yourself and do not write one large issue**. Start
-the [Solution Architect](../../agents/solution-architect.agent.md) as a subagent, give it the issue
-draft and the counts, and ask for a decomposition. It is read-only; it returns slices with their
-edges and it does not file anything. Then write one issue per slice, in its order, with
-`--blocked-by` set from the returned graph.
-
-If the architect returns `ONE PR`, write one issue and record in the report that the size was
-checked — a large issue is acceptable when a stated invariant keeps it whole, and unacceptable when
-nobody asked the question.
-
-### Splitting rules the architect applies
-
-- **One observable outcome per slice.** Its criteria are provable without its siblings, or the edge
-  is wrong.
-- **Siblings, not phases.** Prefer a split by capability; an issue that only prepares for another is
-  a blocker and must say so.
-- **A migration blocks the slice that needs its column**, rather than two migrations in one slice.
-- **Six acceptance criteria is the ceiling.** Beyond it the slice is a container again.
-- **Every slice names what it leaves out**, so the implementer does not rebuild the whole original
-  issue inside the first slice.
-
-A split you cannot defend with a count is not a split. Prefer `ONE PR` with a reason.
+A large issue is acceptable when the size was checked and an invariant keeps it whole, not when
+nobody asked.
 
 ## Issue anatomy
 

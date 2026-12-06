@@ -496,16 +496,12 @@ Every issue carries the fields its view shows — type, milestone, labels, proje
 the board has one — set at creation with `gh issue create` and the GraphQL field mutation the skill
 documents. A blank field is an unfinished ticket.
 
-**Size the work before filing it.** An issue that names three outcomes produces a pull request nobody
-can review, and the merged changes here run large: the biggest touched 82 files, mostly because one
-type per file makes a record a file and an EF migration makes three. Before writing a ticket, count
-the `src/` projects touched, the new types, the migrations, and the endpoints. More than two projects
-or roughly ten new types is a signal to start the
-[Solution Architect](.github/agents/solution-architect.agent.md) as a subagent and write **one issue
-per slice it returns**, with the edges it names. An invariant — a transitions table, one
-transaction, one fencing predicate, one budget rule — keeps the work in one issue however large it
-is; never split one of those to hit a file count. A large issue is acceptable when the question was
-asked and answered, not when nobody asked.
+**Size the work before filing it.** If an issue may not fit one pull request — more than two `src/`
+projects, or roughly ten new types — start the
+[Solution Architect](.github/agents/solution-architect.agent.md) and file one issue per slice it
+returns. The architect owns the counting method and the split rules; do not restate them here. An
+invariant keeps the work in one issue however large it is: never split a transitions table, one
+transaction, one fencing predicate, or one budget rule to hit a file count.
 
 ## Reviewing a pull request
 
