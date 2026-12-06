@@ -425,19 +425,21 @@ explicitly set to ask.
 
 ## Custom agents
 
-Three roles have their own agent definitions under [.github/agents](.github/agents). The preferred
+Four roles have their own agent definitions under [.github/agents](.github/agents). The preferred
 model for each lives in the agent body and in the table below, not in frontmatter — see
 [portability](#portability) for why.
 
-| Agent                                              | Preferred model                                                  | Use                                                                                                      |
-| -------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [Implementer](.github/agents/implementer.agent.md) | `deepseek-v4.1-flash:cloud`, fallback `minimax-m3.1-flash:cloud` | Writes and changes source, tests, migrations. Owns the design-then-edit loop and the build/test gate.    |
-| [Scribe](.github/agents/scribe.agent.md)           | `glm-5.3-flash:cloud`, fallback `mimo-v2.6-flash:cloud`          | Maintains ADRs, guides, and cross-links. Has no rights outside Markdown.                                 |
-| [Reviewer](.github/agents/reviewer.agent.md)       | `deepseek-v4.1-pro:cloud`, else `deepseek-v4.1-flash:cloud`      | Runs the [PR review skill](.github/skills/pr-review/SKILL.md). Read-only: reports findings, never edits. |
+| Agent                                                            | Preferred model                                                  | Use                                                                                                      |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [Implementer](.github/agents/implementer.agent.md)               | `deepseek-v4.1-flash:cloud`, fallback `minimax-m3.1-flash:cloud` | Writes and changes source, tests, migrations. Owns the design-then-edit loop and the build/test gate.    |
+| [Scribe](.github/agents/scribe.agent.md)                         | `glm-5.3-flash:cloud`, fallback `mimo-v2.6-flash:cloud`          | Maintains ADRs, guides, and cross-links. Has no rights outside Markdown.                                 |
+| [Reviewer](.github/agents/reviewer.agent.md)                     | `deepseek-v4.1-pro:cloud`, else `deepseek-v4.1-flash:cloud`      | Runs the [PR review skill](.github/skills/pr-review/SKILL.md). Read-only: reports findings, never edits. |
+| [Solution Architect](.github/agents/solution-architect.agent.md) | `deepseek-v4.1-pro:cloud`, else `deepseek-v4.1-flash:cloud`      | Decides whether an issue is one PR or several, and returns the slices with their dependency edges. Read-only: files nothing. |
 
 Each agent inherits [AGENTS.md](AGENTS.md); its body carries only the role-specific loop. The main
-agent may run any of them as a subagent — the implementer for a bounded code change, the scribe
-after behaviour settles, the reviewer before a merge.
+agent may run any of them as a subagent — the architect before a large issue is filed, the
+implementer for a bounded code change, the scribe after behaviour settles, the reviewer before a
+merge.
 
 ### Reasoning levels
 
@@ -491,8 +493,19 @@ the blocker — not that two issues touch the same files. There is no "why this 
 prose "Blocked by" list: both duplicate a field and go stale.
 
 Every issue carries the fields its view shows — type, milestone, labels, project, and priority where
-the board has one — set at creation with `gh issue create` (and `gh project item-edit` for project
-fields). A blank field is an unfinished ticket.
+the board has one — set at creation with `gh issue create` and the GraphQL field mutation the skill
+documents. A blank field is an unfinished ticket.
+
+**Size the work before filing it.** An issue that names three outcomes produces a pull request nobody
+can review, and the merged changes here run large: the biggest touched 82 files, mostly because one
+type per file makes a record a file and an EF migration makes three. Before writing a ticket, count
+the `src/` projects touched, the new types, the migrations, and the endpoints. More than two projects
+or roughly ten new types is a signal to start the
+[Solution Architect](.github/agents/solution-architect.agent.md) as a subagent and write **one issue
+per slice it returns**, with the edges it names. An invariant — a transitions table, one
+transaction, one fencing predicate, one budget rule — keeps the work in one issue however large it
+is; never split one of those to hit a file count. A large issue is acceptable when the question was
+asked and answered, not when nobody asked.
 
 ## Reviewing a pull request
 
