@@ -42,6 +42,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0029](0029-supervisor-fake-runtime-adapter.md)            | The Supervisor, a fake runtime adapter, and the fenced start report                          | Accepted (PoC)                             |
 | [0030](0030-project-binding-and-scoped-run-reads.md)       | A project is a row with an owner; a run is bound to it and reads are scoped                  | Accepted (PoC)                             |
 | [0031](0031-capabilities-as-authorization-policies.md)     | Capabilities are named authorization policies; a missing one is `403`                        | Accepted (PoC)                             |
+| [0032](0032-run-list-cursor-paging.md)                     | A run list pages by run-id keyset over a `(ProjectId, RunId)` index                          | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

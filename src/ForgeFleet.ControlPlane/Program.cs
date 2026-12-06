@@ -177,6 +177,7 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
 app.MapProjectEndpoints();
 app.MapAgentRunEndpoints();
+app.MapAgentRunListEndpoints();
 app.MapAgentRunCommandEndpoints();
 app.MapWorkerEndpoints();
 app.MapLeaseEndpoints();

@@ -770,6 +770,95 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     }
 
     /// <summary>
+    /// Keyset-paged, project-scoped list of runs, newest first. The predicate and the ordering are the
+    /// composite <c>(ProjectId, RunId)</c> index, so a page is a range scan with no in-memory sort.
+    /// SPEC §12.3, ADR-0032.
+    /// </summary>
+    public async Task<AgentRunPage> ListAsync(
+        AgentRunListQuery query,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentOutOfRangeException.ThrowIfLessThan(query.Max, 1);
+
+        var runs = db.AgentRuns.AsNoTracking().Where(r => r.ProjectId == query.ProjectId);
+
+        // Each filter is a caller-supplied restriction on the project's own runs, so it narrows the set
+        // rather than widening it. A null filter is "no restriction", not "match a null column".
+        if (query.State is { } state)
+        {
+            runs = runs.Where(r => r.State == state);
+        }
+
+        if (query.TaskId is { } taskId)
+        {
+            runs = runs.Where(r => r.TaskId == taskId);
+        }
+
+        if (query.AttemptId is { } attemptId)
+        {
+            runs = runs.Where(r => r.AttemptId == attemptId);
+        }
+
+        if (query.AgentId is { } agentId)
+        {
+            runs = runs.Where(r => r.AgentId == agentId);
+        }
+
+        if (query.CreatedAfter is { } createdAfter)
+        {
+            runs = runs.Where(r => r.CreatedAt > createdAfter);
+        }
+
+        // The cursor is exclusive on run id: a page resumes strictly older than the last row handed
+        // back, so a concurrently created run — which is always newer — cannot shift or repeat a row.
+        if (query.AfterRunId is { } afterRunId)
+        {
+            runs = runs.Where(r => r.RunId < afterRunId);
+        }
+
+        // One extra row distinguishes "the page was full" from "that was everything".
+        var rows = await runs
+            .OrderByDescending(r => r.RunId)
+            .Take(query.Max + 1)
+            .ToListAsync(cancellationToken);
+
+        var hasMore = rows.Count > query.Max;
+        if (hasMore)
+        {
+            rows.RemoveAt(rows.Count - 1);
+        }
+
+        var summaries = rows.ConvertAll(row => ToSummary(row));
+
+        // The cursor is the last run id handed back, so a resumed read neither repeats nor skips the
+        // boundary. An empty page leaves the caller's cursor where it was.
+        var nextRunId = summaries.Count > 0 ? summaries[^1].RunId : query.AfterRunId;
+
+        return new AgentRunPage(summaries, nextRunId, hasMore);
+    }
+
+    /// <summary>
+    /// Projects a row onto the list summary. A list carries what an operator scans — identity, state,
+    /// timing, fence — and never the credential or workspace detail an inspection adds, so the
+    /// projection is explicit rather than a whole-row pass-through. SPEC §12.3, ADR-0032.
+    /// </summary>
+    private static AgentRunSummary ToSummary(AgentRunRecord row) => new(
+        row.RunId,
+        row.TaskId,
+        row.AgentId,
+        row.AttemptId,
+        row.State,
+        row.Outcome,
+        row.CleanupStatus,
+        row.Version,
+        row.LeaseEpoch,
+        row.CreatedAt,
+        row.Deadline,
+        row.StartedAt,
+        row.FinishedAt);
+
+    /// <summary>
     /// Answers a create that found an existing run for the attempt. Only the create that made the
     /// run is a replay; a different key asking for different work is a conflict, because returning
     /// the stored run would report success for a create that never happened. A replay of a run that

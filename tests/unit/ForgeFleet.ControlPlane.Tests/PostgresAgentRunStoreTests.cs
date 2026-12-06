@@ -910,4 +910,93 @@ Now,
         Assert.Equal(CommandSubmissionStatus.RunNotFound, submission.Status);
         Assert.Null(submission.Acceptance);
     }
+
+    [Fact]
+    public async Task List_ReturnsOnlyTheProjectsRuns_InRunIdOrder()
+    {
+        var store = await CreateStoreAsync();
+        await store.CreateAsync(NewRun("attempt-a", "key-a", Now), Now, default);
+        await store.CreateAsync(NewRun("attempt-b", "key-b", Now), Now, default);
+
+        var page = await store.ListAsync(
+            new AgentRunListQuery(_projectId, null, null, null, null, null, null, 50),
+            CancellationToken.None);
+
+        Assert.Equal(2, page.Runs.Count);
+        Assert.True(page.Runs[0].RunId > page.Runs[1].RunId, "newest first");
+        Assert.False(page.HasMore);
+
+        // Another project sees none of them: the project predicate is in the query. ADR-0030.
+        var other = await store.ListAsync(
+            new AgentRunListQuery(_projectId + 1, null, null, null, null, null, null, 50),
+            CancellationToken.None);
+        Assert.Empty(other.Runs);
+    }
+
+    [Fact]
+    public async Task List_QueryPlan_UsesTheProjectRunIndex_NotASequentialScan()
+    {
+        // Enough rows that the planner has a real choice: a handful of rows makes a sequential scan
+        // genuinely cheaper, so a small table would not prove the index is the one the list gets.
+        await using (var seed = await fixture.CreateDbContextAsync())
+        {
+            for (var i = 0; i < 400; i++)
+            {
+                seed.AgentRuns.Add(new AgentRunRecord
+                {
+                    ProjectId = _projectId,
+                    TaskId = "task-1",
+                    AgentId = "developer",
+                    AttemptId = $"attempt-seed-{i.ToString(CultureInfo.InvariantCulture)}",
+                    State = AgentRunState.Pending,
+                    CleanupStatus = CleanupStatus.Pending,
+                    Deadline = Now.AddHours(1),
+                    CreatedAt = Now,
+                });
+            }
+
+            await seed.SaveChangesAsync();
+        }
+
+        var interceptor = new CapturingCommandInterceptor();
+        var store = await CreateStoreAsync(fixture.BuildOptions(interceptor));
+
+        var page = await store.ListAsync(
+            new AgentRunListQuery(_projectId, null, null, null, null, null, null, 50),
+            CancellationToken.None);
+        Assert.Equal(50, page.Runs.Count);
+
+        Assert.NotNull(interceptor.LastSql);
+
+        // Explain the exact SQL the list sent, with its own parameters, so the plan is the one paging
+        // would get. A sequential scan over the whole table is the failure this guards against: the
+        // composite index exists precisely so paging does not sort or scan. SPEC §12.3, ADR-0032.
+        var plan = await ExplainAsync(interceptor.LastSql, interceptor.LastParameters);
+
+        Assert.Contains("IX_agent_runs_ProjectId_RunId", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("Seq Scan on agent_runs", plan, StringComparison.Ordinal);
+    }
+
+    private async Task<string> ExplainAsync(string sql, IReadOnlyList<System.Data.Common.DbParameter> parameters)
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+
+        await using var command = connection.CreateCommand();
+        // EXPLAIN ANALYZE with buffers forces the plan and shows which index was used.
+        command.CommandText = $"EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) {sql}";
+        foreach (var parameter in parameters)
+        {
+            command.Parameters.Add(parameter);
+        }
+
+        var lines = new System.Text.StringBuilder();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            lines.AppendLine(reader.GetString(0));
+        }
+
+        return lines.ToString();
+    }
 }

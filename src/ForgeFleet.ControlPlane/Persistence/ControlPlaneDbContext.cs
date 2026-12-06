@@ -85,7 +85,13 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // Every run belongs to a project and every operator read filters on it, so the column is
             // required and indexed rather than nullable and scanned. SPEC §10, ADR-0030.
             run.Property(r => r.ProjectId).IsRequired();
-            run.HasIndex(r => r.ProjectId);
+
+            // The list reads the newest runs of one project, so the index is the project predicate
+            // followed by the cursor column in the order the query sorts on: a range scan descends
+            // "RunId" within one project with no sort step. A single-column ProjectId index would
+            // satisfy the filter and then sort every matching row, which is exactly what paging must
+            // not do. SPEC §12.3, ADR-0032.
+            run.HasIndex(r => new { r.ProjectId, r.RunId });
             run.HasOne<ProjectRecord>()
                 .WithMany()
                 .HasForeignKey(r => r.ProjectId)
