@@ -146,6 +146,26 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
 
             while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
             {
+                // `[DONE]` is the provider's own end of the answer. Reading further would make "the
+                // socket closed" the completion test: a keep-alive connection would hold the claim,
+                // the heartbeat and the reservation until the HTTP timeout, and a reset after a
+                // complete answer would charge a request the provider already finished. Stop here.
+                if (IsDoneLine(line))
+                {
+                    if (frame.Length > 0)
+                    {
+                        yield return ReadFrame(FrameBytes(frame));
+                    }
+
+                    yield return new ProviderStreamEvent
+                    {
+                        Data = Encoding.UTF8.GetBytes("data: [DONE]\n\n"),
+                        IsCompletion = true,
+                    };
+
+                    yield break;
+                }
+
                 // An empty line terminates one server-sent event. Lines are re-emitted with LF, which
                 // is what an SSE client parses, so a provider that writes CRLF does not have its
                 // framing copied into the client's parser. SPEC LLM-04.
@@ -156,13 +176,15 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
                         continue;
                     }
 
-                    await frame.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false);
-                    yield return ReadFrame(frame.ToArray());
+                    yield return ReadFrame(FrameBytes(frame));
                     frame.SetLength(0);
                     continue;
                 }
 
                 await frame.WriteAsync(Encoding.UTF8.GetBytes(line), cancellationToken).ConfigureAwait(false);
+
+                // The line terminator is re-emitted rather than copied: LF is what an SSE client
+                // parses, and the reader has already consumed whatever the provider wrote.
                 await frame.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false);
             }
 
@@ -171,10 +193,18 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
             // settle it as a completed answer. SPEC LLM-04.
             if (frame.Length > 0)
             {
-                yield return ReadFrame(frame.ToArray()) with { IsTruncated = true };
+                yield return ReadFrame(FrameBytes(frame)) with { IsTruncated = true };
             }
         }
     }
+
+    /// <summary>One event's text: its lines and the blank line that terminates it. SPEC LLM-04.</summary>
+    private static byte[] FrameBytes(MemoryStream frame) => [.. frame.ToArray(), (byte)'\n'];
+
+    /// <summary>The provider's terminator, however it padded the value.</summary>
+    private static bool IsDoneLine(string line) =>
+        line.StartsWith("data:", StringComparison.Ordinal)
+        && string.Equals(line["data:".Length..].Trim(), "[DONE]", StringComparison.Ordinal);
 
     /// <summary>
     /// Extracts what the Gateway must meter from one forwarded event: the provider's usage report.

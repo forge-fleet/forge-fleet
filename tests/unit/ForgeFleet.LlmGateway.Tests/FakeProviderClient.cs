@@ -85,6 +85,52 @@ public sealed class FakeProviderClient : IProviderClient
     }
 
     /// <summary>
+    /// Streams the payloads, the usage, and <c>[DONE]</c>, then throws — a connection that reset after
+    /// the provider finished its answer. The client must have stopped at the terminator.
+    /// </summary>
+    public FakeProviderClient RespondWithStreamAfterDone(
+        string[] frames,
+        ChatCompletionUsage usage)
+    {
+        _streams.Enqueue(_ => ProviderStreamResponse.Streamed(
+            200,
+            DoneThenThrowAsync(frames, usage)));
+        return this;
+    }
+
+    private async IAsyncEnumerable<ProviderStreamEvent> DoneThenThrowAsync(
+        string[] frames,
+        ChatCompletionUsage usage)
+    {
+        using var closed = new StreamCloser(StreamClosed);
+        try
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+
+            for (var index = 0; index < frames.Length; index++)
+            {
+                yield return new ProviderStreamEvent
+                {
+                    Data = System.Text.Encoding.UTF8.GetBytes($"data: {frames[index]}\n\n"),
+                    Usage = index == frames.Length - 1 ? usage : null,
+                };
+            }
+
+            yield return new ProviderStreamEvent
+            {
+                Data = System.Text.Encoding.UTF8.GetBytes("data: [DONE]\n\n"),
+                IsCompletion = true,
+            };
+
+            throw new HttpIOException(HttpRequestError.ResponseEnded, "the connection reset after [DONE]");
+        }
+        finally
+        {
+            closed.Signal();
+        }
+    }
+
+    /// <summary>
     /// Answers the next streaming call with the given payloads, then yields a partial frame without
     /// its terminating blank line and stops — the EOF-terminated body a dropped connection produces.
     /// </summary>
@@ -164,11 +210,14 @@ public sealed class FakeProviderClient : IProviderClient
             {
                 await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-                var isLast = index == frames.Length - 1;
+                // The provider's trailing usage arrives in the event before its terminator, which is
+                // also where the real client stops reading.
+                var isLastPayload = index == frames.Length - 1
+                    || string.Equals(frames[index + 1], "[DONE]", StringComparison.Ordinal);
                 yield return new ProviderStreamEvent
                 {
                     Data = System.Text.Encoding.UTF8.GetBytes($"data: {frames[index]}\n\n"),
-                    Usage = isLast && completed ? usage : null,
+                    Usage = isLastPayload && completed ? usage : null,
                 };
             }
 

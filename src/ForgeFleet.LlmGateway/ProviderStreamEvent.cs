@@ -19,6 +19,13 @@ public sealed record ProviderStreamEvent
     public ChatCompletionUsage? Usage { get; init; }
 
     /// <summary>
+    /// True for the provider's own end marker (<c>data: [DONE]</c>). It is the answer's end, not
+    /// merely the last frame seen: the Gateway stops reading here, so a connection that lingers or
+    /// resets afterwards cannot turn a completed answer into a charged failure. SPEC LLM-04.
+    /// </summary>
+    public bool IsCompletion { get; init; }
+
+    /// <summary>
     /// True when the body ended before this event's terminating blank line. An EOF-terminated body
     /// is the one way a dropped connection and a clean end look alike, so the frame carries the fact
     /// rather than leaving the caller to guess, and the stream is treated as broken. SPEC LLM-04.
