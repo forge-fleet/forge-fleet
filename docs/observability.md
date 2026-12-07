@@ -17,10 +17,10 @@ token: it reports aggregates, never a run's payload, task text, or a credential.
 | Metric                                               | Type    | Labels                        | Derived from                                                                          |
 | ---------------------------------------------------- | ------- | ----------------------------- | ------------------------------------------------------------------------------------- |
 | `forgefleet_control_plane_runs`                      | gauge   | `state`                       | `agent_runs` grouped by `State`; every state gets a series even at zero                |
-| `forgefleet_control_plane_command_deliveries`        | gauge   | `delivery_status`             | `command_deliveries` grouped by `Status`                                              |
+| `forgefleet_control_plane_command_deliveries`        | gauge   | `delivery_status`             | each command's latest-epoch delivery row, grouped by `Status` (commands, not rows)    |
 | `forgefleet_control_plane_lease_ends_total`          | counter | `lease_end_reason`            | `leases` where `EndedAt` is set, split `Expired`/`Released` by `EndedAt = ExpiresAt`  |
 | `forgefleet_control_plane_cleanup_status`            | gauge   | `cleanup_status`              | finished `agent_runs` grouped by `CleanupStatus`                                      |
-| `forgefleet_control_plane_cleanup_lag_seconds`       | gauge   | `run_id`                      | `CleanupCompletedAt − FinishedAt`, only where cleanup reached `Succeeded`             |
+| `forgefleet_control_plane_cleanup_lag_seconds`       | histogram | `le`                        | `CleanupCompletedAt − FinishedAt`, bucketed (60/300/900/3600 s + `+Inf`), only where cleanup reached `Succeeded` |
 | `forgefleet_control_plane_events_recorded`           | gauge   | —                             | `count(agent_events)`; a durable total, not a windowed rate                           |
 
 The names and types live in [`MetricNames`](../src/ForgeFleet.ControlPlane/Observability/MetricNames.cs);
@@ -33,13 +33,28 @@ release instant when a holder hands the lease back ([ADR-0021](adr/0021-lease-li
 the two are distinguishable without a second column — and they must stay distinct: an expiry is work that
 stopped on its own, a release is work stopped on purpose.
 
-### Cleanup lag is absent, not zero
+### Command deliveries count commands, not rows
+
+A command has one `command_deliveries` row per claiming epoch, so the gauge takes the latest epoch per
+command and groups by that status — the same "latest grant describes the command now" rule the command list
+follows ([ADR-0036](adr/0036-command-list-delivery-status.md)). Counting rows would double a redelivered
+command and keep an earlier epoch's `Failed` after a later epoch reached `Applied`.
+
+### Cleanup lag is a bounded histogram, and absent when not measured
+
+The lag is cut into fixed cumulative buckets (60, 300, 900, 3600 seconds and `+Inf`) plus `_sum`/`_count`,
+so the family keeps a constant number of series however many runs finish; a per-run `run_id` label would grow
+without bound because `agent_runs` is never deleted.
 
 A run whose cleanup has not completed has no `CleanupCompletedAt`
 ([`agent_runs`](../src/ForgeFleet.ControlPlane/Persistence/AgentRunRecord.cs), migration
-`AddRunCleanupCompletedAt`), so it produces **no** `cleanup_lag_seconds` series. Rendering it as `0` would
+`AddRunCleanupCompletedAt`), so it contributes to **no** `cleanup_lag_seconds` bucket or count. Rendering it as `0` would
 look like an instantaneous reclaim; a missing series means "not measured yet". The same run still appears in
 `cleanup_status` under `Pending`/`InProgress`/`Failed`.
+
+`lease_end_reason` is classified by `Contracts.LeaseEndReasons`, and `cleanup_lag_seconds` by
+`Contracts.AgentRun.CleanupLagBetween`; the store projects the two column values and calls the same helper, so
+the rule has one copy (ADR-0037).
 
 ## Traces
 
@@ -60,7 +75,7 @@ enumerates it.
 | Span attribute          | Metric label           | Meaning                                                    |
 | ----------------------- | ---------------------- | ---------------------------------------------------------- |
 | `trace.id`              | `trace_id`             | The trace's own id                                         |
-| `run.id`                | `run_id`               | The run                                                    |
+| `run.id`                | `run_id`               | The run (only used as a span attribute; not a series label)|
 | `attempt.id`            | `attempt_id`           | The attempt's external identity (the Gateway grant key)    |
 | `task.id`               | `task_id`              | The task the attempt works on                              |
 | `command.id`            | `command_id`           | The command a delivery or lifecycle step concerns          |

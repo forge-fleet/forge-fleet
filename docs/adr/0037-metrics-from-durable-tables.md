@@ -6,7 +6,7 @@
 | **Date**        | 2026-12-07                                                                                                                                                                                                            |
 | **Spec**        | [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19.2 Observability and operations](../../SPEC.md#192-observability-and-operations)                                                  |
 | **Related**     | [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease expiry writes `EndedAt = ExpiresAt` · [ADR-0023](0023-durable-agent-event-log.md) the event log · [#54](https://github.com/forge-fleet/forge-fleet/issues/54) event retention |
-| **Verification** | [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) · [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs) · [CleanupAndLeaseTelemetryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CleanupAndLeaseTelemetryTests.cs) |
+| **Verification** | [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) · [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs) · [ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs) · [CleanupAndLeaseTelemetryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CleanupAndLeaseTelemetryTests.cs) |
 
 ## Context
 
@@ -42,9 +42,26 @@ OpenTelemetry line. The hand-written writer keeps a stable, testable body and av
 ### A lease expiry is distinguishable from a release without a new column
 
 The lease store already writes `EndedAt = ExpiresAt` for an expiry and the release instant for a release
-([ADR-0021](0021-lease-lifecycle-and-expiry.md)). `LeaseEndReasons.Of` classifies on that equality, and the
-metric keeps two series — an expiry is work that stopped on its own, a release is work stopped on purpose.
-A second column would duplicate a fact the row already carries.
+([ADR-0021](0021-lease-lifecycle-and-expiry.md)). The metric keeps two series — an expiry is work that stopped
+on its own, a release is work stopped on purpose — and classifies through `LeaseEndReasons.FromTimestamps`,
+which takes the two column values so the rule has one copy whichever side of the wire it runs on. A second
+column would duplicate a fact the row already carries.
+
+### A delivery gauge counts commands, not rows
+
+`command_deliveries` is keyed `(CommandId, LeaseEpoch)`, so one command handed over in two epochs has two
+rows. The metric takes each command's latest epoch and groups by that status — the "latest grant describes
+the command now" rule the command list already follows ([ADR-0036](0036-command-list-delivery-status.md)).
+Counting rows would double a redelivered command and keep an earlier epoch's `Failed` after a later epoch
+reached `Applied`.
+
+### Cleanup lag is a bounded histogram, not a per-run series
+
+The lag is cut into fixed cumulative buckets (60, 300, 900, 3600 seconds and `+Inf`) plus `_sum`/`_count`, so
+the family keeps a constant number of series. A `run_id` label would grow without bound because `agent_runs`
+is never deleted, which contradicts "the metric label set is bounded" and makes the family unusable for a
+quantile. `AgentRun.CleanupLagBetween` computes the measurement, so the metric and any other reader share one
+rule.
 
 ### Cleanup lag adds the one column the status implies
 
@@ -64,7 +81,10 @@ store read it rather than spelling a key. A dimension cannot be added to one sur
 other, and
 [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs)
 asserts the attribute set is a subset of the allowlist — which is how §16.11's "never store tokens, prompts,
-or full payloads" is enforced structurally rather than by review.
+or full payloads" is enforced structurally rather than by review — and
+[ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs)
+drives a request through the real host so deleting the endpoint annotation or the instrumentation
+registration fails a test rather than only a unit test of the helper.
 
 ### Tracing enriches the existing request span
 
@@ -83,14 +103,17 @@ with nowhere to send spans.
   tokens, budget overshoot, RPO, orphan resources, denied egress, build duration — are documented as
   not-derivable in [docs/observability.md](../observability.md) rather than reported as zero.
 - The metric label set is bounded by the allowlist, so a new breakdown needs a `Contracts` change and a test
-  update, not a string at a call site.
+  update, not a string at a call site. The values behind a label are bounded too: no series is labelled by a
+  run id, and the delivery gauge is per command rather than per delivery row.
 
 ## Verification
 
 [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) proves two
-instances agree, that a lease expiry and a release occupy distinct series, that a run whose cleanup never
-finished has no lag series while a completed one reports its seconds, and that an unfinished reclaim stays
-out of the `Succeeded` bucket.
+instances agree, that a lease expiry and a release occupy distinct series, that a command delivered in two
+epochs counts once at its latest status, that a run whose cleanup never finished lands in no lag bucket while
+a completed one is measured, and that an unfinished reclaim stays out of the `Succeeded` bucket.
+[ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs)
+asserts a real host's request span carries `trace.id`, `run.id`, and `attempt.id`.
 [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs)
 asserts `traceId`/`runId`/`attemptId` are present, that every attached attribute is in the allowlist, and that
 none names a token, prompt, or payload.

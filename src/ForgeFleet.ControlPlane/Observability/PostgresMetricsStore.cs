@@ -19,6 +19,12 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// </remarks>
 public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsStore
 {
+    /// <summary>
+    /// The cumulative upper bounds, in seconds, the cleanup-lag buckets are cut at. Fixed, so the family
+    /// keeps a constant number of series however many runs finish. ADR-0037.
+    /// </summary>
+    private static readonly double[] CleanupLagBoundsSeconds = [60, 300, 900, 3600];
+
     public async Task<IReadOnlyList<MetricFamily>> ReadAsync(CancellationToken cancellationToken) =>
     [
         await RunsAsync(cancellationToken),
@@ -55,13 +61,22 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
 
     private async Task<MetricFamily> CommandDeliveriesAsync(CancellationToken cancellationToken)
     {
-        // A command has one delivery row per claiming epoch; the latest per command is the command's
-        // current delivery status, which is what a status view shows. SPEC §12.3, ADR-0022, ADR-0036.
-        var counts = await db.CommandDeliveries
+        // A command has one delivery row per claiming epoch, so counting rows would count a re-delivered
+        // command twice and keep an earlier epoch's Failed row after a later epoch reached Applied. The
+        // latest epoch per command is the command's current status — the same rule the command list
+        // follows — so this counts commands, not delivery rows. SPEC §12.3, ADR-0022, ADR-0036.
+        var statuses = await db.CommandDeliveries
             .AsNoTracking()
-            .GroupBy(d => d.Status)
-            .Select(g => new { Status = g.Key, Count = g.LongCount() })
+            .Where(d => d.LeaseEpoch == db.CommandDeliveries
+                .Where(other => other.CommandId == d.CommandId)
+                .Max(other => other.LeaseEpoch))
+            .Select(d => d.Status)
             .ToListAsync(cancellationToken);
+
+        var counts = statuses
+            .GroupBy(status => status)
+            .Select(g => new { Status = g.Key, Count = g.LongCount() })
+            .ToList();
 
         var byStatus = counts.ToDictionary(c => c.Status, c => c.Count);
         var samples = Enum.GetValues<CommandDeliveryStatus>()
@@ -89,8 +104,14 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
             .Select(l => new { l.EndedAt, l.ExpiresAt })
             .ToListAsync(cancellationToken);
 
-        var expired = ended.LongCount(l => l.EndedAt == l.ExpiresAt);
-        var released = ended.LongCount(l => l.EndedAt != l.ExpiresAt);
+        // The classification is the Contracts rule, not a second copy of the equality here: an expiry and a
+        // release must be read the same way by the metric and by any other caller. ADR-0021, ADR-0037.
+        var reasons = ended
+            .Select(l => LeaseEndReasons.FromTimestamps(l.EndedAt, l.ExpiresAt))
+            .ToList();
+
+        var expired = reasons.LongCount(r => r == LeaseEndReasons.Expired);
+        var released = reasons.LongCount(r => r == LeaseEndReasons.Released);
 
         return new MetricFamily(
             MetricNames.LeaseEnds,
@@ -127,27 +148,50 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
 
     private async Task<MetricFamily> CleanupLagAsync(CancellationToken cancellationToken)
     {
-        // Only a run whose cleanup actually completed produces a series. A run whose cleanup is Pending,
-        // InProgress, or Failed has no CleanupCompletedAt, so it is absent rather than reported as zero —
+        // Only a run whose cleanup actually completed is measured. A run whose cleanup is Pending, InProgress,
+        // or Failed has no CleanupCompletedAt, so it contributes nothing to any bucket or to the count —
         // rendering "not yet measured" as "instantaneous" is exactly the false number this avoids.
-        // SPEC §16.11, §19.2, LC-13.
+        //
+        // The lags are aggregated into fixed cumulative buckets rather than labelled by run id: one series
+        // per run would grow without bound as agent_runs accumulates, which is neither a bounded label set
+        // nor an aggregate a dashboard can consume. SPEC §16.11, §19.2, LC-13.
         var completed = await db.AgentRuns
             .AsNoTracking()
             .Where(r => r.CleanupCompletedAt != null && r.FinishedAt != null)
-            .Select(r => new { r.RunId, r.FinishedAt, r.CleanupCompletedAt })
+            .Select(r => new { r.FinishedAt, r.CleanupCompletedAt })
             .ToListAsync(cancellationToken);
 
-        var samples = completed
-            .Where(r => r.CleanupCompletedAt >= r.FinishedAt)
-            .Select(r => new MetricSample(
-                [Label(ObservabilityAttributes.RunId, r.RunId.ToString(CultureInfo.InvariantCulture))],
-                (r.CleanupCompletedAt!.Value - r.FinishedAt!.Value).TotalSeconds))
+        // The measurement is the Contracts rule, so the metric and any other reader compute the lag the
+        // same way. ADR-0037.
+        var lags = completed
+            .Select(r => AgentRun.CleanupLagBetween(r.FinishedAt, r.CleanupCompletedAt))
+            .OfType<TimeSpan>()
+            .Select(lag => lag.TotalSeconds)
             .ToList();
+
+        var samples = new List<MetricSample>(CleanupLagBoundsSeconds.Length + 3);
+        foreach (var bound in CleanupLagBoundsSeconds)
+        {
+            samples.Add(new MetricSample(
+                [new KeyValuePair<string, string>("le", bound.ToString("0", CultureInfo.InvariantCulture))],
+                lags.Count(seconds => seconds <= bound),
+                Suffix: "_bucket"));
+        }
+
+        samples.Add(new MetricSample(
+            [new KeyValuePair<string, string>("le", "+Inf")],
+            lags.Count,
+            Suffix: "_bucket"));
+
+        // A histogram's sum and count describe the same measured set: sum of the seconds and how many runs
+        // were measured at all, so a consumer can compute an average without re-reading the buckets.
+        samples.Add(new MetricSample([], lags.Sum(seconds => seconds), Suffix: "_sum"));
+        samples.Add(new MetricSample([], lags.Count, Suffix: "_count"));
 
         return new MetricFamily(
             MetricNames.CleanupLag,
-            MetricType.Gauge,
-            "Seconds between a run finishing and its cleanup completing; absent until cleanup completes (LC-13).",
+            MetricType.Histogram,
+            "Runs whose cleanup completed within each cumulative lag bucket in seconds; an unfinished reclaim is in no bucket (LC-13).",
             samples);
     }
 

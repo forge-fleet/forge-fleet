@@ -2,8 +2,9 @@ namespace ForgeFleet.ControlPlane.Observability;
 
 /// <summary>
 /// The Prometheus metric types this service emits. The type is part of a metric's contract: a scraper
-/// treats a `_total` counter as monotonic and takes a rate over it, so emitting a value that can go down
-/// under that name would make every rate wrong. SPEC §19.2.
+/// treats a `_total` counter as monotonic and takes a rate over it, and reads a histogram's `_bucket`
+/// lines as cumulative counts, so emitting a value under the wrong type would make every rate or
+/// quantile over it wrong. SPEC §19.2.
 /// </summary>
 public enum MetricType
 {
@@ -12,4 +13,10 @@ public enum MetricType
 
     /// <summary>A monotonic total; it is only ever incremented.</summary>
     Counter,
+
+    /// <summary>
+    /// A distribution: <c>_bucket</c> lines with cumulative counts, a <c>_sum</c>, and a <c>_count</c>.
+    /// Used where a per-item series would grow without bound, so the family keeps a constant shape.
+    /// </summary>
+    Histogram,
 }

@@ -345,8 +345,14 @@ public sealed class AgentRun
     /// How long cleanup took after the run finished, or <see langword="null"/> when it has not completed —
     /// never <see cref="TimeSpan.Zero"/>, which would look like an instantaneous reclaim. SPEC §16.11, §19.2.
     /// </summary>
-    public TimeSpan? CleanupLag =>
-        CleanupCompletedAt is { } completed && FinishedAt is { } finished && completed >= finished
+    public TimeSpan? CleanupLag => CleanupLagBetween(FinishedAt, CleanupCompletedAt);
+
+    /// <summary>
+    /// The same measurement from the two instants, so a metric that projects the columns rather than
+    /// materialising the run applies the one rule instead of a second copy of it. ADR-0037.
+    /// </summary>
+    public static TimeSpan? CleanupLagBetween(DateTimeOffset? finishedAt, DateTimeOffset? cleanupCompletedAt) =>
+        cleanupCompletedAt is { } completed && finishedAt is { } finished && completed >= finished
             ? completed - finished
             : null;
 
