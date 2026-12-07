@@ -96,16 +96,16 @@ other, and
 asserts the attribute set is a subset of the allowlist — which is how §16.11's "never store tokens, prompts,
 or full payloads" is enforced structurally rather than by review — and
 [ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs)
-drives a request through the real host so deleting the endpoint annotation or the instrumentation
-registration fails a test rather than only a unit test of the helper.
+drives a request through the real host so deleting the endpoint's annotation fails a test rather than only a
+unit test of the helper.
 
 ### Tracing enriches the existing request span
 
 The span on each endpoint is the ASP.NET Core request span `OpenTelemetry.Instrumentation.AspNetCore`
 already creates; the endpoints decorate it with the allowlisted correlation attributes instead of starting a
 second span, so there is one trace per request. Export is OTLP/HTTP and turns on only when
-`ControlPlane:Observability:OtlpEndpoint` names a collector, so an unconfigured host does not hold a pipeline
-with nowhere to send spans. The exporter is pinned to `HttpProtobuf`, matching the OTLP/HTTP URL the setting
+`ControlPlane:Observability:OtlpEndpoint` names a collector, so an unconfigured host produces its spans but
+holds no exporter with nowhere to send them. The exporter is pinned to `HttpProtobuf`, matching the OTLP/HTTP URL the setting
 documents; the exporter's default is gRPC, so leaving it unset would silently disagree with the name. A
 non-empty endpoint that is not an absolute `http`/`https` URL throws at registration rather than leaving
 tracing off for a value that looks configured.
