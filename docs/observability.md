@@ -1,0 +1,95 @@
+# Observability
+
+The Control Plane's Prometheus metrics and OpenTelemetry traces. Covers what a status view shows (SPEC
+[§16.11](../SPEC.md#1611-events-and-observability), [§19.2](../SPEC.md#192-observability-and-operations)),
+the one attribute allowlist that both surfaces share, and the metrics a status view shows that are not
+derivable yet.
+
+## Metrics
+
+Every number is computed from a durable table on each scrape by
+[`PostgresMetricsStore`](../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs); there is no
+counter object and no in-process cache, so two Control Plane instances against one database return the
+same body (AGENTS.md rule 4). The endpoint is `GET /metrics` in Prometheus text format, rendered by
+[`PrometheusTextWriter`](../src/ForgeFleet.ControlPlane/Observability/PrometheusTextWriter.cs). It needs no
+token: it reports aggregates, never a run's payload, task text, or a credential.
+
+| Metric                                               | Type    | Labels                        | Derived from                                                                          |
+| ---------------------------------------------------- | ------- | ----------------------------- | ------------------------------------------------------------------------------------- |
+| `forgefleet_control_plane_runs`                      | gauge   | `state`                       | `agent_runs` grouped by `State`; every state gets a series even at zero                |
+| `forgefleet_control_plane_command_deliveries`        | gauge   | `delivery_status`             | `command_deliveries` grouped by `Status`                                              |
+| `forgefleet_control_plane_lease_ends_total`          | counter | `lease_end_reason`            | `leases` where `EndedAt` is set, split `Expired`/`Released` by `EndedAt = ExpiresAt`  |
+| `forgefleet_control_plane_cleanup_status`            | gauge   | `cleanup_status`              | finished `agent_runs` grouped by `CleanupStatus`                                      |
+| `forgefleet_control_plane_cleanup_lag_seconds`       | gauge   | `run_id`                      | `CleanupCompletedAt − FinishedAt`, only where cleanup reached `Succeeded`             |
+| `forgefleet_control_plane_events_recorded`           | gauge   | —                             | `count(agent_events)`; a durable total, not a windowed rate                           |
+
+The names and types live in [`MetricNames`](../src/ForgeFleet.ControlPlane/Observability/MetricNames.cs);
+this table and that file change together.
+
+### Lease expirations versus releases
+
+A lease row records only `EndedAt`. The store writes `EndedAt = ExpiresAt` when an expiry is noticed and the
+release instant when a holder hands the lease back ([ADR-0021](adr/0021-lease-lifecycle-and-expiry.md)), so
+the two are distinguishable without a second column — and they must stay distinct: an expiry is work that
+stopped on its own, a release is work stopped on purpose.
+
+### Cleanup lag is absent, not zero
+
+A run whose cleanup has not completed has no `CleanupCompletedAt`
+([`agent_runs`](../src/ForgeFleet.ControlPlane/Persistence/AgentRunRecord.cs), migration
+`AddRunCleanupCompletedAt`), so it produces **no** `cleanup_lag_seconds` series. Rendering it as `0` would
+look like an instantaneous reclaim; a missing series means "not measured yet". The same run still appears in
+`cleanup_status` under `Pending`/`InProgress`/`Failed`.
+
+## Traces
+
+`/metrics` and every endpoint run under `OpenTelemetry.Instrumentation.AspNetCore`; the request span is the
+one that already exists, and
+[`ObservabilityActivity`](../src/ForgeFleet.ControlPlane/Observability/ObservabilityActivity.cs) adds the
+correlation attributes to it. Export is OTLP/HTTP and turns on only when
+`ControlPlane:Observability:OtlpEndpoint` names a collector ([`ObservabilityOptions`](../src/ForgeFleet.ControlPlane/Observability/ObservabilityOptions.cs)),
+so an unconfigured host starts without one.
+
+### The attribute allowlist
+
+[`ObservabilityAttributes`](../src/ForgeFleet.Contracts/Observability/ObservabilityAttributes.cs) is the
+**one** closed set both surfaces use: each entry carries a span key and the Prometheus label of the same
+name, so a dimension cannot be added to a trace and forgotten on a metric (or the reverse). A test
+enumerates it.
+
+| Span attribute          | Metric label           | Meaning                                                    |
+| ----------------------- | ---------------------- | ---------------------------------------------------------- |
+| `trace.id`              | `trace_id`             | The trace's own id                                         |
+| `run.id`                | `run_id`               | The run                                                    |
+| `attempt.id`            | `attempt_id`           | The attempt's external identity (the Gateway grant key)    |
+| `task.id`               | `task_id`              | The task the attempt works on                              |
+| `command.id`            | `command_id`           | The command a delivery or lifecycle step concerns          |
+| `run.state`             | `state`                | Run state ([§11.2](../SPEC.md#112-run-state-machine))      |
+| `run.outcome`           | `outcome`              | Terminal outcome                                           |
+| `run.cleanup_status`    | `cleanup_status`       | Cleanup progress                                           |
+| `command.delivery_status` | `delivery_status`    | Command delivery state                                     |
+| `lease.end_reason`      | `lease_end_reason`     | `Expired` or `Released`                                    |
+
+No token, prompt, or full event payload is ever an attribute: SPEC §16.11 forbids storing them in logs, and
+the same rule governs traces. A test asserts the attached attributes are a subset of this set.
+
+## Metrics a status view shows that are not derivable yet
+
+[§16.11](../SPEC.md#1611-events-and-observability) and [§19.2](../SPEC.md#192-observability-and-operations)
+name more counters than the durable tables can currently answer. They are listed here rather than reported
+as zero, because a plausible zero is worse than a documented gap.
+
+| Counter                    | Status                                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Steering delivery latency  | Not derivable — no submit-to-delivery interval is persisted per command.                                      |
+| Failed/expired command ratio | Partially derivable: the `Failed` and `Expired` series of `command_deliveries` exist; the ratio itself is a UI computation. |
+| Actual input/output tokens | Not derivable in the Control Plane — the ledger lives in the LLM Gateway (SPEC §15).                           |
+| Unknown usage              | Not derivable in the Control Plane — Gateway ledger.                                                           |
+| Budget overshoot           | Not derivable in the Control Plane — Gateway ledger.                                                           |
+| Finalization time          | Not derivable yet — no `Finalizing` timestamp is persisted (only `FinishedAt`).                               |
+| Checkpoint success ratio   | Not derivable yet — `CheckpointStarted`/`Saved`/`Failed` have no producer (SPEC §27).                         |
+| RPO                        | Not derivable — an operational value, not a row.                                                               |
+| Orphan resources           | Not derivable yet — the Worker's janitor does not report a count.                                             |
+| Queue age                  | Not derivable yet — `Pending` runs carry `CreatedAt`, but "age" of the queue needs a claim-attempt timestamp that is not persisted. |
+| Denied egress              | Not derivable in the Control Plane — the egress proxy owns it.                                                 |
+| Build duration             | Not derivable in the Control Plane — the build subsystem owns it.                                              |

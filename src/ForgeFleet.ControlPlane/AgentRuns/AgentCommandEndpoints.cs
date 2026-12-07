@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Audit;
 using ForgeFleet.ControlPlane.Authorization;
+using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
 
@@ -107,6 +109,13 @@ public static class AgentCommandEndpoints
             now,
             cancellationToken,
             allowance);
+
+        // A submission's span names the run and the command it accepted, from the allowlist only.
+        // SPEC §16.11.
+        if (submission.Acceptance is { } acceptance)
+        {
+            ObservabilityActivity.AnnotateCommand(Activity.Current, acceptance.RunId, acceptance.CommandId);
+        }
 
         return MapSubmission(runId, submission);
     }

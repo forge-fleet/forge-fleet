@@ -24,6 +24,12 @@ public sealed record AgentRunSnapshot
     public AgentRunOutcome? Outcome { get; init; }
     public CleanupStatus CleanupStatus { get; init; } = CleanupStatus.Pending;
 
+    /// <summary>
+    /// When cleanup reached <c>Succeeded</c>, or null while it has not. Persisted so cleanup lag is
+    /// reported from a recorded instant rather than guessed at. SPEC §16.11, §19.2.
+    /// </summary>
+    public DateTimeOffset? CleanupCompletedAt { get; init; }
+
     public long Version { get; init; }
     public long LeaseEpoch { get; init; }
     public DateTimeOffset Deadline { get; init; }

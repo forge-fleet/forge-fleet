@@ -124,7 +124,20 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
         Assert.Equal(HttpStatusCode.Conflict, skipped.StatusCode);
 
         Assert.Equal(HttpStatusCode.OK, (await CleanupAsync(runId, new { leaseEpoch = epoch, status = "InProgress" })).StatusCode);
+
+        // An unfinished reclaim has no completion instant, so it cannot be measured as a zero-second lag.
+        // SPEC §16.11, LC-13.
+        Assert.Null(await CleanupCompletedAtAsync(runId));
+
         Assert.Equal(HttpStatusCode.OK, (await CleanupAsync(runId, new { leaseEpoch = epoch, status = "Succeeded" })).StatusCode);
+        Assert.NotNull(await CleanupCompletedAtAsync(runId));
+    }
+
+    private async Task<DateTimeOffset?> CleanupCompletedAtAsync(long runId)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        return (await db.AgentRuns.SingleAsync(r => r.RunId == runId)).CleanupCompletedAt;
     }
 
     [Fact]

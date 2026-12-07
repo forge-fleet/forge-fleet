@@ -6,6 +6,7 @@ using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
 using ForgeFleet.ControlPlane.Leases;
+using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Projects;
 using ForgeFleet.ControlPlane.Reconciliation;
@@ -182,6 +183,13 @@ builder.Services.AddScoped<IWorkspaceStore, PostgresWorkspaceStore>();
 // own because the handler it refused never ran, and an allow commits inside the handler's transaction
 // with the change it authorized. LC-08, SPEC §9.1, §10.
 builder.Services.AddScoped<IAuditStore, PostgresAuditStore>();
+
+// Observability: every metric is a read over a durable table (never a counter on a singleton), and tracing
+// decorates the request span with the allowlisted correlation attributes. SPEC §16.11, §19.2.
+builder.Services.AddScoped<IMetricsStore, PostgresMetricsStore>();
+var observability = builder.Configuration.GetSection(ObservabilityOptions.SectionName).Get<ObservabilityOptions>()
+    ?? new ObservabilityOptions();
+builder.Services.AddControlPlaneObservability(observability);
 builder.Services.AddScoped<IAuthorizationAudit, PostgresAuthorizationAudit>();
 
 var app = builder.Build();
@@ -191,6 +199,7 @@ app.UseAuthorization();
 app.UseMiddleware<CommandCapabilityMiddleware>();
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+app.MapMetricsEndpoint();
 
 app.MapProjectEndpoints();
 app.MapAgentRunEndpoints();

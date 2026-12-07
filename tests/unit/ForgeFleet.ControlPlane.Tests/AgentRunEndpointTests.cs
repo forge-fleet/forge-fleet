@@ -78,6 +78,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         Assert.Equal(0, body["version"]!.GetValue<long>());
         Assert.Equal(0, body["leaseEpoch"]!.GetValue<long>());
         Assert.Equal("Pending", body["cleanupStatus"]!.GetValue<string>());
+        Assert.Null(body["cleanupCompletedAt"]);
         Assert.Null(body["outcome"]);
         Assert.Equal($"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}", response.Headers.Location!.ToString());
 

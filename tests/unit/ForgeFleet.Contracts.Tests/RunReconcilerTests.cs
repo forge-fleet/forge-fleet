@@ -182,8 +182,8 @@ public sealed class RunReconcilerTests
     public void FinishedRun_WithCleanupSucceeded_IsANoOp()
     {
         var run = Run(AgentRunState.Finished, Now.AddMinutes(10));
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress));
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Succeeded));
+        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress, Now));
+        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Succeeded, Now));
 
         Assert.Equal(RunReconciliationAction.None, RunReconciler.Decide(run, Now));
     }
@@ -195,8 +195,8 @@ public sealed class RunReconcilerTests
         // reclaim to it (LC-13). The separation of Outcome and CleanupStatus is what makes that representable.
         var run = Run(AgentRunState.Finished, Now.AddMinutes(10));
         run.SetOutcome(AgentRunOutcome.Lost);
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress));
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Failed));
+        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress, Now));
+        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Failed, Now));
 
         Assert.Equal(AgentRunOutcome.Lost, run.Outcome);
         Assert.Equal(CleanupStatus.Failed, run.CleanupStatus);

@@ -1,0 +1,99 @@
+# ADR-0037: Metrics are derived from durable tables; one attribute allowlist serves metrics and traces
+
+|                 |                                                                                                                                                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**      | Accepted (PoC)                                                                                                                                                                                                        |
+| **Date**        | 2026-12-07                                                                                                                                                                                                            |
+| **Spec**        | [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19.2 Observability and operations](../../SPEC.md#192-observability-and-operations)                                                  |
+| **Related**     | [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease expiry writes `EndedAt = ExpiresAt` · [ADR-0023](0023-durable-agent-event-log.md) the event log · [#54](https://github.com/forge-fleet/forge-fleet/issues/54) event retention |
+| **Verification** | [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) · [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs) · [CleanupAndLeaseTelemetryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CleanupAndLeaseTelemetryTests.cs) |
+
+## Context
+
+[§16.11](../../SPEC.md#1611-events-and-observability) and
+[§19.2](../../SPEC.md#192-observability-and-operations) name the counters and traces a status view shows.
+Two constraints shape how they are produced:
+
+- **A Control Plane may run as several instances** (AGENTS.md rule 4). A counter held in a field, a `static`,
+  or an `IMemoryCache` would make a scrape's answer depend on which instance served it, and two instances
+  would disagree.
+- **Some counters a status view shows cannot be answered from today's schema.** Cleanup lag has no timestamp
+  (`agent_runs` carried `CleanupStatus` and nothing saying when it changed); a windowed event count is
+  undermined by retention ([#54](https://github.com/forge-fleet/forge-fleet/issues/54)), which may delete
+  rows.
+
+## Decision
+
+### Every metric is a `GROUP BY` over a durable table, read per scrape
+
+[`PostgresMetricsStore`](../../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs) computes
+each family on every `GET /metrics` from `agent_runs`, `command_deliveries`, `leases`, and `agent_events`.
+Nothing is incremented in-process, so a restart, a second instance, or a rolled-back transaction changes
+nothing about the next scrape — and
+[MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) reads the same
+body from two app instances against one database to prove it.
+
+The exposition is written by
+[`PrometheusTextWriter`](../../src/ForgeFleet.ControlPlane/Observability/PrometheusTextWriter.cs) rather than
+pulled from the OpenTelemetry Prometheus exporter, which is only published as a prerelease at the pinned
+OpenTelemetry line. The hand-written writer keeps a stable, testable body and avoids a `-beta` dependency in
+`Directory.Packages.props`; the metric names and types are the contract, not the mechanism that renders them.
+
+### A lease expiry is distinguishable from a release without a new column
+
+The lease store already writes `EndedAt = ExpiresAt` for an expiry and the release instant for a release
+([ADR-0021](0021-lease-lifecycle-and-expiry.md)). `LeaseEndReasons.Of` classifies on that equality, and the
+metric keeps two series — an expiry is work that stopped on its own, a release is work stopped on purpose.
+A second column would duplicate a fact the row already carries.
+
+### Cleanup lag adds the one column the status implies
+
+`agent_runs.CleanupCompletedAt` (migration `AddRunCleanupCompletedAt`, nullable, so a run with rows already
+present migrates without a backfill) records the instant cleanup reached `Succeeded`. `AgentRun.TryAdvanceCleanup`
+now takes the observation instant and stamps it only on that move — a retry reporting `Failed` leaves it
+absent. The metric emits a series only for a run whose cleanup completed, so an unfinished reclaim is
+**absent**, never `0`. Rendering "not yet measured" as "instantaneous" is the false number the column exists
+to avoid.
+
+### One allowlist for span attributes and metric labels
+
+[`ObservabilityAttributes`](../../src/ForgeFleet.Contracts/Observability/ObservabilityAttributes.cs) holds
+every dimension as a `(spanKey, metricLabel)` pair, and both
+[`ObservabilityActivity`](../../src/ForgeFleet.ControlPlane/Observability/ObservabilityActivity.cs) and the
+store read it rather than spelling a key. A dimension cannot be added to one surface and forgotten on the
+other, and
+[ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs)
+asserts the attribute set is a subset of the allowlist — which is how §16.11's "never store tokens, prompts,
+or full payloads" is enforced structurally rather than by review.
+
+### Tracing enriches the existing request span
+
+The span on each endpoint is the ASP.NET Core request span `OpenTelemetry.Instrumentation.AspNetCore`
+already creates; the endpoints decorate it with the allowlisted correlation attributes instead of starting a
+second span, so there is one trace per request. Export is OTLP/HTTP and turns on only when
+`ControlPlane:Observability:OtlpEndpoint` names a collector, so an unconfigured host does not hold a pipeline
+with nowhere to send spans.
+
+## Consequences
+
+- The event count is a **gauge** named `events_recorded`, not a `_total` counter, because retention
+  [#54](https://github.com/forge-fleet/forge-fleet/issues/54) may delete rows and a monotonic type would make
+  every rate wrong. The same reasoning keeps it from being a windowed metric.
+- Counters a durable table cannot answer — steering latency, finalization time, checkpoint ratio, queue age,
+  tokens, budget overshoot, RPO, orphan resources, denied egress, build duration — are documented as
+  not-derivable in [docs/observability.md](../observability.md) rather than reported as zero.
+- The metric label set is bounded by the allowlist, so a new breakdown needs a `Contracts` change and a test
+  update, not a string at a call site.
+
+## Verification
+
+[MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) proves two
+instances agree, that a lease expiry and a release occupy distinct series, that a run whose cleanup never
+finished has no lag series while a completed one reports its seconds, and that an unfinished reclaim stays
+out of the `Succeeded` bucket.
+[ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs)
+asserts `traceId`/`runId`/`attemptId` are present, that every attached attribute is in the allowlist, and that
+none names a token, prompt, or payload.
+[CleanupAndLeaseTelemetryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CleanupAndLeaseTelemetryTests.cs)
+asserts the cleanup instant and lag are null until cleanup succeeds and that `LeaseEndReasons.Of` separates
+an expiry from a release.

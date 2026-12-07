@@ -1,0 +1,242 @@
+using System.Globalization;
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Observability;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Proves every metric on <c>/metrics</c> is computed from a durable table rather than held in-process: two
+/// app instances against one database report the same numbers, because each reads the rows the other wrote.
+/// SPEC §16.11, §19.2, AGENTS.md rule 4.
+/// </summary>
+public sealed class MetricsEndpointTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    public async Task InitializeAsync() => await fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    [Fact]
+    public async Task TwoInstances_ReportTheSameCounters_FromOneDatabase()
+    {
+        var first = new ControlPlaneFactory(fixture.ConnectionString);
+        var second = new ControlPlaneFactory(fixture.ConnectionString, subject: "operator-other");
+
+        using var firstClient = first.CreateClient();
+        using var secondClient = second.CreateClient();
+
+        await SeedAsync(fixture, runs: 3, deliveries: 2, events: 5);
+
+        var firstBody = await firstClient.GetStringAsync("/metrics");
+        var secondBody = await secondClient.GetStringAsync("/metrics");
+
+        // Same number from both instances is the proof the value is not a field on either host: only the
+        // database holds what both report. SPEC §16.11.
+        Assert.Equal(firstBody, secondBody);
+        Assert.Contains($"forgefleet_control_plane_runs{{state=\"Running\"}} 3", firstBody, StringComparison.Ordinal);
+        Assert.Contains($"forgefleet_control_plane_command_deliveries{{delivery_status=\"Delivered\"}} 2", firstBody, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_events_recorded 5", firstBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LeaseEnds_DistinguishAnExpiryFromARelease()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        await SeedLeasesAsync(fixture, expired: 4, released: 1);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        // The lease store writes EndedAt = ExpiresAt for an expiry and the release instant for a release;
+        // the metric must keep them apart rather than counting every ended lease as an expiration.
+        // SPEC §16.11, §19.2, ADR-0021.
+        Assert.Contains($"forgefleet_control_plane_lease_ends_total{{lease_end_reason=\"Expired\"}} 4", body, StringComparison.Ordinal);
+        Assert.Contains($"forgefleet_control_plane_lease_ends_total{{lease_end_reason=\"Released\"}} 1", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CleanupLag_IsAbsent_ForARunWhoseCleanupNeverFinished()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        var unfinishedRunId = await SeedCleanupAsync(fixture, CleanupStatus.InProgress, completedAt: null);
+        var finishedRunId = await SeedCleanupAsync(fixture, CleanupStatus.Succeeded, completedAt: Now.AddMinutes(-4));
+
+        var body = await client.GetStringAsync("/metrics");
+
+        // An unfinished reclaim produces no series, so it is never rendered as 0 seconds — which would look
+        // like an instantaneous cleanup. Only the completed run is measured. SPEC §16.11, LC-13.
+        Assert.DoesNotContain($"{{run_id=\"{unfinishedRunId.ToString(CultureInfo.InvariantCulture)}\"}}", body, StringComparison.Ordinal);
+        Assert.Contains(
+            // Finished five minutes before Now, cleanup completed one minute later: a 60-second lag.
+            $"forgefleet_control_plane_cleanup_lag_seconds{{run_id=\"{finishedRunId.ToString(CultureInfo.InvariantCulture)}\"}} 60",
+            body,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CleanupStatuses_KeepAnUnfinishedReclaimOutOfSucceeded()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        await SeedCleanupAsync(fixture, CleanupStatus.Failed, completedAt: null);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        Assert.Contains("forgefleet_control_plane_cleanup_status{cleanup_status=\"Succeeded\"} 0", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_status{cleanup_status=\"Failed\"} 1", body, StringComparison.Ordinal);
+    }
+
+    private static async Task SeedAsync(PostgresFixture fixture, int runs, int deliveries, int events)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(db);
+
+        for (var i = 1; i <= runs; i++)
+        {
+            var run = Run(i, projectId, AgentRunState.Running);
+            db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
+
+            for (var e = 1; e <= (i == 1 ? events : 0); e++)
+            {
+                db.AgentEvents.Add(new AgentEventRecord
+                {
+                    RunId = i,
+                    Sequence = e,
+                    Type = Contracts.Events.AgentEventNames.CommandAccepted,
+                    Source = Contracts.Events.AgentEventSource.Observed,
+                    OccurredAt = Now.AddTicks(e),
+                });
+            }
+        }
+
+        // CommandDelivery has an FK to commands, so the commands exist first and their generated ids are
+        // the ones the deliveries reference.
+        var commands = new List<CommandRecord>();
+        for (var i = 1; i <= deliveries; i++)
+        {
+            var command = new CommandRecord
+            {
+                RunId = 1,
+                Sequence = i,
+                IdempotencyKey = $"key-{i.ToString(CultureInfo.InvariantCulture)}",
+                Type = AgentCommandType.Steer,
+                ActorId = "operator-test",
+                Mode = Contracts.Lifecycle.DeliveryMode.Immediate,
+                Status = CommandDeliveryStatus.Accepted,
+                CreatedAt = Now,
+                ExpiresAt = Now.AddMinutes(15),
+            };
+            commands.Add(command);
+            db.Commands.Add(command);
+        }
+
+        await db.SaveChangesAsync();
+
+        foreach (var command in commands)
+        {
+            db.CommandDeliveries.Add(new CommandDeliveryRecord
+            {
+                CommandId = command.CommandId,
+                RunId = command.RunId,
+                LeaseEpoch = 1,
+                Status = CommandDeliveryStatus.Delivered,
+                Attempt = 1,
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task SeedLeasesAsync(PostgresFixture fixture, int expired, int released)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(db);
+        var runId = 100L;
+
+        for (var i = 0; i < expired + released; i++)
+        {
+            var run = Run(runId, projectId, AgentRunState.Running);
+            db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
+
+            var expiresAt = Now.AddMinutes(-1);
+            var isExpired = i < expired;
+            db.Leases.Add(new LeaseRecord
+            {
+                RunId = runId,
+                AttemptId = run.AttemptId,
+                WorkerId = "worker-1",
+                LeaseEpoch = run.LeaseEpoch,
+                ExpiresAt = expiresAt,
+                HeartbeatAt = expiresAt.AddMinutes(-1),
+                EndedAt = isExpired ? expiresAt : Now,
+            });
+
+            runId++;
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task<long> SeedCleanupAsync(
+        PostgresFixture fixture,
+        CleanupStatus cleanupStatus,
+        DateTimeOffset? completedAt)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(db);
+
+        var next = (await db.AgentRuns.MaxAsync(r => (long?)r.RunId) ?? 200) + 1;
+        var run = Run(next, projectId, AgentRunState.Running);
+        run.TryTransition(AgentRunState.Terminating, Now);
+        run.TryTransition(AgentRunState.Finished, Now.AddMinutes(-5));
+
+        if (cleanupStatus is not CleanupStatus.Pending)
+        {
+            run.TryAdvanceCleanup(CleanupStatus.InProgress, Now);
+        }
+
+        if (cleanupStatus is CleanupStatus.Succeeded or CleanupStatus.Failed)
+        {
+            run.TryAdvanceCleanup(cleanupStatus, completedAt ?? Now.AddMinutes(-4));
+        }
+
+        var record = AgentRunRecord.FromDomain(run);
+        record.CleanupCompletedAt = completedAt;
+        record.CleanupStatus = cleanupStatus;
+        db.AgentRuns.Add(record);
+        await db.SaveChangesAsync();
+
+        return run.RunId;
+    }
+
+    private static AgentRun Run(long runId, long projectId, AgentRunState state)
+    {
+        var run = new AgentRun
+        {
+            RunId = runId,
+            ProjectId = projectId,
+            TaskId = "task-1",
+            AgentId = "developer",
+            AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
+            Deadline = Now.AddHours(1),
+            CreatedAt = Now,
+        };
+
+        run.AdvanceLeaseEpoch();
+        run.TryTransition(AgentRunState.Starting, Now);
+        if (state is AgentRunState.Running)
+        {
+            run.TryTransition(AgentRunState.Running, Now);
+        }
+
+        return run;
+    }
+}

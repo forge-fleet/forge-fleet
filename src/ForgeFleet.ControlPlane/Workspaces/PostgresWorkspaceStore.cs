@@ -107,13 +107,14 @@ public sealed class PostgresWorkspaceStore(ControlPlaneDbContext db) : IWorkspac
         }
 
         var run = record.ToDomain();
-        if (!run.TryAdvanceCleanup(status))
+        if (!run.TryAdvanceCleanup(status, now))
         {
             await transaction.CommitAsync(cancellationToken);
             return new ReportCleanupResult.TransitionRefused(record.CleanupStatus);
         }
 
         record.CleanupStatus = run.CleanupStatus;
+        record.CleanupCompletedAt = run.CleanupCompletedAt;
 
         // `CleanupCompleted` is emitted only for the step that actually completed the reclaim. `InProgress`
         // starts the reclaim and `Failed` records a retry; both are real state changes but neither is a

@@ -107,8 +107,8 @@ public sealed class AgentRunTransitionTests
         run.TryTransition(AgentRunState.Starting, Now);
         run.TryTransition(AgentRunState.Terminating, Now);
         run.TryTransition(AgentRunState.Finished, Now);
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress));
-        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Failed));
+        Assert.True(run.TryAdvanceCleanup(CleanupStatus.InProgress, Now));
+        Assert.True(run.TryAdvanceCleanup(CleanupStatus.Failed, Now));
 
         run.SetOutcome(AgentRunOutcome.BudgetExceeded);
 
