@@ -363,6 +363,29 @@ public sealed class GatewayMeteringTests(PostgresGrantFixture fixture) : IAsyncL
     }
 
     [Fact]
+    public async Task AProviderTimeout_IsAProviderErrorNotAClientCancel()
+    {
+        // HttpClient's own timeout cancels the call while the caller is still connected. Treating it
+        // as a cancel would both mislabel the spend and rethrow an exception the endpoint cannot
+        // answer with.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "attempt-provider-timeout");
+        using var agent = factory.CreateAgentClient(grant.Token);
+        factory.Provider.Throw(new TaskCanceledException("the request timed out", new TimeoutException()));
+
+        using var response = await agent.PostAsync(
+            "/v1/chat/completions", GatewayFactory.ChatRequest());
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+
+        var records = await factory.Services.GetRequiredService<IUsageRecorder>()
+            .ReadAsync("attempt-provider-timeout", CancellationToken.None);
+        var record = Assert.Single(records);
+        Assert.Equal(ModelRequestStatus.ProviderError, record.Status);
+        Assert.True(record.UsageEstimated);
+    }
+
+    [Fact]
     public async Task AnUnexpectedFailureAfterForwarding_ChargesTheReservationRatherThanReleasingIt()
     {
         // The conservative rule must not depend on naming every exception. Once the provider has

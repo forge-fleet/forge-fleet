@@ -239,10 +239,21 @@ public sealed class GatewayService(
                 .CompleteAsync(new ProviderRequest { Body = scope.Request.Body }, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await scope.ChargeReservedAsync(ModelRequestStatus.Cancelled, Now()).ConfigureAwait(false);
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // The caller is still connected, so this is HttpClient's own timeout: the provider was
+            // too slow, which is a provider failure rather than a cancel. SPEC LLM-04, ADR-0016.
+            await scope.ChargeReservedAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
+            return GatewayOutcome.Refused(
+                StatusCodes.Status502BadGateway,
+                "The model provider did not answer in time.",
+                ModelAccessDenial.None,
+                requestId);
         }
         catch (HttpRequestException)
         {
@@ -299,10 +310,19 @@ public sealed class GatewayService(
                     cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await scope.ChargeReservedAsync(ModelRequestStatus.Cancelled, Now()).ConfigureAwait(false);
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            await scope.ChargeReservedAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
+            return GatewayOutcome.Refused(
+                StatusCodes.Status502BadGateway,
+                "The model provider did not answer in time.",
+                ModelAccessDenial.None,
+                requestId);
         }
         catch (HttpRequestException)
         {
@@ -352,9 +372,16 @@ public sealed class GatewayService(
                 {
                     moved = await events.MoveNextAsync().ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     clientDisconnected = true;
+                    break;
+                }
+                catch (OperationCanceledException)
+                {
+                    // HttpClient's timeout also cancels the body read. Nothing about the caller
+                    // changed, so the provider failed mid-stream.
+                    broken = true;
                     break;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or IOException)
@@ -376,8 +403,9 @@ public sealed class GatewayService(
 
                 if (current.IsTruncated)
                 {
-                    // The body ended mid-event: a dropped connection and a clean end are otherwise
-                    // indistinguishable here. Forward the partial bytes, then charge and truncate.
+                    // The body ended mid-event, so it is not a completed answer. The partial frame is
+                    // dropped rather than written: half an event would leave the client's parser in a
+                    // state it cannot finish.
                     broken = true;
                     break;
                 }
@@ -406,9 +434,13 @@ public sealed class GatewayService(
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             clientDisconnected = true;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException)
+        {
+            broken = true;
         }
 
         // A disconnect or a broken stream charges, because the provider was handed the request and

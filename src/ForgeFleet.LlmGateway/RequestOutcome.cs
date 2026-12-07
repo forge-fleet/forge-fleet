@@ -59,12 +59,18 @@ internal abstract record RequestOutcome
             UsageEstimated = usage?.PromptTokens is null || usage.CompletionTokens is null,
         };
 
-    /// <summary>Charges the reservation of a request whose answer never completed.</summary>
+    /// <summary>
+    /// Charges the reservation of a request whose answer never completed. The record stays flagged as
+    /// an estimate, because the amount charged is the reserved bound — an input heuristic plus the
+    /// output cap — not a measurement the provider reported. On the ledger it is actual rather than
+    /// unknown, because the worst case is known; on the metered record the two are different fields.
+    /// SPEC LLM-03, LLM-04, ADR-0016.
+    /// </summary>
     public static Charged Charge(ScopedRequest request, ModelRequestStatus status) => new()
     {
         Status = status,
         InputTokens = request.ReservedInputTokens,
         OutputTokens = request.ReservedOutputTokens,
-        UsageEstimated = false,
+        UsageEstimated = true,
     };
 }
