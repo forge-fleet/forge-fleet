@@ -5,7 +5,7 @@
 | **Status**      | Accepted (PoC)                                                                                                                                                                                                        |
 | **Date**        | 2026-12-07                                                                                                                                                                                                            |
 | **Spec**        | [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19.2 Observability and operations](../../SPEC.md#192-observability-and-operations)                                                  |
-| **Related**     | [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease expiry writes `EndedAt = ExpiresAt` · [ADR-0023](0023-durable-agent-event-log.md) the event log · [#54](https://github.com/forge-fleet/forge-fleet/issues/54) event retention |
+| **Related**     | [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease expiry writes `EndedAt = ExpiresAt` · [ADR-0023](0023-durable-agent-event-log.md) the event log · [ADR-0031](0031-capabilities-as-authorization-policies.md) capabilities are policies · [ADR-0033](0033-worker-list-is-a-platform-wide-read.md) the sibling platform-wide read · [#54](https://github.com/forge-fleet/forge-fleet/issues/54) event retention |
 | **Verification** | [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) · [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs) · [ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs) · [CleanupAndLeaseTelemetryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CleanupAndLeaseTelemetryTests.cs) |
 
 ## Context
@@ -29,7 +29,7 @@ Two constraints shape how they are produced:
 [`PostgresMetricsStore`](../../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs) computes
 each family on every `GET /metrics` from `commands`, `command_deliveries`, `agent_runs`, `leases`, and
 `agent_events`, using one statement per family — `GROUP BY` or `COUNT(*) FILTER` — so no family issues a query per bucket and
-none materialises a result set. The predicates that filter to a small subset are covered by the partial
+none materializes a result set. The predicates that filter to a small subset are covered by the partial
 indexes the migrations declare; the two grouping families use a composite `(State, CleanupStatus)`, and the
 `events_recorded` row count is O(rows) until event retention bounds `agent_events` (#54) — a cost
 [docs/observability.md](../observability.md) states rather than implies away.
@@ -76,6 +76,14 @@ now takes the observation instant and stamps it only on that move — a retry re
 absent. The metric emits a series only for a run whose cleanup completed, so an unfinished reclaim is
 **absent**, never `0`. Rendering "not yet measured" as "instantaneous" is the false number the column exists
 to avoid.
+
+### The scrape is gated by a `metrics` capability
+
+Every counter is platform-wide, so [SPEC §19.2](../../SPEC.md#192-observability-and-operations)'s "no public
+API without auth/TLS" applies: `/metrics` is a named-policy read (ADR-0031), an anonymous scrape is `401`, and an
+authenticated caller without `metrics` is `403`. This is the same decision [ADR-0033](0033-worker-list-is-a-platform-wide-read.md)
+made for `GET /v1/workers`, applied to the second platform-wide read; the capability joins
+`ControlPlaneCapabilities.All` so it is a policy like the rest, and a scraper carries an operator token.
 
 ### One allowlist for span attributes and metric labels
 

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using ForgeFleet.Contracts.Observability;
+using ForgeFleet.ControlPlane.Authorization;
 
 namespace ForgeFleet.ControlPlane.Observability;
 
@@ -9,18 +10,22 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// (AGENTS.md rule 4). The body is Prometheus's text format, rendered by <see cref="PrometheusTextWriter"/>.
 /// </summary>
 /// <remarks>
-/// Scraping is not an operator capability: Prometheus holds no operator token, and the values are
-/// aggregates — counts of runs and deliveries, never a run's payload, task text, or a credential. The whole
-/// allowlist a sample may carry is <see cref="ForgeFleet.Contracts.Observability.ObservabilityAttributes"/>,
-/// which is what SPEC §16.11's "never store tokens, prompts, or full payloads" means for a metric. An
-/// authenticated caller is not required for the same reason <c>/healthz</c> has none.
+/// The values are aggregates — counts of runs and deliveries, never a run's payload, task text, or a
+/// credential, and the whole allowlist a sample may carry is
+/// <see cref="ObservabilityAttributes"/> (SPEC §16.11). They are
+/// nevertheless platform-wide, so the read is gated by the <c>metrics</c> capability the way ADR-0033 gates
+/// the worker registry: SPEC §19.2 requires auth on every API, an unauthenticated scrape is <c>401</c>, and an
+/// authenticated caller without the capability is <c>403</c>. Prometheus therefore scrapes with an operator
+/// token, not anonymously.
 /// </remarks>
 public static class MetricsEndpoints
 {
     public static IEndpointRouteBuilder MapMetricsEndpoint(this IEndpointRouteBuilder endpoints)
     {
-        // A literal top-level path beside /healthz, so it cannot shadow /v1/… and a scraper needs no token.
-        endpoints.MapGet("/metrics", ReadAsync);
+        // A literal top-level path beside /healthz, so it cannot shadow /v1/…. The capability is endpoint
+        // metadata, so the authorization pipeline refuses a caller without it before the handler runs
+        // (ADR-0031, ADR-0033, ADR-0037).
+        endpoints.MapGet("/metrics", ReadAsync).RequireAuthorization(ControlPlaneCapabilities.Metrics);
         return endpoints;
     }
 

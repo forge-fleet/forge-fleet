@@ -13,8 +13,8 @@ namespace ForgeFleet.ControlPlane.Observability;
 public static class ObservabilityRegistration
 {
     /// <param name="options">
-    /// The host's observability settings. <c>Program</c> validates the same bound value after the host is
-    /// built and refuses to serve a malformed endpoint, so a value reaching here is empty or absolute.
+    /// The host's observability settings. A non-empty value that is not an absolute URL throws here, during
+    /// service configuration, so a malformed endpoint fails startup before the host is built.
     /// </param>
     public static IServiceCollection AddControlPlaneObservability(
         this IServiceCollection services,
