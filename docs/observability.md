@@ -108,7 +108,7 @@ enumerates it.
 | `attempt.id`              | `attempt_id`       | The attempt's external identity (the Gateway grant key)     |
 | `task.id`                 | `task_id`          | The task the attempt works on                               |
 | `command.id`              | `command_id`       | The command a delivery or lifecycle step concerns           |
-| `run.state`               | `state`            | Run state ([§11.2](../SPEC.md#112-run-state-machine))       |
+| `run.state`               | `state`            | Run state ([§11.2](../SPEC.md#112-agentrun))       |
 | `run.outcome`             | `outcome`          | Terminal outcome                                            |
 | `run.cleanup_status`      | `cleanup_status`   | Cleanup progress                                            |
 | `command.delivery_status` | `delivery_status`  | Command delivery state                                      |
