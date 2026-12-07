@@ -8,9 +8,13 @@ using Microsoft.EntityFrameworkCore;
 namespace ForgeFleet.ControlPlane.Tests;
 
 /// <summary>
-/// Proves every metric on <c>/metrics</c> is computed from a durable table rather than held in-process: two
-/// app instances against one database report the same numbers, because each reads the rows the other wrote.
-/// SPEC §16.11, §19.2, AGENTS.md rule 4.
+/// Proves every metric on <c>/metrics</c> is read from a durable table: the values are asserted against rows
+/// seeded straight into the database, and two hosts against one database agree on every durable family.
+///
+/// It does <em>not</em> prove the absence of a <c>static</c> or singleton cache — both hosts live in one test
+/// process, so such a cache would be shared and both bodies would still agree. Ruling that out needs a second
+/// process; what this class shows is that a value cannot be a per-host field, because a host that never seeded
+/// a row still reports it. SPEC §16.11, §19.2, AGENTS.md rule 4.
 /// </summary>
 public sealed class MetricsEndpointTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>, IAsyncLifetime
