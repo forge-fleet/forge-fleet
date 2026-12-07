@@ -11,9 +11,9 @@ public sealed record ProviderRequest
     public required JsonElement Body { get; init; }
 
     /// <summary>
-    /// Ask the provider to stream its answer as server-sent events. The body still carries
-    /// <c>stream: false</c> because the Gateway overwrites it; this is the transport choice, not the
-    /// caller's. SPEC LLM-04, LLM-05.
+    /// Ask the provider to stream its answer as server-sent events. The caller's flag is copied here
+    /// and echoed into the body, so the provider is told to stream exactly when the Gateway expects a
+    /// stream rather than a JSON body. SPEC LLM-04, LLM-05.
     /// </summary>
     public bool Stream { get; init; }
 }

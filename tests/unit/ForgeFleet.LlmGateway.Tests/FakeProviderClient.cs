@@ -100,6 +100,49 @@ public sealed class FakeProviderClient : IProviderClient
     }
 
     /// <summary>
+    /// Answers the next streaming call with the given payloads, then yields a partial frame without
+    /// its terminating blank line and stops — the EOF-terminated body a dropped connection produces.
+    /// </summary>
+    public FakeProviderClient RespondWithTruncatedStream(params string[] frames)
+    {
+        _streams.Enqueue(_ => ProviderStreamResponse.Streamed(
+            200,
+            TruncatedAsync(frames)));
+        return this;
+    }
+
+    private async IAsyncEnumerable<ProviderStreamEvent> TruncatedAsync(
+        string[] frames,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        using var closed = new StreamCloser(StreamClosed);
+        try
+        {
+            foreach (var frame in frames)
+            {
+                yield return new ProviderStreamEvent
+                {
+                    Data = System.Text.Encoding.UTF8.GetBytes($"data: {frame}\n\n"),
+                };
+            }
+
+            yield return new ProviderStreamEvent
+            {
+                Data = System.Text.Encoding.UTF8.GetBytes("data: {\"choi"),
+                IsTruncated = true,
+            };
+
+            // Never reached: the caller must stop at the truncated frame, and the test asserts the
+            // stream is closed rather than that a later frame arrived.
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            closed.Signal();
+        }
+    }
+
+    /// <summary>
     /// Answers the next streaming call with the given payloads, then completes. Each is wrapped as
     /// one <c>data:</c> frame, which is the shape <see cref="HttpProviderClient"/> yields after
     /// reading the provider's own wire text. <c>[DONE]</c> is the provider's end marker.
@@ -151,7 +194,10 @@ public sealed class FakeProviderClient : IProviderClient
 
             if (!completed)
             {
-                throw new HttpRequestException("the provider stream broke");
+                // A truncated or reset response body surfaces from HttpClient as HttpIOException,
+                // which derives from IOException, not HttpRequestException. Raise the type the real
+                // client raises so the test pins the branch that actually runs.
+                throw new HttpIOException(HttpRequestError.ResponseEnded, "the provider stream broke");
             }
 
             if (usage is not null && frames.Length == 0)
