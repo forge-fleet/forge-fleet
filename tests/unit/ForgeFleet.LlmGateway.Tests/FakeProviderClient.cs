@@ -202,6 +202,21 @@ public sealed class FakeProviderClient : IProviderClient
         return this;
     }
 
+    /// <summary>
+    /// Answers the next streaming call with a 200 and one JSON body, as a provider that ignored the
+    /// request to stream does. It is a success, not a refusal.
+    /// </summary>
+    public FakeProviderClient RespondWithJsonInsteadOfStream(string body, ChatCompletionUsage? usage)
+    {
+        _streams.Enqueue(_ => ProviderStreamResponse.NotStreamed(new ProviderResponse
+        {
+            StatusCode = 200,
+            Body = body,
+            Usage = usage,
+        }));
+        return this;
+    }
+
     public FakeProviderClient RefuseStream(int statusCode, string body)
     {
         _streams.Enqueue(_ => ProviderStreamResponse.NotStreamed(new ProviderResponse

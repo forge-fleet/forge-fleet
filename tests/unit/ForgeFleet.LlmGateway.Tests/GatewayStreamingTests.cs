@@ -213,6 +213,37 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     }
 
     [Fact]
+    public async Task AProviderThatIgnoresStreamingAndAnswersJson_IsForwardedAndSettled()
+    {
+        // A provider may choose a single JSON body with a 200 even when asked to stream. That is a
+        // successful answer, not a provider error: it is forwarded as the non-streaming path would
+        // forward it, and its reported usage settles the reservation.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-json-fallback");
+        factory.Provider.RespondWithJsonInsteadOfStream(
+            FakeProviderClient.SuccessBody(promptTokens: 21, completionTokens: 4),
+            new ChatCompletionUsage { PromptTokens = 21, CompletionTokens = 4 });
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync(
+            "/v1/chat/completions", GatewayFactory.StreamingChatRequest());
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("chatcmpl-fake", body, StringComparison.Ordinal);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(21, session.Budget.ActualInputTokens);
+        Assert.Equal(4, session.Budget.ActualOutputTokens);
+
+        var records = await factory.Services.GetRequiredService<IUsageRecorder>()
+            .ReadAsync("stream-json-fallback", CancellationToken.None);
+        Assert.Equal(ModelRequestStatus.Succeeded, Assert.Single(records).Status);
+    }
+
+    [Fact]
     public async Task AStreamThatFailsBeforeAnyFrame_IsAnswered502AndCharged()
     {
         // Nothing was committed yet, so the failure can still be a proper status rather than a

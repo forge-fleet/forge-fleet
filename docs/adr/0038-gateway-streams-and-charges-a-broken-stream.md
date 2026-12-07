@@ -51,9 +51,11 @@ the committed response on the first provider event, forwards each frame and flus
 connection on a mid-stream provider failure. An abort is a truncated stream, not a fabricated `[DONE]`,
 because a client that saw a clean end would believe an incomplete answer was complete.
 
-### Three endings, and only a completed stream settles
+### Four endings, and a successful stream is the only one recorded `Succeeded`
 
-[`RequestOutcome`](../../src/ForgeFleet.LlmGateway/RequestOutcome.cs) makes the endings explicit:
+[`RequestOutcome`](../../src/ForgeFleet.LlmGateway/RequestOutcome.cs) makes the endings explicit. Two settle
+and two charge, so the choice is not "settle unless something went wrong" but "settle against what the
+provider reported, or charge the reservation":
 
 | Ending | Ledger | Metered status |
 | --- | --- | --- |
