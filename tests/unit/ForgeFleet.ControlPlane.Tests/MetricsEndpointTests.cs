@@ -60,6 +60,37 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task QueueAge_IsTheOldestPendingRun_WaitingTime()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        // CreatedAt is what a Pending run was enqueued at, so queue age needs no new column: the oldest
+        // Pending run's wait, measured against the host's clock. SPEC §19.2.
+        await SeedPendingRunsAsync(fixture, ages: [TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(2)]);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        // The age is measured against the host's live clock, so it is the ~600 s wait of the oldest run, not
+        // an exact integer; the assertion reads the value out of the exposition rather than matching a string.
+        var age = ReadSingleSample(body, "forgefleet_control_plane_queue_age_seconds");
+        Assert.InRange(age, 590, 610);
+    }
+
+    [Fact]
+    public async Task QueueAge_IsZero_WhenNothingIsQueued()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        await SeedAsync(fixture, runs: 1, deliveries: 0, events: 0);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        Assert.Equal(0, ReadSingleSample(body, "forgefleet_control_plane_queue_age_seconds"));
+    }
+
+    [Fact]
     public async Task CommandDeliveries_CountACommandWithNoDeliveryRow_AtItsSubmitStatus()
     {
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);
@@ -182,6 +213,42 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
                 Status = CommandDeliveryStatus.Delivered,
                 Attempt = 1,
             });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private static double ReadSingleSample(string body, string metricName)
+    {
+        // The family renders as one unlabelled line "name value"; the queue-age gauge is the only such line.
+        var line = body.Split('\n').First(l => l.StartsWith(metricName + " ", StringComparison.Ordinal));
+        return double.Parse(line[(metricName.Length + 1)..], CultureInfo.InvariantCulture);
+    }
+
+    private static async Task SeedPendingRunsAsync(PostgresFixture fixture, IReadOnlyList<TimeSpan> ages)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(db);
+
+        // The host's clock is the factory's MutableTimeProvider seeded at real UtcNow; CreatedAt is offset from
+        // it by the requested age, so now - min(CreatedAt) is the largest age.
+        var now = DateTimeOffset.UtcNow;
+        var runId = 1L;
+        foreach (var age in ages)
+        {
+            var run = new AgentRun
+            {
+                RunId = runId,
+                ProjectId = projectId,
+                TaskId = "task-1",
+                AgentId = "developer",
+                AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
+                Deadline = now.AddHours(1),
+                CreatedAt = now - age,
+            };
+
+            db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
+            runId++;
         }
 
         await db.SaveChangesAsync();

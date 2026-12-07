@@ -15,9 +15,12 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// <remarks>
 /// Every aggregate below is counted in the database over rows the writers already persist, so the value is
 /// derived rather than incremented — a restart, a second instance, or a rolled-back transaction changes
-/// nothing about what the next scrape reports — and no table is materialised on a scrape as it grows.
+/// nothing about what the next scrape reports. Each family is one statement (`GROUP BY` or
+/// `COUNT(*) FILTER`) so a scrape never issues a query per bucket and never materialises a table that grows
+/// without bound. The predicates the statements scan are backed by the indexes the
+/// `AddObservabilityIndexes` migration declares. SPEC §16.11, §19.2, ADR-0037.
 /// </remarks>
-public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsStore
+public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider timeProvider) : IMetricsStore
 {
     /// <summary>
     /// The cumulative upper bounds, in seconds, the cleanup-lag buckets are cut at. Fixed, so the family
@@ -28,6 +31,7 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
     public async Task<IReadOnlyList<MetricFamily>> ReadAsync(CancellationToken cancellationToken) =>
     [
         await RunsAsync(cancellationToken),
+        await QueueAgeAsync(cancellationToken),
         await CommandDeliveriesAsync(cancellationToken),
         await LeaseEndsAsync(cancellationToken),
         await CleanupStatusesAsync(cancellationToken),
@@ -57,6 +61,28 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
             MetricType.Gauge,
             "Agent runs currently in each lifecycle state (SPEC 11.2).",
             samples);
+    }
+
+    private async Task<MetricFamily> QueueAgeAsync(CancellationToken cancellationToken)
+    {
+        // How long the oldest run still waiting for a worker has waited: now minus the earliest CreatedAt
+        // among Pending runs, and 0 when nothing is queued. SPEC §19.2 names queue age; a Pending run's
+        // CreatedAt is what it was enqueued at, so no new column is needed.
+        var now = timeProvider.GetUtcNow();
+        var oldest = await db.AgentRuns
+            .AsNoTracking()
+            .Where(r => r.State == AgentRunState.Pending)
+            .OrderBy(r => r.CreatedAt)
+            .Select(r => (DateTimeOffset?)r.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var age = oldest is { } createdAt && now > createdAt ? (now - createdAt).TotalSeconds : 0;
+
+        return new MetricFamily(
+            MetricNames.QueueAge,
+            MetricType.Gauge,
+            "Seconds the oldest Pending run has waited for a worker; 0 when the queue is empty (SPEC 19.2).",
+            [new MetricSample([], age)]);
     }
 
     private async Task<MetricFamily> CommandDeliveriesAsync(CancellationToken cancellationToken)
@@ -93,29 +119,42 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
     private async Task<MetricFamily> LeaseEndsAsync(CancellationToken cancellationToken)
     {
         // The store writes EndedAt = ExpiresAt for an expiry and the release instant for a release, so the
-        // two are distinguishable without a second column. An operator release must not be counted as an
-        // expiry — that is the difference between "work stopped on its own" and "someone stopped it".
-        // SPEC §16.11, §19.2, ADR-0021.
-        // Counted in SQL so the read does not materialise leases, which are never deleted: an expiry is the
-        // row whose EndedAt is its ExpiresAt, a release is one whose EndedAt is not. This restates the
-        // equality LeaseEndReasons documents because a GROUP BY cannot call a C# predicate; a test pins the
-        // two classifications to agree. ADR-0021, ADR-0037.
-        var expired = await db.Leases
-            .AsNoTracking()
-            .LongCountAsync(l => l.EndedAt != null && l.EndedAt == l.ExpiresAt, cancellationToken);
-
-        var released = await db.Leases
-            .AsNoTracking()
-            .LongCountAsync(l => l.EndedAt != null && l.EndedAt != l.ExpiresAt, cancellationToken);
+        // two are distinguishable without a second column: an expiry is work that stopped on its own, a
+        // release is work stopped on purpose. SPEC §16.11, §19.2, ADR-0021.
+        //
+        // One statement with COUNT(*) FILTER, so the family is a single indexed scan rather than two, and the
+        // equality is the SQL restatement of LeaseEndReasons (a GROUP BY cannot call a C# predicate).
+        // A test pins the restatement to the Contracts rule. ADR-0037.
+        var counts = await db.Database
+            .SqlQuery<LeaseEndCounts>($"""
+                SELECT
+                    COUNT(*) FILTER (WHERE l."EndedAt" = l."ExpiresAt")::bigint AS "Expired",
+                    COUNT(*) FILTER (WHERE l."EndedAt" <> l."ExpiresAt")::bigint AS "Released"
+                FROM control_plane.leases l
+                WHERE l."EndedAt" IS NOT NULL
+                """)
+            .SingleAsync(cancellationToken);
 
         return new MetricFamily(
             MetricNames.LeaseEnds,
             MetricType.Counter,
             "Leases that have ended, split by whether the expiry was noticed or a holder released it (ADR-0021).",
             [
-                new MetricSample([Label(ObservabilityAttributes.LeaseEndReason, LeaseEndReasons.Expired)], expired),
-                new MetricSample([Label(ObservabilityAttributes.LeaseEndReason, LeaseEndReasons.Released)], released),
+                new MetricSample([Label(ObservabilityAttributes.LeaseEndReason, LeaseEndReasons.Expired)], counts.Expired),
+                new MetricSample([Label(ObservabilityAttributes.LeaseEndReason, LeaseEndReasons.Released)], counts.Released),
             ]);
+    }
+
+    /// <summary>The two <c>COUNT(*) FILTER</c> results of one lease scan.</summary>
+    [SuppressMessage(
+        "Major Code Smell",
+        "S1144:Unused private types or members should be removed",
+        Justification = "EF Core assigns these from the projected columns of the SQL query.")]
+    private sealed class LeaseEndCounts
+    {
+        public long Expired { get; set; }
+
+        public long Released { get; set; }
     }
 
     private async Task<MetricFamily> CleanupStatusesAsync(CancellationToken cancellationToken)
@@ -150,49 +189,72 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
         // The lags are aggregated into fixed cumulative buckets rather than labelled by run id: one series
         // per run would grow without bound as agent_runs accumulates, which is neither a bounded label set
         // nor an aggregate a dashboard can consume. SPEC §16.11, §19.2, LC-13.
-        // Counted in SQL over the same predicate AgentRun.CleanupLagBetween uses (cleanup completed at or
-        // after the finish), so agent_runs is not materialised on a scrape. A test pins the two agree.
-        // ADR-0037.
-        var measured = db.AgentRuns
-            .AsNoTracking()
-            .Where(r => r.CleanupCompletedAt != null
-                && r.FinishedAt != null
-                && r.CleanupCompletedAt >= r.FinishedAt);
+        //
+        // One statement, not one per bucket: the bound literals are the same 60/300/900/3600 in
+        // CleanupLagBoundsSeconds, and a test pins a lag to the bucket its bound names. The predicate is the
+        // SQL restatement of AgentRun.CleanupLag (completed at or after the finish). ADR-0037.
+        var aggregate = await db.Database
+            .SqlQuery<CleanupLagAggregate>($"""
+                SELECT
+                    COUNT(*)::bigint AS "Total",
+                    COALESCE(SUM(EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt"))), 0)::double precision AS "TotalSeconds",
+                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 60)::bigint AS "Within60",
+                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 300)::bigint AS "Within300",
+                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 900)::bigint AS "Within900",
+                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 3600)::bigint AS "Within3600"
+                FROM control_plane.agent_runs r
+                WHERE r."CleanupCompletedAt" IS NOT NULL
+                    AND r."FinishedAt" IS NOT NULL
+                    AND r."CleanupCompletedAt" >= r."FinishedAt"
+                """)
+            .SingleAsync(cancellationToken);
+
+        var counts = new[] { aggregate.Within60, aggregate.Within300, aggregate.Within900, aggregate.Within3600 };
 
         var samples = new List<MetricSample>(CleanupLagBoundsSeconds.Length + 3);
-        foreach (var bound in CleanupLagBoundsSeconds)
+        for (var i = 0; i < CleanupLagBoundsSeconds.Length; i++)
         {
-            var limit = bound;
-            var count = await measured.LongCountAsync(
-                r => (r.CleanupCompletedAt!.Value - r.FinishedAt!.Value).TotalSeconds <= limit,
-                cancellationToken);
-
             samples.Add(new MetricSample(
-                [new KeyValuePair<string, string>("le", bound.ToString("0", CultureInfo.InvariantCulture))],
-                count,
+                [new KeyValuePair<string, string>("le", CleanupLagBoundsSeconds[i].ToString("0", CultureInfo.InvariantCulture))],
+                counts[i],
                 Suffix: "_bucket"));
         }
 
-        var total = await measured.LongCountAsync(cancellationToken);
-        var sum = await measured.SumAsync(
-            r => (r.CleanupCompletedAt!.Value - r.FinishedAt!.Value).TotalSeconds,
-            cancellationToken);
-
         samples.Add(new MetricSample(
             [new KeyValuePair<string, string>("le", "+Inf")],
-            total,
+            aggregate.Total,
             Suffix: "_bucket"));
 
         // A histogram's sum and count describe the same measured set: sum of the seconds and how many runs
         // were measured at all, so a consumer can compute an average without re-reading the buckets.
-        samples.Add(new MetricSample([], sum, Suffix: "_sum"));
-        samples.Add(new MetricSample([], total, Suffix: "_count"));
+        samples.Add(new MetricSample([], aggregate.TotalSeconds, Suffix: "_sum"));
+        samples.Add(new MetricSample([], aggregate.Total, Suffix: "_count"));
 
         return new MetricFamily(
             MetricNames.CleanupLag,
             MetricType.Histogram,
             "Runs whose cleanup completed within each cumulative lag bucket in seconds; an unfinished reclaim is in no bucket (LC-13).",
             samples);
+    }
+
+    /// <summary>The single row the cleanup-lag statement produces: a total, a sum, and one count per bucket.</summary>
+    [SuppressMessage(
+        "Major Code Smell",
+        "S1144:Unused private types or members should be removed",
+        Justification = "EF Core assigns these from the projected columns of the SQL query.")]
+    private sealed class CleanupLagAggregate
+    {
+        public long Total { get; set; }
+
+        public double TotalSeconds { get; set; }
+
+        public long Within60 { get; set; }
+
+        public long Within300 { get; set; }
+
+        public long Within900 { get; set; }
+
+        public long Within3600 { get; set; }
     }
 
     private async Task<MetricFamily> EventsRecordedAsync(CancellationToken cancellationToken)

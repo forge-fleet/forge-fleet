@@ -33,7 +33,14 @@ public static class ObservabilityRegistration
                 if (!string.IsNullOrWhiteSpace(options.OtlpEndpoint)
                     && Uri.TryCreate(options.OtlpEndpoint, UriKind.Absolute, out var endpoint))
                 {
-                    builder.AddOtlpExporter(exporter => exporter.Endpoint = endpoint);
+                    builder.AddOtlpExporter(exporter =>
+                    {
+                        exporter.Endpoint = endpoint;
+                        // The setting is documented as an OTLP/HTTP collector URL; the exporter's default is
+                        // gRPC, so the protocol is selected explicitly rather than left to the default and
+                        // silently disagreeing with the name. SPEC §19.2.
+                        exporter.Protocol = OpenTelemetry.Exporter.OtlpExportProtocol.HttpProtobuf;
+                    });
                 }
             });
 

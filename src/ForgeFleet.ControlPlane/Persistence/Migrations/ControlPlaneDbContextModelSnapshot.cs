@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261207082713_AddRunCleanupCompletedAt";
+    public override string LastMigrationId => "20261207175704_AddObservabilityIndexes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -164,6 +164,12 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("AttemptId")
                     .IsUnique();
+
+                b.HasIndex("CreatedAt")
+                    .HasFilter("\"State\" = 'Pending'");
+
+                b.HasIndex("FinishedAt", "CleanupCompletedAt")
+                    .HasFilter("\"CleanupCompletedAt\" IS NOT NULL");
 
                 b.HasIndex("ProjectId", "RunId");
 
@@ -382,6 +388,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(200)");
 
                 b.HasKey("LeaseId");
+
+                b.HasIndex("EndedAt")
+                    .HasFilter("\"EndedAt\" IS NOT NULL");
 
                 b.HasIndex("RunId")
                     .IsUnique()

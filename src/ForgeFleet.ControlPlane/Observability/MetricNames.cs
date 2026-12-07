@@ -13,6 +13,11 @@ public static class MetricNames
     public const string Runs = "forgefleet_control_plane_runs";
 
     /// <summary>
+    /// Seconds the oldest <c>Pending</c> run has waited for a worker, or 0 when the queue is empty. SPEC §19.2.
+    /// </summary>
+    public const string QueueAge = "forgefleet_control_plane_queue_age_seconds";
+
+    /// <summary>
     /// Commands by their latest-epoch delivery status, labelled by
     /// <see cref="ObservabilityAttributes.DeliveryStatus"/>. Counts commands, not delivery rows: a command
     /// handed over in two epochs is one series, at the latest epoch's status. SPEC §12.3, ADR-0036.

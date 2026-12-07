@@ -93,6 +93,13 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // satisfy the filter and then sort every matching row, which is exactly what paging must
             // not do. SPEC §12.3, ADR-0032.
             run.HasIndex(r => new { r.ProjectId, r.RunId });
+
+            // The metrics read predicates these columns. Each is partial, so the index covers only the rows
+            // the aggregate counts (a Pending run's queue age, a finished run's cleanup) and stays a fraction
+            // of a table that is never deleted. SPEC §16.11, §19.2, ADR-0037.
+            run.HasIndex(r => r.CreatedAt).HasFilter("\"State\" = 'Pending'");
+            run.HasIndex(r => new { r.FinishedAt, r.CleanupCompletedAt })
+                .HasFilter("\"CleanupCompletedAt\" IS NOT NULL");
             run.HasOne<ProjectRecord>()
                 .WithMany()
                 .HasForeignKey(r => r.ProjectId)
@@ -243,6 +250,10 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // Finding "the run's live lease" is the read every claim, heartbeat, and release makes.
             lease.HasIndex(l => new { l.RunId, l.EndedAt });
             lease.HasIndex(l => l.WorkerId);
+
+            // The lease-ends metric counts only ended rows, so the partial index keeps that scan over the
+            // history rather than the live leases too. SPEC §19.2, ADR-0037.
+            lease.HasIndex(l => l.EndedAt).HasFilter("\"EndedAt\" IS NOT NULL");
         });
     }
 }

@@ -28,8 +28,9 @@ Two constraints shape how they are produced:
 
 [`PostgresMetricsStore`](../../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs) computes
 each family on every `GET /metrics` from `commands`, `command_deliveries`, `agent_runs`, `leases`, and
-`agent_events`, using `GROUP BY` or a `LongCount` over a predicate so no table that is never deleted is
-materialised into memory on a token-less endpoint.
+`agent_events`, using one statement per family — `GROUP BY` or `COUNT(*) FILTER` — so no table that is never deleted is
+materialised into memory and no family issues a query per bucket. The predicates they scan are covered by the
+partial indexes the `AddObservabilityIndexes` migration declares.
 Nothing is incremented in-process, so a restart, a second instance, or a rolled-back transaction changes
 nothing about the next scrape — and
 [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) reads the same
@@ -45,9 +46,9 @@ OpenTelemetry line. The hand-written writer keeps a stable, testable body and av
 
 The lease store already writes `EndedAt = ExpiresAt` for an expiry and the release instant for a release
 ([ADR-0021](0021-lease-lifecycle-and-expiry.md)). The metric keeps two series — an expiry is work that stopped
-on its own, a release is work stopped on purpose — and classifies through `LeaseEndReasons.FromTimestamps`,
-which takes the two column values so the rule has one copy whichever side of the wire it runs on. A second
-column would duplicate a fact the row already carries.
+on its own, a release is work stopped on purpose. The metric restates the equality in SQL (`COUNT(*) FILTER`) because a
+`GROUP BY` cannot call a C# predicate, and `LeaseEndReasons` remains the documented rule a test pins the SQL
+to; a second column would duplicate a fact the row already carries.
 
 ### A delivery gauge counts commands, not rows
 
@@ -63,8 +64,7 @@ redelivered command, and keep an earlier epoch's `Failed` after a later epoch re
 The lag is cut into fixed cumulative buckets (60, 300, 900, 3600 seconds and `+Inf`) plus `_sum`/`_count`, so
 the family keeps a constant number of series. A `run_id` label would grow without bound because `agent_runs`
 is never deleted, which contradicts "the metric label set is bounded" and makes the family unusable for a
-quantile. `AgentRun.CleanupLagBetween` computes the measurement, so the metric and any other reader share one
-rule.
+quantile. The bounds are restated in the SQL statement and pinned to `AgentRun.CleanupLag` by a test.
 
 ### Cleanup lag adds the one column the status implies
 
@@ -95,16 +95,19 @@ The span on each endpoint is the ASP.NET Core request span `OpenTelemetry.Instru
 already creates; the endpoints decorate it with the allowlisted correlation attributes instead of starting a
 second span, so there is one trace per request. Export is OTLP/HTTP and turns on only when
 `ControlPlane:Observability:OtlpEndpoint` names a collector, so an unconfigured host does not hold a pipeline
-with nowhere to send spans.
+with nowhere to send spans. The exporter is pinned to `HttpProtobuf`, matching the OTLP/HTTP URL the setting
+documents; the exporter's default is gRPC, so leaving it unset would silently disagree with the name.
 
 ## Consequences
 
 - The event count is a **gauge** named `events_recorded`, not a `_total` counter, because retention
   [#54](https://github.com/forge-fleet/forge-fleet/issues/54) may delete rows and a monotonic type would make
   every rate wrong. The same reasoning keeps it from being a windowed metric.
-- Counters a durable table cannot answer — steering latency, finalization time, checkpoint ratio, queue age,
-  tokens, budget overshoot, RPO, orphan resources, denied egress, build duration — are documented as
-  not-derivable in [docs/observability.md](../observability.md) rather than reported as zero.
+- Queue age is reported (`now − min(CreatedAt)` over `Pending` runs); it needs no new column because
+  `CreatedAt` already records when a run was enqueued.
+- Counters a durable table cannot answer — steering latency, finalization time, checkpoint ratio, tokens,
+  budget overshoot, RPO, orphan resources, denied egress, build duration — are documented as not-derivable in
+  [docs/observability.md](../observability.md) rather than reported as zero.
 - The metric label set is bounded by the allowlist, so a new breakdown needs a `Contracts` change and a test
   update, not a string at a call site. The values behind a label are bounded too: no series is labelled by a
   run id, and the delivery gauge is per command rather than per delivery row.
