@@ -16,7 +16,7 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// Every aggregate below is counted in the database over rows the writers already persist, so the value is
 /// derived rather than incremented — a restart, a second instance, or a rolled-back transaction changes
 /// nothing about what the next scrape reports. Each family is one statement (`GROUP BY` or
-/// `COUNT(*) FILTER`) so a scrape never issues a query per bucket and never materialises a table that grows
+/// `COUNT(*) FILTER`) so a scrape never issues a query per bucket and never materializes a table that grows
 /// without bound. The predicates the statements scan are backed by the indexes the
 /// `AddObservabilityIndexes` migration declares. SPEC §16.11, §19.2, ADR-0037.
 /// </remarks>
