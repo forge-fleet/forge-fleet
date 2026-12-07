@@ -557,7 +557,10 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         {
             Assert.DoesNotContain(GatewayFactory.ProviderApiKey, message, StringComparison.Ordinal);
             Assert.DoesNotContain(grant.Token, message, StringComparison.Ordinal);
+            // Both the prompt the caller sent and the frame the provider streamed: a LogDebug of
+            // either would otherwise leave this test green.
             Assert.DoesNotContain("ping", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("reply", message, StringComparison.Ordinal);
         }
     }
 }

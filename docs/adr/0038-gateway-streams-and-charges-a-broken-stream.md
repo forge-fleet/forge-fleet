@@ -60,11 +60,11 @@ because a client that saw a clean end would believe an incomplete answer was com
 | The stream ended without error | settle, usage reported or held as unknown | `Succeeded` |
 | The client disconnected | charge the reservation | `Cancelled` |
 | The read failed, the body ended mid-event, or a `200` stream produced no event | charge the reservation, answer `502` | `ProviderError` |
-
-Nothing is written to a log on any of these paths. No component of the Gateway logs a request or response
-body, and `AStreamingRequest_DoesNotLeakTheProviderKeyOrThePrompt` asserts over a real log sink that neither
-the key, the attempt token, nor the prompt text appears in any message.
 | The provider refused before streaming | settle against what it reported (nothing) | `ProviderError` |
+
+Nothing is written to a log on any of these paths. The Gateway logs no request, response, or frame body,
+and `AStreamingRequest_DoesNotLeakTheProviderKeyOrThePrompt` asserts over a real log sink that neither the
+key, the attempt token, the prompt text, nor a forwarded frame's payload appears in any message.
 
 A clean end settles even when the provider never sent `[DONE]`: providers differ on that terminator,
 and treating its absence as a failure would charge a complete answer twice over. "Broken" is an
