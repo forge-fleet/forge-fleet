@@ -22,12 +22,6 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// </remarks>
 public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider timeProvider) : IMetricsStore
 {
-    /// <summary>
-    /// The cumulative upper bounds, in seconds, the cleanup-lag buckets are cut at. Fixed, so the family
-    /// keeps a constant number of series however many runs finish. ADR-0037.
-    /// </summary>
-    private static readonly double[] CleanupLagBoundsSeconds = [60, 300, 900, 3600];
-
     public async Task<IReadOnlyList<MetricFamily>> ReadAsync(CancellationToken cancellationToken) =>
     [
         await RunsAsync(cancellationToken),
@@ -193,45 +187,60 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider 
         // per run would grow without bound as agent_runs accumulates, which is neither a bounded label set
         // nor an aggregate a dashboard can consume. SPEC §16.11, §19.2, LC-13.
         //
-        // One statement, not one per bucket: the bound literals are the same 60/300/900/3600 in
-        // CleanupLagBoundsSeconds, and a test pins a lag to the bucket its bound names. The predicate is the
-        // SQL restatement of AgentRun.CleanupLag (completed at or after the finish). ADR-0037.
-        var aggregate = await db.Database
-            .SqlQuery<CleanupLagAggregate>($"""
+        // One statement returns the bounds with their counts, so the bucket label is the bound the database
+        // counted against — there is no second list of literals in C# that could drift from the SQL. The
+        // predicate is the SQL restatement of AgentRun.CleanupLag (completed at or after the finish).
+        // ADR-0037.
+        var buckets = await db.Database
+            .SqlQuery<CleanupLagBucket>($"""
+                WITH measured AS (
+                    SELECT EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) AS seconds
+                    FROM control_plane.agent_runs r
+                    WHERE r."CleanupCompletedAt" IS NOT NULL
+                        AND r."FinishedAt" IS NOT NULL
+                        AND r."CleanupCompletedAt" >= r."FinishedAt"
+                ),
+                bounds(bound) AS (VALUES (60.0), (300.0), (900.0), (3600.0))
                 SELECT
-                    COUNT(*)::bigint AS "Total",
-                    COALESCE(SUM(EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt"))), 0)::double precision AS "TotalSeconds",
-                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 60)::bigint AS "Within60",
-                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 300)::bigint AS "Within300",
-                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 900)::bigint AS "Within900",
-                    COUNT(*) FILTER (WHERE EXTRACT(EPOCH FROM (r."CleanupCompletedAt" - r."FinishedAt")) <= 3600)::bigint AS "Within3600"
-                FROM control_plane.agent_runs r
-                WHERE r."CleanupCompletedAt" IS NOT NULL
-                    AND r."FinishedAt" IS NOT NULL
-                    AND r."CleanupCompletedAt" >= r."FinishedAt"
+                    b.bound::double precision AS "Bound",
+                    COUNT(m.seconds)::bigint AS "Count",
+                    (SELECT COUNT(*) FROM measured)::bigint AS "Total",
+                    (SELECT COALESCE(SUM(seconds), 0) FROM measured)::double precision AS "TotalSeconds"
+                FROM bounds b
+                LEFT JOIN measured m ON m.seconds <= b.bound
+                GROUP BY b.bound
+                ORDER BY b.bound
                 """)
-            .SingleAsync(cancellationToken);
+            .ToListAsync(cancellationToken);
 
-        var counts = new[] { aggregate.Within60, aggregate.Within300, aggregate.Within900, aggregate.Within3600 };
+        // An empty bounds list would mean the SQL and this method disagree; the query always yields one row
+        // per bound, so a missing row is a fault rather than an empty family.
+        if (buckets.Count == 0)
+        {
+            throw new InvalidOperationException("The cleanup-lag query returned no buckets.");
+        }
 
-        var samples = new List<MetricSample>(CleanupLagBoundsSeconds.Length + 3);
-        for (var i = 0; i < CleanupLagBoundsSeconds.Length; i++)
+        var total = buckets[0].Total;
+        var totalSeconds = buckets[0].TotalSeconds;
+
+        var samples = new List<MetricSample>(buckets.Count + 3);
+        foreach (var bucket in buckets)
         {
             samples.Add(new MetricSample(
-                [new KeyValuePair<string, string>("le", CleanupLagBoundsSeconds[i].ToString("0", CultureInfo.InvariantCulture))],
-                counts[i],
+                [new KeyValuePair<string, string>("le", bucket.Bound.ToString("0", CultureInfo.InvariantCulture))],
+                bucket.Count,
                 Suffix: "_bucket"));
         }
 
         samples.Add(new MetricSample(
             [new KeyValuePair<string, string>("le", "+Inf")],
-            aggregate.Total,
+            total,
             Suffix: "_bucket"));
 
         // A histogram's sum and count describe the same measured set: sum of the seconds and how many runs
         // were measured at all, so a consumer can compute an average without re-reading the buckets.
-        samples.Add(new MetricSample([], aggregate.TotalSeconds, Suffix: "_sum"));
-        samples.Add(new MetricSample([], aggregate.Total, Suffix: "_count"));
+        samples.Add(new MetricSample([], totalSeconds, Suffix: "_sum"));
+        samples.Add(new MetricSample([], total, Suffix: "_count"));
 
         return new MetricFamily(
             MetricNames.CleanupLag,
@@ -240,24 +249,23 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider 
             samples);
     }
 
-    /// <summary>The single row the cleanup-lag statement produces: a total, a sum, and one count per bucket.</summary>
+    /// <summary>
+    /// One row of the cleanup-lag statement: a cumulative upper bound, the runs at or under it, and the total
+    /// and sum repeated on every row so one statement yields the whole histogram.
+    /// </summary>
     [SuppressMessage(
         "Major Code Smell",
         "S1144:Unused private types or members should be removed",
         Justification = "EF Core assigns these from the projected columns of the SQL query.")]
-    private sealed class CleanupLagAggregate
+    private sealed class CleanupLagBucket
     {
+        public double Bound { get; set; }
+
+        public long Count { get; set; }
+
         public long Total { get; set; }
 
         public double TotalSeconds { get; set; }
-
-        public long Within60 { get; set; }
-
-        public long Within300 { get; set; }
-
-        public long Within900 { get; set; }
-
-        public long Within3600 { get; set; }
     }
 
     private async Task<MetricFamily> EventsRecordedAsync(CancellationToken cancellationToken)

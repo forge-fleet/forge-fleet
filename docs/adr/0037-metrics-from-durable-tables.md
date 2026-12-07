@@ -66,7 +66,9 @@ redelivered command, and keep an earlier epoch's `Failed` after a later epoch re
 The lag is cut into fixed cumulative buckets (60, 300, 900, 3600 seconds and `+Inf`) plus `_sum`/`_count`, so
 the family keeps a constant number of series. A `run_id` label would grow without bound because `agent_runs`
 is never deleted, which contradicts "the metric label set is bounded" and makes the family unusable for a
-quantile. The bounds are restated in the SQL statement and pinned to `AgentRun.CleanupLag` by a test.
+quantile, and the statement returns each bound alongside its count, so the label a scrape renders is the bound
+the database actually counted against rather than a second list of literals in C#. One test seeds lags across
+every bound, so a bucket whose count no longer matches its label fails.
 
 ### Cleanup lag adds the one column the status implies
 
