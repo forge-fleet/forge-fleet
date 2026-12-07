@@ -432,6 +432,15 @@ public sealed class GatewayService(
                     clientDisconnected = true;
                     break;
                 }
+
+                if (current.IsCompletion)
+                {
+                    // The provider ended the answer. Stop enumerating so the upstream body is
+                    // disposed now rather than whenever the connection happens to close: a
+                    // lingering socket would otherwise hold the claim and the heartbeat, and a
+                    // reset after the terminator would charge a completed answer.
+                    break;
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -556,8 +565,8 @@ public sealed class GatewayService(
             && streamValue.TryGetValue<bool>(out var requestedStream)
             && requestedStream;
 
-        // The transport is the Gateway's choice: the provider must stream exactly when the caller
-        // asked for a stream, or the Gateway would parse a JSON body as events.
+        // The transport is the Gateway's choice: the provider is told to stream exactly when the
+        // Gateway will read a stream, so a caller cannot disagree with the chosen transport.
         root["stream"] = stream;
 
         // An OpenAI-compatible provider only appends its trailing `usage` event when asked, so a

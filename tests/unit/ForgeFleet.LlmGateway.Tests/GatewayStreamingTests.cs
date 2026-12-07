@@ -416,6 +416,40 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     }
 
     [Fact]
+    public async Task AStreamThatBreaksAfterTheDoneMarker_StillSettlesOnReportedUsage()
+    {
+        // The provider terminated the answer and then the connection reset. Reading past [DONE] would
+        // turn a completed, fully reported answer into a charged provider error, discarding usage the
+        // provider actually sent. SPEC LLM-02, LLM-03, ADR-0038.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-reset-after-done");
+        factory.Provider.RespondWithStreamAfterDone(
+            ["""{"choices":[{"delta":{"content":"hi"}}]}"""],
+            usage: new ChatCompletionUsage { PromptTokens = 77, CompletionTokens = 9 });
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var response = await agent.PostAsync(
+            "/v1/chat/completions", GatewayFactory.StreamingChatRequest());
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("[DONE]", body, StringComparison.Ordinal);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(77, session.Budget.ActualInputTokens);
+        Assert.Equal(9, session.Budget.ActualOutputTokens);
+        Assert.False(session.Budget.HasUnknownUsage);
+
+        var records = await factory.Services.GetRequiredService<IUsageRecorder>()
+            .ReadAsync("stream-reset-after-done", CancellationToken.None);
+        var record = Assert.Single(records);
+        Assert.Equal(ModelRequestStatus.Succeeded, record.Status);
+        Assert.False(record.UsageEstimated);
+    }
+
+    [Fact]
     public async Task AStreamThatEndsCleanlyWithoutTheDoneMarker_StillSettles()
     {
         // Providers differ on the [DONE] terminator. Its absence is not a failure: charging a

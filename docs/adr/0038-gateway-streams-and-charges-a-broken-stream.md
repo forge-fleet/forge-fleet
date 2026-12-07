@@ -68,9 +68,12 @@ Nothing is written to a log on any of these paths. The Gateway logs no request, 
 and `AStreamingRequest_DoesNotLeakTheProviderKeyOrThePrompt` asserts over a real log sink that neither the
 key, the attempt token, the prompt text, nor a forwarded frame's payload appears in any message.
 
-A clean end settles even when the provider never sent `[DONE]`: providers differ on that terminator,
-and treating its absence as a failure would charge a complete answer twice over. "Broken" is an
-interrupted read or a connection that went away, never a stream that merely stopped.
+The provider's `[DONE]` marker ends the read: the Gateway stops enumerating there rather than waiting for
+the socket to close, so a keep-alive connection cannot hold the claim and the reservation until the HTTP
+timeout, and a reset after a completed answer settles on the usage the provider already reported instead of
+charging. A clean end also settles when the provider never sent `[DONE]`: providers differ on that
+terminator, and treating its absence as a failure would charge a complete answer twice over. "Broken" is an
+interrupted read before the answer finished, never a stream that merely stopped.
 
 Settle and charge were already the two rules ([ADR-0016](0016-cancel-and-failure-charge-the-reservation.md));
 streaming makes the "broken" case ordinary rather than exceptional, so the outcome is a closed type instead of
