@@ -28,9 +28,11 @@ Two constraints shape how they are produced:
 
 [`PostgresMetricsStore`](../../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs) computes
 each family on every `GET /metrics` from `commands`, `command_deliveries`, `agent_runs`, `leases`, and
-`agent_events`, using one statement per family — `GROUP BY` or `COUNT(*) FILTER` — so no table that is never deleted is
-materialised into memory and no family issues a query per bucket. The predicates they scan are covered by the
-partial indexes the `AddObservabilityIndexes` migration declares.
+`agent_events`, using one statement per family — `GROUP BY` or `COUNT(*) FILTER` — so no family issues a query per bucket and
+none materialises a result set. The predicates that filter to a small subset are covered by the partial
+indexes the migrations declare; the two grouping families use a composite `(State, CleanupStatus)`, and the
+`events_recorded` row count is O(rows) until event retention bounds `agent_events` (#54) — a cost
+[docs/observability.md](../observability.md) states rather than implies away.
 Nothing is incremented in-process, so a restart, a second instance, or a rolled-back transaction changes
 nothing about the next scrape — and
 [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) reads the same
@@ -96,7 +98,9 @@ already creates; the endpoints decorate it with the allowlisted correlation attr
 second span, so there is one trace per request. Export is OTLP/HTTP and turns on only when
 `ControlPlane:Observability:OtlpEndpoint` names a collector, so an unconfigured host does not hold a pipeline
 with nowhere to send spans. The exporter is pinned to `HttpProtobuf`, matching the OTLP/HTTP URL the setting
-documents; the exporter's default is gRPC, so leaving it unset would silently disagree with the name.
+documents; the exporter's default is gRPC, so leaving it unset would silently disagree with the name. A
+non-empty endpoint that is not an absolute `http`/`https` URL throws at registration rather than leaving
+tracing off for a value that looks configured.
 
 ## Consequences
 

@@ -98,6 +98,12 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // the aggregate counts (a Pending run's queue age, a finished run's cleanup) and stays a fraction
             // of a table that is never deleted. SPEC §16.11, §19.2, ADR-0037.
             run.HasIndex(r => r.CreatedAt).HasFilter("\"State\" = 'Pending'");
+
+            // The runs family groups the whole table by State and the cleanup family filters Finished then
+            // groups by CleanupStatus, so one composite index serves both: the leading column is the filter
+            // and the group key the runs family needs, and the pair is the cleanup family's group key.
+            // SPEC §16.11, §19.2, ADR-0037.
+            run.HasIndex(r => new { r.State, r.CleanupStatus });
             run.HasIndex(r => new { r.FinishedAt, r.CleanupCompletedAt })
                 .HasFilter("\"CleanupCompletedAt\" IS NOT NULL");
             run.HasOne<ProjectRecord>()

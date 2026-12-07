@@ -22,7 +22,7 @@ token: it reports aggregates, never a run's payload, task text, or a credential.
 | `forgefleet_control_plane_lease_ends_total`          | counter | `lease_end_reason`            | `leases` where `EndedAt` is set, split `Expired`/`Released` by `EndedAt = ExpiresAt`  |
 | `forgefleet_control_plane_cleanup_status`            | gauge   | `cleanup_status`              | finished `agent_runs` grouped by `CleanupStatus`                                      |
 | `forgefleet_control_plane_cleanup_lag_seconds`       | histogram | `le`                        | `CleanupCompletedAt − FinishedAt`, bucketed (60/300/900/3600 s + `+Inf`), only where cleanup reached `Succeeded` |
-| `forgefleet_control_plane_events_recorded`           | gauge   | —                             | `count(agent_events)`; a durable total, not a windowed rate                           |
+| `forgefleet_control_plane_events_recorded`           | gauge   | —                             | `count(agent_events)`; a durable total, not a windowed rate (a full scan — see scrape cost) |
 
 The names and types live in [`MetricNames`](../src/ForgeFleet.ControlPlane/Observability/MetricNames.cs);
 this table and that file change together.
@@ -51,22 +51,26 @@ without bound because `agent_runs` is never deleted.
 
 A run whose cleanup has not completed has no `CleanupCompletedAt`
 ([`agent_runs`](../src/ForgeFleet.ControlPlane/Persistence/AgentRunRecord.cs), migration
-`AddRunCleanupCompletedAt`), so it contributes to **no** `cleanup_lag_seconds` bucket or count. Rendering it as `0` would
-look like an instantaneous reclaim; a missing series means "not measured yet". The same run still appears in
-`cleanup_status` under `Pending`/`InProgress`/`Failed`.
+`AddRunCleanupCompletedAt`), so it contributes to no bucket and not to `_sum`. Every bucket, `+Inf`, `_sum`, and
+`_count` is still rendered on every scrape (the histogram convention), so "nothing measured yet" is
+`_count 0`, not an absent family — and an unfinished reclaim is never counted as `0` seconds. The same run
+still appears in `cleanup_status` under `Pending`/`InProgress`/`Failed`.
 
 Every family is counted in the database in **one statement** — `GROUP BY` or `COUNT(*) FILTER` — so a scrape
-does not issue a query per bucket and never materialises a table that is never deleted. The predicates these
-statements scan are covered by the partial indexes the `AddObservabilityIndexes` migration declares
-(`agent_runs.CreatedAt` where `State = 'Pending'`, `(FinishedAt, CleanupCompletedAt)` where cleanup completed,
-and `leases.EndedAt` where it is set).
+does not issue a query per bucket. `lease_end_reason` and the cleanup-lag bounds restate in SQL the predicate
+`LeaseEndReasons` / `AgentRun.CleanupLag` document, because a `GROUP BY` cannot call a C# predicate; tests pin
+the restatement to the Contracts rule (ADR-0037).
 
-`lease_end_reason` and the cleanup-lag bounds restate in SQL the predicate `LeaseEndReasons` /
-`AgentRun.CleanupLag` document, because a `GROUP BY` cannot call a C# predicate; tests pin the restatement to
-the Contracts rule (ADR-0037).
-
-Because `/metrics` needs no token, the cost of a scrape matters to any caller: the indexes and the
-single-statement shape keep it over the indexed rows the counters need rather than a scan per family.
+**Scrape cost is not uniform, and `/metrics` needs no token.** The migrations declare partial indexes for the
+predicates that filter to a small subset — `agent_runs.CreatedAt` where `State = 'Pending'`,
+`(FinishedAt, CleanupCompletedAt)` where cleanup completed, `leases.EndedAt` where it is set — and a composite
+`(State, CleanupStatus)` for the two grouping families. Three families still scan their whole table by
+construction: `runs` groups all of `agent_runs` by `State`; `cleanup_status` filters `State = Finished`, which
+the composite index serves by prefix; and `events_recorded` is a row count over `agent_events`, which
+[ADR-0023](adr/0023-durable-agent-event-log.md) records as unbounded with no retention yet. A row count
+cannot be index-supported, so it is O(rows) on every scrape. Bounding it is deferred to event retention
+([#54](https://github.com/forge-fleet/forge-fleet/issues/54)); until then the cost is stated here rather than
+implied away.
 
 ## Traces
 

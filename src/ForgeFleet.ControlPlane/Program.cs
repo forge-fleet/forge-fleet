@@ -187,9 +187,9 @@ builder.Services.AddScoped<IAuditStore, PostgresAuditStore>();
 // Observability: every metric is a read over a durable table (never a counter on a singleton), and tracing
 // decorates the request span with the allowlisted correlation attributes. SPEC §16.11, §19.2.
 builder.Services.AddScoped<IMetricsStore, PostgresMetricsStore>();
-var observability = builder.Configuration.GetSection(ObservabilityOptions.SectionName).Get<ObservabilityOptions>()
-    ?? new ObservabilityOptions();
-builder.Services.AddControlPlaneObservability(observability);
+builder.Services.AddControlPlaneObservability(
+    builder.Configuration.GetSection(ObservabilityOptions.SectionName).Get<ObservabilityOptions>()
+        ?? new ObservabilityOptions());
 builder.Services.AddScoped<IAuthorizationAudit, PostgresAuthorizationAudit>();
 
 var app = builder.Build();
