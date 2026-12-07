@@ -16,9 +16,10 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// Every aggregate below is counted in the database over rows the writers already persist, so the value is
 /// derived rather than incremented — a restart, a second instance, or a rolled-back transaction changes
 /// nothing about what the next scrape reports. Each family is one statement (`GROUP BY` or
-/// `COUNT(*) FILTER`) so a scrape never issues a query per bucket and never materializes a table that grows
-/// without bound. The predicates the statements scan are backed by the indexes the
-/// `AddObservabilityIndexes` migration declares. SPEC §16.11, §19.2, ADR-0037.
+/// `COUNT(*) FILTER`) so a scrape never issues a query per bucket. The predicates that filter to a small subset
+/// are backed by partial indexes and the grouping families by a composite `(State, CleanupStatus)`; the one
+/// family that is O(rows) — the event count — is stated as such in docs/observability.md rather than implied
+/// away. SPEC §16.11, §19.2, ADR-0037.
 /// </remarks>
 public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider timeProvider) : IMetricsStore
 {
@@ -78,7 +79,7 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider 
         return new MetricFamily(
             MetricNames.QueueAge,
             MetricType.Gauge,
-            "Seconds the oldest Pending run has waited for a worker; 0 when the queue is empty (SPEC 19.2).",
+            "Age in seconds of the oldest Pending run; 0 when the queue is empty (SPEC 19.2).",
             [new MetricSample([], age)]);
     }
 

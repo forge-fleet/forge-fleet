@@ -13,7 +13,8 @@ public static class MetricNames
     public const string Runs = "forgefleet_control_plane_runs";
 
     /// <summary>
-    /// Seconds the oldest <c>Pending</c> run has waited for a worker, or 0 when the queue is empty. SPEC §19.2.
+    /// Age in seconds of the oldest <c>Pending</c> run (not an exact wait: a requeue keeps <c>CreatedAt</c>), or 0
+    /// when the queue is empty. SPEC §19.2.
     /// </summary>
     public const string QueueAge = "forgefleet_control_plane_queue_age_seconds";
 
