@@ -195,6 +195,13 @@ public sealed class FakeProviderClient : IProviderClient
         }
     }
 
+    /// <summary>Makes the next streaming call throw, as a connection that never opened does.</summary>
+    public FakeProviderClient ThrowStream(Exception exception)
+    {
+        _streams.Enqueue(_ => throw exception);
+        return this;
+    }
+
     public FakeProviderClient RefuseStream(int statusCode, string body)
     {
         _streams.Enqueue(_ => ProviderStreamResponse.NotStreamed(new ProviderResponse
