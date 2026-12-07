@@ -75,7 +75,8 @@ every bound, so a bucket whose count no longer matches its label fails.
 ### Cleanup lag adds the one column the status implies
 
 `agent_runs.CleanupCompletedAt` (migration `AddRunCleanupCompletedAt`, nullable, so a run with rows already
-present migrates without a backfill) records the instant cleanup reached `Succeeded`. `AgentRun.TryAdvanceCleanup`
+present migrates without a backfill; a run that finished cleanup before the migration therefore has no instant
+and is absent from the lag histogram while still counted in `cleanup_status`) records the instant cleanup reached `Succeeded`. `AgentRun.TryAdvanceCleanup`
 now takes the observation instant and stamps it only on that move — a retry reporting `Failed` leaves it
 absent. The metric emits a series only for a run whose cleanup completed, so an unfinished reclaim is
 **absent**, never `0`. Rendering "not yet measured" as "instantaneous" is the false number the column exists
