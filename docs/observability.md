@@ -11,18 +11,26 @@ Every number is computed from a durable table on each scrape by
 [`PostgresMetricsStore`](../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs); there is no
 counter object and no in-process cache, so two Control Plane instances against one database return the
 same body (AGENTS.md rule 4). The endpoint is `GET /metrics` in Prometheus text format, rendered by
-[`PrometheusTextWriter`](../src/ForgeFleet.ControlPlane/Observability/PrometheusTextWriter.cs). It needs no
-token: it reports aggregates, never a run's payload, task text, or a credential.
+[`PrometheusTextWriter`](../src/ForgeFleet.ControlPlane/Observability/PrometheusTextWriter.cs).
 
-| Metric                                               | Type    | Labels                        | Derived from                                                                          |
-| ---------------------------------------------------- | ------- | ----------------------------- | ------------------------------------------------------------------------------------- |
-| `forgefleet_control_plane_runs`                      | gauge   | `state`                       | `agent_runs` grouped by `State`; every state gets a series even at zero                |
-| `forgefleet_control_plane_queue_age_seconds`         | gauge   | —                             | seconds the oldest `Pending` run has waited (`now − min(CreatedAt)`); 0 when empty    |
-| `forgefleet_control_plane_command_deliveries`        | gauge   | `delivery_status`             | each command's effective status (latest-epoch delivery row, else the command row)     |
-| `forgefleet_control_plane_lease_ends_total`          | counter | `lease_end_reason`            | `leases` where `EndedAt` is set, split `Expired`/`Released` by `EndedAt = ExpiresAt`  |
-| `forgefleet_control_plane_cleanup_status`            | gauge   | `cleanup_status`              | finished `agent_runs` grouped by `CleanupStatus`                                      |
-| `forgefleet_control_plane_cleanup_lag_seconds`       | histogram | `le`                        | `CleanupCompletedAt − FinishedAt`, bucketed (60/300/900/3600 s + `+Inf`), only where cleanup reached `Succeeded` |
-| `forgefleet_control_plane_events_recorded`           | gauge   | —                             | `count(agent_events)`; a durable total, not a windowed rate (a full scan — see scrape cost) |
+### The scrape requires the `metrics` capability
+
+The counters are platform-wide — a run belongs to a project, but a count of runs does not — so
+[SPEC §19.2](../SPEC.md#192-observability-and-operations)'s "no public API without auth/TLS" governs the
+scrape exactly as [ADR-0033](adr/0033-worker-list-is-a-platform-wide-read.md) governs the worker registry: an
+unauthenticated caller is `401`, and an authenticated caller without the `metrics` capability is `403` with the
+capability named. A scraper therefore sends an operator token. This also bounds who can trigger the scans
+below.
+
+| Metric                                         | Type      | Labels             | Derived from                                                                                                     |
+| ---------------------------------------------- | --------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `forgefleet_control_plane_runs`                | gauge     | `state`            | `agent_runs` grouped by `State`; every state gets a series even at zero                                          |
+| `forgefleet_control_plane_queue_age_seconds`   | gauge     | —                  | age of the oldest `Pending` run (`now − min(CreatedAt)`); 0 when empty                                           |
+| `forgefleet_control_plane_command_deliveries`  | gauge     | `delivery_status`  | each command's effective status (latest-epoch delivery row, else the command row)                                |
+| `forgefleet_control_plane_lease_ends_total`    | counter   | `lease_end_reason` | `leases` where `EndedAt` is set, split `Expired`/`Released` by `EndedAt = ExpiresAt`                             |
+| `forgefleet_control_plane_cleanup_status`      | gauge     | `cleanup_status`   | finished `agent_runs` grouped by `CleanupStatus`                                                                 |
+| `forgefleet_control_plane_cleanup_lag_seconds` | histogram | `le`               | `CleanupCompletedAt − FinishedAt`, bucketed (60/300/900/3600 s + `+Inf`), only where cleanup reached `Succeeded` |
+| `forgefleet_control_plane_events_recorded`     | gauge     | —                  | `count(agent_events)`; a durable total, not a windowed rate (a full scan — see scrape cost)                      |
 
 The names and types live in [`MetricNames`](../src/ForgeFleet.ControlPlane/Observability/MetricNames.cs);
 this table and that file change together.
@@ -61,7 +69,7 @@ does not issue a query per bucket. `lease_end_reason` and the cleanup-lag bounds
 `LeaseEndReasons` / `AgentRun.CleanupLag` document, because a `GROUP BY` cannot call a C# predicate; tests pin
 the restatement to the Contracts rule (ADR-0037).
 
-**Scrape cost is not uniform, and `/metrics` needs no token.** The migrations declare partial indexes for the
+**Scrape cost is not uniform.** The migrations declare partial indexes for the
 predicates that filter to a small subset — `agent_runs.CreatedAt` where `State = 'Pending'`,
 `(FinishedAt, CleanupCompletedAt)` where cleanup completed, `leases.EndedAt` where it is set — and a composite
 `(State, CleanupStatus)` for the two grouping families. Three families still scan their whole table by
@@ -88,18 +96,18 @@ so an unconfigured host starts without one.
 name, so a dimension cannot be added to a trace and forgotten on a metric (or the reverse). A test
 enumerates it.
 
-| Span attribute          | Metric label           | Meaning                                                    |
-| ----------------------- | ---------------------- | ---------------------------------------------------------- |
-| `trace.id`              | `trace_id`             | The trace's own id                                         |
-| `run.id`                | `run_id`               | The run (only used as a span attribute; not a series label)|
-| `attempt.id`            | `attempt_id`           | The attempt's external identity (the Gateway grant key)    |
-| `task.id`               | `task_id`              | The task the attempt works on                              |
-| `command.id`            | `command_id`           | The command a delivery or lifecycle step concerns          |
-| `run.state`             | `state`                | Run state ([§11.2](../SPEC.md#112-run-state-machine))      |
-| `run.outcome`           | `outcome`              | Terminal outcome                                           |
-| `run.cleanup_status`    | `cleanup_status`       | Cleanup progress                                           |
-| `command.delivery_status` | `delivery_status`    | Command delivery state                                     |
-| `lease.end_reason`      | `lease_end_reason`     | `Expired` or `Released`                                    |
+| Span attribute            | Metric label       | Meaning                                                     |
+| ------------------------- | ------------------ | ----------------------------------------------------------- |
+| `trace.id`                | `trace_id`         | The trace's own id                                          |
+| `run.id`                  | `run_id`           | The run (only used as a span attribute; not a series label) |
+| `attempt.id`              | `attempt_id`       | The attempt's external identity (the Gateway grant key)     |
+| `task.id`                 | `task_id`          | The task the attempt works on                               |
+| `command.id`              | `command_id`       | The command a delivery or lifecycle step concerns           |
+| `run.state`               | `state`            | Run state ([§11.2](../SPEC.md#112-run-state-machine))       |
+| `run.outcome`             | `outcome`          | Terminal outcome                                            |
+| `run.cleanup_status`      | `cleanup_status`   | Cleanup progress                                            |
+| `command.delivery_status` | `delivery_status`  | Command delivery state                                      |
+| `lease.end_reason`        | `lease_end_reason` | `Expired` or `Released`                                     |
 
 No token, prompt, or full event payload is ever an attribute: SPEC §16.11 forbids storing them in logs, and
 the same rule governs traces. A test asserts the attached attributes are a subset of this set.
@@ -110,17 +118,17 @@ the same rule governs traces. A test asserts the attached attributes are a subse
 name more counters than the durable tables can currently answer. They are listed here rather than reported
 as zero, because a plausible zero is worse than a documented gap.
 
-| Counter                    | Status                                                                                                        |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Steering delivery latency  | Not derivable — no submit-to-delivery interval is persisted per command.                                      |
+| Counter                      | Status                                                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Steering delivery latency    | Not derivable — no submit-to-delivery interval is persisted per command.                                                    |
 | Failed/expired command ratio | Partially derivable: the `Failed` and `Expired` series of `command_deliveries` exist; the ratio itself is a UI computation. |
-| Actual input/output tokens | Not derivable in the Control Plane — the ledger lives in the LLM Gateway (SPEC §15).                           |
-| Unknown usage              | Not derivable in the Control Plane — Gateway ledger.                                                           |
-| Budget overshoot           | Not derivable in the Control Plane — Gateway ledger.                                                           |
-| Finalization time          | Not derivable yet — no `Finalizing` timestamp is persisted (only `FinishedAt`).                               |
-| Checkpoint success ratio   | Not derivable yet — `CheckpointStarted`/`Saved`/`Failed` have no producer (SPEC §27).                         |
-| RPO                        | Not derivable — an operational value, not a row.                                                               |
-| Orphan resources           | Not derivable yet — the Worker's janitor does not report a count.                                             |
-| Queue age                  | **Derivable, reported.** `forgefleet_control_plane_queue_age_seconds` is `now − min(CreatedAt)` over `Pending` runs. |
-| Denied egress              | Not derivable in the Control Plane — the egress proxy owns it.                                                 |
-| Build duration             | Not derivable in the Control Plane — the build subsystem owns it.                                              |
+| Actual input/output tokens   | Not derivable in the Control Plane — the ledger lives in the LLM Gateway (SPEC §15).                                        |
+| Unknown usage                | Not derivable in the Control Plane — Gateway ledger.                                                                        |
+| Budget overshoot             | Not derivable in the Control Plane — Gateway ledger.                                                                        |
+| Finalization time            | Not derivable yet — no `Finalizing` timestamp is persisted (only `FinishedAt`).                                             |
+| Checkpoint success ratio     | Not derivable yet — `CheckpointStarted`/`Saved`/`Failed` have no producer (SPEC §27).                                       |
+| RPO                          | Not derivable — an operational value, not a row.                                                                            |
+| Orphan resources             | Not derivable yet — the Worker's janitor does not report a count.                                                           |
+| Queue age                    | **Derivable, reported.** `forgefleet_control_plane_queue_age_seconds` is `now − min(CreatedAt)` over `Pending` runs.        |
+| Denied egress                | Not derivable in the Control Plane — the egress proxy owns it.                                                              |
+| Build duration               | Not derivable in the Control Plane — the build subsystem owns it.                                                           |

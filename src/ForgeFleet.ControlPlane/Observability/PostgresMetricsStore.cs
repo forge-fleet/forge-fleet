@@ -65,9 +65,12 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db, TimeProvider 
 
     private async Task<MetricFamily> QueueAgeAsync(CancellationToken cancellationToken)
     {
-        // How long the oldest run still waiting for a worker has waited: now minus the earliest CreatedAt
-        // among Pending runs, and 0 when nothing is queued. SPEC §19.2 names queue age; a Pending run's
-        // CreatedAt is what it was enqueued at, so no new column is needed.
+        // The age of the oldest Pending run: now minus the earliest CreatedAt among Pending runs, and 0 when
+        // nothing is queued. SPEC §19.2 names queue age, and CreatedAt is the instant the row was created, so
+        // no column is added. It is deliberately "age of the oldest Pending run" rather than "time waited for
+        // a worker": a lease that ended before work began requeues the same run (ADR-0021) without moving
+        // CreatedAt, so a requeued run's age includes its failed attempt. That is bounded by the lease
+        // duration and is stated here rather than presented as an exact queue wait.
         var now = timeProvider.GetUtcNow();
         var oldest = await db.AgentRuns
             .AsNoTracking()

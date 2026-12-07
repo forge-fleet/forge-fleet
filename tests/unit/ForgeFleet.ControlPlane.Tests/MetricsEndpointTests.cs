@@ -1,6 +1,7 @@
 using System.Globalization;
+using System.Net;
+using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Lifecycle;
-using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -57,6 +58,35 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
 
         Assert.Contains("forgefleet_control_plane_command_deliveries{delivery_status=\"Delivered\"} 0", body, StringComparison.Ordinal);
         Assert.Contains("forgefleet_control_plane_command_deliveries{delivery_status=\"Failed\"} 1", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnAnonymousScrape_IsRefused()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString, authenticated: false);
+        using var client = factory.CreateClient();
+
+        // The counters are platform-wide, so SPEC §19.2's "no public API without auth" governs the scrape:
+        // an unauthenticated caller learns nothing, not even a count. ADR-0037.
+        var response = await client.GetAsync("/metrics");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnAuthenticatedCallerWithoutTheMetricsCapability_IsRefused()
+    {
+        using var factory = new ControlPlaneFactory(
+            fixture.ConnectionString,
+            capabilities: [ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.Workers]);
+        using var client = factory.CreateClient();
+
+        // A capability the caller lacks is 403 with the capability named, as the worker list is (ADR-0033).
+        var response = await client.GetAsync("/metrics");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("metrics", body!["capability"]!.GetValue<string>());
     }
 
     [Fact]

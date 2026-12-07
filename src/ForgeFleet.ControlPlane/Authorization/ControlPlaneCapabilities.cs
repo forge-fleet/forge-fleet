@@ -26,6 +26,15 @@ public static class ControlPlaneCapabilities
     /// </summary>
     public const string Workers = "workers";
 
+    /// <summary>
+    /// Scraping <c>/metrics</c>. Every counter is platform-wide — runs by state, deliveries, lease ends, the
+    /// event total — because a run belongs to a project but a count of runs does not. SPEC §19.2's "no public
+    /// API without auth/TLS" therefore governs it: an unauthenticated scrape is <c>401</c>, and an
+    /// authenticated caller without this capability is <c>403</c>, exactly as ADR-0033 decided for the worker
+    /// registry. ADR-0037.
+    /// </summary>
+    public const string Metrics = "metrics";
+
     /// <summary>Every capability this build enforces, and therefore every policy it registers.</summary>
-    public static IReadOnlyList<string> All { get; } = [Budget, Kill, Steer, Checkpoint, Finalize, Workers];
+    public static IReadOnlyList<string> All { get; } = [Budget, Kill, Steer, Checkpoint, Finalize, Workers, Metrics];
 }
