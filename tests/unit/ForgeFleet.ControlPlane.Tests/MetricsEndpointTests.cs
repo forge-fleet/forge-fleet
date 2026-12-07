@@ -174,6 +174,46 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task CleanupLag_BucketsEveryBound_Cumulatively()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        // Lags of 30 s, 120 s, and 600 s. Cumulative means the 300 s bucket holds the 30 s and 120 s runs too,
+        // and the 900 s bucket holds all three; every bound in the SQL is therefore exercised, so a literal
+        // that drifted from its label would show here rather than only the 60 s pair.
+        await SeedCleanupAsync(fixture, CleanupStatus.Succeeded, completedAt: Now.AddSeconds(-(5 * 60 - 30)));
+        await SeedCleanupAsync(fixture, CleanupStatus.Succeeded, completedAt: Now.AddSeconds(-(5 * 60 - 120)));
+        await SeedCleanupAsync(fixture, CleanupStatus.Succeeded, completedAt: Now.AddSeconds(-(5 * 60 - 600)));
+
+        var body = await client.GetStringAsync("/metrics");
+
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"60\"} 1", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"300\"} 2", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"900\"} 3", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"3600\"} 3", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"+Inf\"} 3", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_count 3", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Runs_RendersEveryState_EvenWhenEmpty()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        // One run is Running, so every other state has no row but must still render — a dashboard's "runs in
+        // state X" query must not vanish because the last run left that state. SPEC §11.2.
+        await SeedAsync(fixture, runs: 1, deliveries: 0, events: 0);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        Assert.Contains("forgefleet_control_plane_runs{state=\"Running\"} 1", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_runs{state=\"Pending\"} 0", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_runs{state=\"Finished\"} 0", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task CleanupStatuses_KeepAnUnfinishedReclaimOutOfSucceeded()
     {
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);
