@@ -10,13 +10,23 @@ namespace ForgeFleet.LlmGateway.Tests;
 public sealed class FakeProviderClient : IProviderClient
 {
     private readonly Queue<Func<ProviderRequest, ProviderResponse>> _responses = new();
+    private readonly Queue<Func<ProviderRequest, ProviderStreamResponse>> _streams = new();
 
     private TaskCompletionSource _gate = Completed();
+
+    private int _pauseBeforeFrame = -1;
+    private TaskCompletionSource _pause = Completed();
 
     public List<ProviderRequest> Calls { get; } = [];
 
     /// <summary>Signals when the provider has been entered, so a test can act while a call is blocked.</summary>
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Set when the upstream stream was disposed or completed — the evidence a disconnect closed it.</summary>
+    public TaskCompletionSource StreamClosed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Calls that asked for a streamed answer, so a test can assert the path taken.</summary>
+    public List<ProviderRequest> StreamCalls { get; } = [];
 
     private static TaskCompletionSource Completed()
     {
@@ -32,6 +42,18 @@ public sealed class FakeProviderClient : IProviderClient
     }
 
     public void Release() => _gate.TrySetResult();
+
+    /// <summary>
+    /// Holds the stream just before frame <paramref name="index"/> until <see cref="ReleasePause"/>,
+    /// so a test can act while the provider is mid-stream rather than after it finished.
+    /// </summary>
+    public void PauseBeforeFrame(int index)
+    {
+        _pauseBeforeFrame = index;
+        _pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public void ReleasePause() => _pause.TrySetResult();
 
     /// <summary>The JSON body the fake provider answers with when usage is reported.</summary>
     public static string SuccessBody(int promptTokens = 11, int completionTokens = 7) =>
@@ -77,6 +99,93 @@ public sealed class FakeProviderClient : IProviderClient
         return this;
     }
 
+    /// <summary>
+    /// Answers the next streaming call with the given payloads, then completes. Each is wrapped as
+    /// one <c>data:</c> frame, which is the shape <see cref="HttpProviderClient"/> yields after
+    /// reading the provider's own wire text. <c>[DONE]</c> is the provider's end marker.
+    /// </summary>
+    public FakeProviderClient RespondWithStream(params string[] frames) =>
+        RespondWithStream(frames, usage: null, completed: true);
+
+    public FakeProviderClient RespondWithStream(
+        string[] frames,
+        ChatCompletionUsage? usage,
+        bool completed)
+    {
+        _streams.Enqueue(_ => ProviderStreamResponse.Streamed(
+            200,
+            ScriptAsync(frames, usage, completed)));
+        return this;
+    }
+
+    /// <summary>
+    /// Streams the given frames, then records usage — or, when <paramref name="completed"/> is false,
+    /// breaks the stream as a mid-read provider failure does. The break surfaces as an exception from
+    /// the enumerator, exactly as the real client's read does.
+    /// </summary>
+    private async IAsyncEnumerable<ProviderStreamEvent> ScriptAsync(
+        string[] frames,
+        ChatCompletionUsage? usage,
+        bool completed,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        using var closed = new StreamCloser(StreamClosed);
+        try
+        {
+            for (var index = 0; index < frames.Length; index++)
+            {
+                await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                if (index == _pauseBeforeFrame)
+                {
+                    await _pause.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                var isLast = index == frames.Length - 1;
+                yield return new ProviderStreamEvent
+                {
+                    Data = System.Text.Encoding.UTF8.GetBytes($"data: {frames[index]}\n\n"),
+                    Usage = isLast && completed ? usage : null,
+                };
+            }
+
+            if (!completed)
+            {
+                throw new HttpRequestException("the provider stream broke");
+            }
+
+            if (usage is not null && frames.Length == 0)
+            {
+                yield return new ProviderStreamEvent
+                {
+                    Data = System.Text.Encoding.UTF8.GetBytes("data: [DONE]\n\n"),
+                    Usage = usage,
+                };
+            }
+        }
+        finally
+        {
+            closed.Signal();
+        }
+    }
+
+    public FakeProviderClient ThrowStream(Exception exception)
+    {
+        _streams.Enqueue(_ => throw exception);
+        return this;
+    }
+
+    public FakeProviderClient RefuseStream(int statusCode, string body)
+    {
+        _streams.Enqueue(_ => ProviderStreamResponse.NotStreamed(new ProviderResponse
+        {
+            StatusCode = statusCode,
+            Body = body,
+            Usage = null,
+        }));
+        return this;
+    }
+
     public FakeProviderClient Throw(Exception exception)
     {
         _responses.Enqueue(_ => throw exception);
@@ -98,6 +207,42 @@ public sealed class FakeProviderClient : IProviderClient
         }
 
         return _responses.Dequeue()(request);
+    }
+
+    public async Task<ProviderStreamResponse> StreamAsync(
+        ProviderRequest request,
+        CancellationToken cancellationToken)
+    {
+        StreamCalls.Add(request);
+        Entered.TrySetResult();
+
+        await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_streams.Count == 0)
+        {
+            throw new InvalidOperationException("The fake provider was asked to stream more often than expected.");
+        }
+
+        return _streams.Dequeue()(request);
+    }
+
+    /// <summary>Signals a stream's disposal once, whether it ended normally or was abandoned.</summary>
+    private sealed class StreamCloser(TaskCompletionSource closed) : IDisposable
+    {
+        private bool _signalled;
+
+        public void Signal()
+        {
+            if (_signalled)
+            {
+                return;
+            }
+
+            _signalled = true;
+            closed.TrySetResult();
+        }
+
+        public void Dispose() => Signal();
     }
 
     /// <summary>Reads the model the Gateway actually sent upstream, from the forwarded body.</summary>

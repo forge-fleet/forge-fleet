@@ -124,15 +124,23 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
         return client;
     }
 
-    public static StringContent ChatRequest(string model = "deepseek-v4.1-flash:cloud", int? maxTokens = null)
+    public static StringContent ChatRequest(
+        string model = "deepseek-v4.1-flash:cloud",
+        int? maxTokens = null,
+        bool streaming = false)
     {
         var body = JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["model"] = model,
             ["max_completion_tokens"] = maxTokens,
+            ["stream"] = streaming,
             ["messages"] = new[] { new { role = "user", content = "ping" } },
         });
 
         return new StringContent(body, System.Text.Encoding.UTF8, "application/json");
     }
+
+    /// <summary>A request that asks for an event stream, so the Gateway takes the streaming path.</summary>
+    public static StringContent StreamingChatRequest(string model = "deepseek-v4.1-flash:cloud") =>
+        ChatRequest(model: model, streaming: true);
 }

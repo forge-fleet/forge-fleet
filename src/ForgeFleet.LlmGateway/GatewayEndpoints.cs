@@ -181,7 +181,9 @@ public static class GatewayEndpoints
 
     /// <summary>
     /// The OpenAI-compatible wire surface Copilot BYOK points at. Authentication is the attempt
-    /// token; the upstream key never leaves <see cref="HttpProviderClient"/>. SPEC LLM-01.
+    /// token; the upstream key never leaves <see cref="HttpProviderClient"/>. Whether the answer is
+    /// JSON or an event stream is decided by the Gateway, after admission, so a refusal is always
+    /// the same JSON error on both paths. SPEC LLM-01, LLM-04.
     /// </summary>
     private static async Task<IResult> CompleteAsync(
         HttpContext context,
@@ -191,9 +193,18 @@ public static class GatewayEndpoints
         using var reader = new StreamReader(context.Request.Body, Encoding.UTF8);
         var body = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
 
+        var authorization = context.Request.Headers.Authorization.ToString();
+        var sink = new HttpEventStreamSink(context);
         var outcome = await service
-            .CompleteAsync(context.Request.Headers.Authorization.ToString(), body, cancellationToken)
+            .HandleAsync(authorization, body, sink, cancellationToken)
             .ConfigureAwait(false);
+
+        // The Gateway already wrote the stream, including its headers. Writing a second body here
+        // would corrupt a committed response.
+        if (sink.Started)
+        {
+            return Results.Empty;
+        }
 
         if (outcome.RequestId is { } requestId)
         {

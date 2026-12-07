@@ -2,7 +2,7 @@
 
 |                  |                                                                                                                                                                                                                                                                                      |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                 |
+| **Status**       | Accepted (PoC scope; **extended** by [ADR-0038](0038-gateway-streams-and-charges-a-broken-stream.md), which adds the streaming path this ADR records as absent)                                                                                                                                                                                                                                                                 |
 | **Date**         | 2026-12-01                                                                                                                                                                                                                                                                           |
 | **Spec**         | [§15 LLM Gateway](../../SPEC.md#15-llm-gateway-and-budget-accounting) · [LLM-01…LLM-05](../../SPEC.md#151-functional-requirements) · [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [§17 Security](../../SPEC.md#17-security-and-managed-egress)      |
 | **Related**      | [ADR index](README.md) · [ADR-0001](0001-dotnet-modular-monolith.md) · [ADR-0003](0003-development-jwt-authentication.md) · [M0 evidence](../m0-poc.md)                                                                                                                              |
@@ -86,12 +86,11 @@ issuer; selecting one remains open under [ADR-0003](0003-development-jwt-authent
 - The Gateway has no notion of a user, a project, or a run beyond `AttemptId`. Attribution to a
   project and per-project limits ([§15.2](../../SPEC.md#152-gateway-musts-lifecycle-accounting))
   are not implemented.
-- Streaming is not implemented. The PoC forwards a non-streamed JSON response, so a BYOK client
-  asking for `stream: true` gets a single JSON body, not an event stream. Cancellation is handled
-  conservatively — the reservation is held rather than released, because a dropped connection does
-  not prove the provider stopped billing
-  ([LLM-04](../../SPEC.md#151-functional-requirements)) — but no stream is cancelled mid-flight,
-  because there is no stream.
+- Streaming was not implemented in this PoC: a BYOK client asking for `stream: true` got a single
+  JSON body. [ADR-0038](0038-gateway-streams-and-charges-a-broken-stream.md) adds it — the response
+  is an event stream forwarded as the provider sent it, a broken or disconnected stream charges its
+  reservation rather than releasing it ([LLM-04](../../SPEC.md#151-functional-requirements)), and
+  cancellation now really does close the upstream request mid-flight.
 - Usage accounting depends on the provider reporting `usage`. When it does not, the reservation is
   held and flagged `UsageEstimated`, so [LLM-03](../../SPEC.md#151-functional-requirements) holds
   conservatively rather than claiming a precise cap.

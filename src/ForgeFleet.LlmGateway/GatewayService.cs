@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
 using Microsoft.Extensions.Options;
 
@@ -24,14 +26,13 @@ public sealed class GatewayService(
     private DateTimeOffset Now() => time.GetUtcNow();
 
     /// <summary>
-    /// Handles one chat-completions call. <paramref name="authorization"/> is the raw header;
-    /// the token is hashed for lookup and never compared, echoed, or logged in clear.
+    /// Handles one non-streaming chat-completions call. <paramref name="authorization"/> is the raw
+    /// header; the token is hashed for lookup and never compared, echoed, or logged in clear.
     /// </summary>
     /// <remarks>
-    /// Read as three steps: <see cref="AdmitAsync"/> resolves the token and claim, the
-    /// <see cref="RequestScope"/> owns every exit-path cleanup, and <see cref="ForwardAsync"/>
-    /// handles the provider outcome. The one ordering rule the sequence enforces is that nothing
-    /// is forwarded before its budget is reserved. SPEC §15.1, §15.2.
+    /// Admission is the same call the streaming path makes, so the token, the model allowlist, and
+    /// the request and concurrency caps cannot be enforced on one path and forgotten on the other.
+    /// SPEC §15.1, §15.2.
     /// </remarks>
     public async Task<GatewayOutcome> CompleteAsync(
         string? authorization,
@@ -50,15 +51,67 @@ public sealed class GatewayService(
         var admitted = (Admission.Admitted)admission;
         await using var scope = admitted.Scope;
         var outcome = await ForwardAsync(scope, requestId, cancellationToken).ConfigureAwait(false);
+        return WithRemainingBudget(outcome, admitted.ReservedState);
+    }
 
-        // Budget the caller still has is safe to report and lets an agent slow down before it is
-        // refused. Nothing here identifies the provider or its credential. SPEC LLM-03.
+    /// <summary>
+    /// Handles one chat-completions call and answers it in the form the caller asked for. Admission
+    /// runs before the path is chosen, so a request with no token or over a cap is refused before any
+    /// byte of a stream is written, and the token, allowlist, and caps are checked by the same code
+    /// on both paths. SPEC §15.2, LLM-01, LLM-04.
+    /// </summary>
+    /// <returns>
+    /// The outcome the caller must translate to HTTP. A streamed success is already committed to
+    /// <paramref name="sink"/>; everything else, including a refusal, is a body the caller writes.
+    /// </returns>
+    public async Task<GatewayOutcome> HandleAsync(
+        string? authorization,
+        string requestBody,
+        IGatewayStreamSink sink,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+
+        var requestId = $"req-{Guid.NewGuid():n}";
+        var admission = await AdmitAsync(authorization, requestBody, requestId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (admission is Admission.Refused refused)
+        {
+            return refused.Outcome;
+        }
+
+        var admitted = (Admission.Admitted)admission;
+        await using var scope = admitted.Scope;
+
+        if (!scope.Request.Stream)
+        {
+            return WithRemainingBudget(
+                await ForwardAsync(scope, requestId, cancellationToken).ConfigureAwait(false),
+                admitted.ReservedState);
+        }
+
+        // Set before anything is written: a committed response cannot gain a header, and these are
+        // the same headers the non-streaming path returns.
+        sink.SetHeader("X-ForgeFleet-Request-Id", requestId);
+        SetRemainingBudgetHeaders(admitted.ReservedState, sink);
+
+        return WithRemainingBudget(
+            await ForwardStreamAsync(scope, sink, requestId, cancellationToken).ConfigureAwait(false),
+            admitted.ReservedState);
+    }
+
+    /// <summary>
+    /// Budget the caller still has is safe to report and lets an agent slow down before it is
+    /// refused. Nothing here identifies the provider or its credential. SPEC LLM-03.
+    /// </summary>
+    private static GatewayOutcome WithRemainingBudget(GatewayOutcome outcome, RunBudgetState budget)
+    {
         if (outcome.StatusCode is < 200 or >= 300)
         {
             return outcome;
         }
 
-        var budget = admitted.ReservedState;
         return outcome with
         {
             RemainingInputTokens = budget.CommittedInputTokens <= budget.InputLimit
@@ -68,6 +121,19 @@ public sealed class GatewayService(
                 ? budget.OutputLimit - budget.CommittedOutputTokens
                 : 0,
         };
+    }
+
+    private static void SetRemainingBudgetHeaders(RunBudgetState budget, IGatewayStreamSink sink)
+    {
+        var input = budget.CommittedInputTokens <= budget.InputLimit
+            ? budget.InputLimit - budget.CommittedInputTokens
+            : 0;
+        var output = budget.CommittedOutputTokens <= budget.OutputLimit
+            ? budget.OutputLimit - budget.CommittedOutputTokens
+            : 0;
+
+        sink.SetHeader("X-ForgeFleet-Remaining-Input-Tokens", input.ToString(CultureInfo.InvariantCulture));
+        sink.SetHeader("X-ForgeFleet-Remaining-Output-Tokens", output.ToString(CultureInfo.InvariantCulture));
     }
 
     /// <summary>
@@ -104,7 +170,7 @@ public sealed class GatewayService(
                 requestId));
         }
 
-        if (!TryPrepareRequest(requestBody, out var model, out var maxOutputTokens, out var body))
+        if (!TryPrepareRequest(requestBody, out var model, out var maxOutputTokens, out var stream, out var body))
         {
             return new Admission.Refused(GatewayOutcome.Refused(
                 StatusCodes.Status400BadRequest,
@@ -173,6 +239,7 @@ public sealed class GatewayService(
                 claim.ClaimId!,
                 context,
                 body,
+                stream,
                 reservedInput,
                 reservedOutput));
 
@@ -216,42 +283,222 @@ public sealed class GatewayService(
                 requestId);
         }
 
-        var usageKnown = response.Usage?.PromptTokens is not null
-            && response.Usage.CompletionTokens is not null;
+        var status = response.IsSuccess
+            ? ModelRequestStatus.Succeeded
+            : ModelRequestStatus.ProviderError;
 
-        await SettleAsync(
-            scope.Request.TokenHash,
-            scope.Request.ClaimId,
-            response.Usage?.PromptTokens,
-            response.Usage?.CompletionTokens,
-            cancellationToken).ConfigureAwait(false);
-        scope.MarkOutcomeRecorded();
-
-        await RecordAsync(
-            scope.Request.Context,
-            response.IsSuccess ? ModelRequestStatus.Succeeded : ModelRequestStatus.ProviderError,
-            response.Usage?.PromptTokens ?? scope.Request.ReservedInputTokens,
-            response.Usage?.CompletionTokens ?? scope.Request.ReservedOutputTokens,
-            !usageKnown,
-            Now(),
-            CancellationToken.None).ConfigureAwait(false);
+        await scope
+            .CompleteAsync(
+                RequestOutcome.FromUsage(scope.Request, status, response.Usage),
+                Now())
+            .ConfigureAwait(false);
 
         return GatewayOutcome.Forwarded(response.StatusCode, response.Body, requestId);
     }
 
     /// <summary>
+    /// Forwards an admitted request as a stream and reconciles it. Three things can happen after the
+    /// provider has been handed the request, and each has one correct ending:
+    /// <list type="bullet">
+    /// <item>the stream ends normally — settle against reported usage, or hold the reservation as
+    /// unknown when the provider reported none;</item>
+    /// <item>the client disconnects — stop reading, which closes the upstream request, and charge
+    /// the reservation;</item>
+    /// <item>the provider fails, cuts the stream, or sends nothing — charge the reservation and
+    /// truncate the client stream rather than fabricate a completed answer.</item>
+    /// </list>
+    /// A provider that refuses before streaming is answered as the non-streaming path would. No
+    /// event is ever treated as free because its usage is absent. SPEC LLM-02, LLM-03, LLM-04,
+    /// ADR-0016.
+    /// </summary>
+    private async Task<GatewayOutcome> ForwardStreamAsync(
+        RequestScope scope,
+        IGatewayStreamSink sink,
+        string requestId,
+        CancellationToken cancellationToken)
+    {
+        scope.MarkForwarded();
+
+        ProviderStreamResponse stream;
+        try
+        {
+            stream = await provider
+                .StreamAsync(
+                    new ProviderRequest { Body = scope.Request.Body, Stream = true },
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await scope.ChargeReservedAsync(ModelRequestStatus.Cancelled, Now()).ConfigureAwait(false);
+            throw;
+        }
+        catch (HttpRequestException)
+        {
+            await scope.ChargeReservedAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
+            return GatewayOutcome.Refused(
+                StatusCodes.Status502BadGateway,
+                "The model provider could not be reached.",
+                ModelAccessDenial.None,
+                requestId);
+        }
+
+        // A provider that refused, or answered with one JSON body instead of a stream, is handled
+        // exactly as the non-streaming path handles it, so metering cannot diverge by transport.
+        if (stream.NonStreamed is { } nonStreamed)
+        {
+            var status = nonStreamed.IsSuccess
+                ? ModelRequestStatus.Succeeded
+                : ModelRequestStatus.ProviderError;
+
+            await scope
+                .CompleteAsync(
+                    RequestOutcome.FromUsage(scope.Request, status, nonStreamed.Usage),
+                    Now())
+                .ConfigureAwait(false);
+
+            return GatewayOutcome.Forwarded(nonStreamed.StatusCode, nonStreamed.Body, requestId);
+        }
+
+        var started = false;
+        ChatCompletionUsage? observedUsage = null;
+
+        // "Broken" is an interrupted read or a client that went away — not a stream that simply
+        // ended without the provider's end marker. A provider that closes a complete answer without
+        // `[DONE]` must still settle, and its absence of usage is held as unknown (LLM-03), not
+        // charged as a failure.
+        var broken = false;
+        var clientDisconnected = false;
+
+        try
+        {
+            await using var events = stream.Events.GetAsyncEnumerator(cancellationToken);
+
+            while (true)
+            {
+                bool moved;
+                try
+                {
+                    moved = await events.MoveNextAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    clientDisconnected = true;
+                    break;
+                }
+                catch (HttpRequestException)
+                {
+                    broken = true;
+                    break;
+                }
+
+                if (!moved)
+                {
+                    break;
+                }
+
+                var current = events.Current;
+                observedUsage = current.Usage ?? observedUsage;
+
+                if (!started)
+                {
+                    // The first event is what commits the response, so a provider that fails before
+                    // it still gets an ordinary status rather than a half-started stream.
+                    await sink.StartAsync(cancellationToken).ConfigureAwait(false);
+                    started = true;
+                }
+
+                try
+                {
+                    await sink.WriteAsync(current.Data, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    clientDisconnected = true;
+                    break;
+                }
+                catch (IOException)
+                {
+                    clientDisconnected = true;
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            clientDisconnected = true;
+        }
+
+        // A disconnect or a broken stream charges, because the provider was handed the request and
+        // may have billed for what it produced. Only a stream that ended without error settles
+        // against reported usage. SPEC LLM-04, ADR-0016.
+        if (clientDisconnected || broken)
+        {
+            await scope
+                .ChargeReservedAsync(
+                    clientDisconnected ? ModelRequestStatus.Cancelled : ModelRequestStatus.ProviderError,
+                    Now())
+                .ConfigureAwait(false);
+
+            if (clientDisconnected)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+
+            if (started)
+            {
+                sink.Abort();
+            }
+
+            return GatewayOutcome.Refused(
+                StatusCodes.Status502BadGateway,
+                "The model provider stream ended before it completed.",
+                ModelAccessDenial.None,
+                requestId);
+        }
+
+        if (!started)
+        {
+            // A provider answered 200 with no events at all, so nothing reached the client. It is
+            // charged like any other unusable answer rather than settled as an empty success.
+            await scope
+                .ChargeReservedAsync(ModelRequestStatus.ProviderError, Now())
+                .ConfigureAwait(false);
+
+            return GatewayOutcome.Refused(
+                StatusCodes.Status502BadGateway,
+                "The model provider streamed no events.",
+                ModelAccessDenial.None,
+                requestId);
+        }
+
+        await scope
+            .CompleteAsync(
+                RequestOutcome.FromUsage(scope.Request, ModelRequestStatus.Succeeded, observedUsage),
+                Now())
+            .ConfigureAwait(false);
+
+        return GatewayOutcome.Forwarded(StatusCodes.Status200OK, string.Empty, requestId);
+    }
+
+    /// <summary>
     /// Validates the body and overwrites the fields the Gateway owns. The caller's model is
     /// checked against the grant, then replaced by the same value; the output cap is replaced
-    /// by the clamped value so a caller cannot ask for unlimited generation. SPEC LLM-02.
+    /// by the clamped value so a caller cannot ask for unlimited generation. The stream flag is
+    /// read and then removed: the transport choice belongs to the Gateway, which uses it to pick
+    /// the provider call, and leaving it in the body would let a caller disagree with it.
+    /// SPEC LLM-02, LLM-04.
     /// </summary>
     private bool TryPrepareRequest(
         string requestBody,
         out string model,
         out int maxOutputTokens,
+        out bool stream,
         out JsonElement body)
     {
         model = string.Empty;
         maxOutputTokens = 0;
+        stream = false;
         body = default;
 
         if (string.IsNullOrWhiteSpace(requestBody))
@@ -291,6 +538,13 @@ public sealed class GatewayService(
             requestedMax ?? Policy.DefaultMaxOutputTokens,
             Policy.MaxOutputTokensPerRequest);
 
+        stream = root["stream"] is JsonValue streamValue
+            && streamValue.TryGetValue<bool>(out var requestedStream)
+            && requestedStream;
+
+        // The transport is the Gateway's choice: the provider must stream exactly when the caller
+        // asked for a stream, or the Gateway would parse a JSON body as events.
+        root["stream"] = stream;
         root["model"] = model;
         root.Remove("max_tokens");
         root["max_completion_tokens"] = maxOutputTokens;
@@ -303,23 +557,6 @@ public sealed class GatewayService(
         root[name] is JsonValue value && value.TryGetValue<int>(out var parsed) && parsed > 0
             ? parsed
             : null;
-
-    /// <summary>
-    /// Reconciles a claim's recorded reservation through the store so the accounting is visible to
-    /// every instance. The reserved amounts come from the claim row, not from here. SPEC §15.2.
-    /// </summary>
-    private Task SettleAsync(
-        string tokenHash,
-        string claimId,
-        long? actualInputTokens,
-        long? actualOutputTokens,
-        CancellationToken cancellationToken) =>
-        grants.SettleAsync(
-            tokenHash,
-            claimId,
-            actualInputTokens,
-            actualOutputTokens,
-            cancellationToken);
 
     /// <summary>
     /// Persists one metered record. Recording is best effort with respect to the request outcome:

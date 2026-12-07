@@ -1,4 +1,6 @@
 using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using ForgeFleet.Shared;
 using Microsoft.Extensions.Options;
@@ -35,6 +37,61 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        var body = await response.Content
+            .ReadAsStringAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return new ProviderResponse
+        {
+            StatusCode = (int)response.StatusCode,
+            Body = body,
+            Usage = ParseUsage(body),
+        };
+    }
+
+    public async Task<ProviderStreamResponse> StreamAsync(
+        ProviderRequest request,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        // Headers are read before any event, so a refusal is still a normal response the caller can
+        // forward with the provider's status and body.
+        var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+        // A refusal, or a provider that ignored the request to stream, is a body rather than an
+        // event stream. Both are forwarded as they are; the Gateway does not fabricate frames.
+        if (!response.IsSuccessStatusCode || !IsEventStream(response))
+        {
+            var body = await response.Content
+                .ReadAsStringAsync(cancellationToken)
+                .ConfigureAwait(false);
+            var status = (int)response.StatusCode;
+            response.Dispose();
+
+            return ProviderStreamResponse.NotStreamed(new ProviderResponse
+            {
+                StatusCode = status,
+                Body = body,
+                Usage = ParseUsage(body),
+            });
+        }
+
+        // The stream owns the response from here: disposing it — on the last event, a provider
+        // failure, or a client disconnect that stops enumeration early — closes the upstream
+        // connection, which is what stops the provider generating work nothing is reading.
+        // SPEC LLM-04.
+        return ProviderStreamResponse.Streamed(
+            (int)response.StatusCode,
+            ReadEventsAsync(response, cancellationToken));
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(ProviderRequest request, CancellationToken cancellationToken)
+    {
+        // The provider key is attached here and nowhere else; it never reaches a record, a response,
+        // or a log. SPEC LLM-01.
         using var message = new HttpRequestMessage(
             HttpMethod.Post,
             EndpointFor(Policy.BaseUrl, ChatCompletionsPath))
@@ -48,21 +105,115 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
                 new AuthenticationHeaderValue("Bearer", Policy.ApiKey);
         }
 
-        using var response = await httpClient.SendAsync(
-            message,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken).ConfigureAwait(false);
-
-        var body = await response.Content
-            .ReadAsStringAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return new ProviderResponse
+        if (request.Stream)
         {
-            StatusCode = (int)response.StatusCode,
-            Body = body,
-            Usage = ParseUsage(body),
+            message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        }
+
+        // ResponseHeadersRead is what makes streaming possible: the body is read as it arrives
+        // instead of buffered into a single string before the caller sees anything. The request
+        // message is fully sent by the time headers return, so disposing it here is safe.
+        return await httpClient
+            .SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static bool IsEventStream(HttpResponseMessage response) =>
+        string.Equals(
+            response.Content.Headers.ContentType?.MediaType,
+            "text/event-stream",
+            StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Reads the provider's server-sent events as they arrive. The upstream body is read line by
+    /// line into the response buffer, so a chunk is forwarded when the provider produced it rather
+    /// than when the whole answer is complete. A read that fails throws, which the caller treats as
+    /// a broken stream and charges; a stream that ends without the provider's own <c>[DONE]</c>
+    /// marker is likewise not a completed answer. SPEC LLM-02, LLM-04, ADR-0016.
+    /// </summary>
+    private static async IAsyncEnumerable<ProviderStreamEvent> ReadEventsAsync(
+        HttpResponseMessage response,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using (response)
+        {
+            await using var body = await response.Content
+                .ReadAsStreamAsync(cancellationToken)
+                .ConfigureAwait(false);
+            using var reader = new StreamReader(body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+
+            var frame = new MemoryStream();
+
+            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+            {
+                // An empty line terminates one server-sent event. Everything up to it, including its
+                // own line breaks, is forwarded as the provider wrote it, so a client parses the
+                // provider's frames rather than the Gateway's re-encoding of them. SPEC LLM-04.
+                if (line.Length == 0)
+                {
+                    if (frame.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    await frame.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false);
+                    yield return ReadFrame(frame.ToArray());
+                    frame.SetLength(0);
+                    continue;
+                }
+
+                await frame.WriteAsync(Encoding.UTF8.GetBytes(line), cancellationToken).ConfigureAwait(false);
+                await frame.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false);
+            }
+
+            // A frame that never got its terminating blank line is still forwarded so the caller can
+            // finish writing it, but it is not a completion: the stream was cut off.
+            if (frame.Length > 0)
+            {
+                yield return ReadFrame(frame.ToArray());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extracts what the Gateway must meter from one forwarded event: the provider's usage report.
+    /// Everything else is opaque payload and is deliberately not logged. SPEC LLM-03, LLM-05.
+    /// </summary>
+    private static ProviderStreamEvent ReadFrame(byte[] data)
+    {
+        var payload = DataLines(Encoding.UTF8.GetString(data));
+
+        // The OpenAI terminator carries no usage, so it can never be read as an answer whose usage
+        // is zero. Metering does not depend on seeing it: a stream that ends cleanly without it is
+        // still a complete answer.
+        return new ProviderStreamEvent
+        {
+            Data = data,
+            Usage = payload is "[DONE]" or "" ? null : ParseUsage(payload),
         };
+    }
+
+    /// <summary>Joins the <c>data:</c> lines of one event, the payload a JSON-consuming client sees.</summary>
+    private static string DataLines(string text)
+    {
+        var builder = new StringBuilder();
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var value = line["data:".Length..];
+            if (builder.Length > 0)
+            {
+                builder.Append('\n');
+            }
+
+            builder.Append(value.AsSpan().TrimStart(' '));
+        }
+
+        return builder.ToString();
     }
 
     /// <summary>
