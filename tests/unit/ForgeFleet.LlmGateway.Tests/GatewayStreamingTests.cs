@@ -173,7 +173,7 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     }
 
     [Fact]
-    public async Task AProviderReadFailure_IsAnsweredAs502AndChargesRatherThanEscapingAs500()
+    public async Task AProviderReadFailureAfterTheStreamCommitted_ChargesAndTruncates()
     {
         // A truncated or reset body surfaces from HttpClient as HttpIOException (: IOException), not
         // HttpRequestException. Before the fix it escaped the handler, so the caller saw 500 and the
@@ -207,6 +207,63 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     }
 
     [Fact]
+    public async Task AStreamThatFailsBeforeAnyFrame_IsAnswered502AndCharged()
+    {
+        // Nothing was committed yet, so the failure can still be a proper status rather than a
+        // truncated body. This is the branch an unhandled 500 would escape from.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-first-frame-fails");
+        factory.Provider.RespondWithStream([], usage: null, completed: false);
+        var sink = new RecordingSink();
+        var service = factory.Services.GetRequiredService<GatewayService>();
+
+        var outcome = await service.HandleAsync(
+            $"Bearer {grant.Token}",
+            StreamingBody(),
+            sink,
+            CancellationToken.None);
+
+        Assert.Equal(502, outcome.StatusCode);
+        Assert.False(sink.Started);
+        Assert.Equal(ModelAccessDenial.None, outcome.Denial);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(1, session.Budget.ActualRequests);
+        Assert.Equal(1_024, session.Budget.ActualOutputTokens);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    /// <summary>A sink that records what was written, so a test can assert nothing was.</summary>
+    private sealed class RecordingSink : IGatewayStreamSink
+    {
+        public bool Started { get; private set; }
+
+        public int WrittenFrames { get; private set; }
+
+        public void SetHeader(string name, string value)
+        {
+        }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            Started = true;
+            return Task.CompletedTask;
+        }
+
+        public Task WriteAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+        {
+            WrittenFrames++;
+            return Task.CompletedTask;
+        }
+
+        public void Abort()
+        {
+        }
+    }
+
+    [Fact]
     public async Task AStreamThatEndsMidEvent_ChargesRatherThanSettlingAsCompleted()
     {
         // An EOF-terminated body looks exactly like a clean end to a line reader. The truncated frame
@@ -233,6 +290,37 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         Assert.Equal(1, session.Budget.ActualRequests);
         Assert.Equal(1_024, session.Budget.ActualOutputTokens);
         Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    [Fact]
+    public async Task AChargedStream_IsRecordedAsEstimatedUsageNotAMeasurement()
+    {
+        // The amount charged is the reserved bound, so the metered record must say it was estimated.
+        // On the ledger it is actual (the worst case is known); the record's flag is a different
+        // field, and a charge labelled exact would report a heuristic as a measurement. ADR-0016.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-charge-is-estimate");
+        factory.Provider.RespondWithStream(
+            ["""{"choices":[{"delta":{"content":"partial"}}]}"""],
+            usage: null,
+            completed: false);
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = GatewayFactory.StreamingChatRequest(),
+        };
+        using var response = await agent.SendAsync(
+            message, HttpCompletionOption.ResponseHeadersRead, CancellationToken.None);
+        await Assert.ThrowsAnyAsync<Exception>(() => response.Content.ReadAsStringAsync());
+
+        var records = await factory.Services.GetRequiredService<IUsageRecorder>()
+            .ReadAsync("stream-charge-is-estimate", CancellationToken.None);
+
+        var record = Assert.Single(records);
+        Assert.True(record.UsageEstimated);
+        Assert.Equal(ModelRequestStatus.ProviderError, record.Status);
+        Assert.True(record.OutputTokens > 0);
     }
 
     [Fact]

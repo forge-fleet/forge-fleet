@@ -1,16 +1,16 @@
 namespace ForgeFleet.LlmGateway;
 
 /// <summary>
-/// A streaming provider answer. When the provider refuses before producing a stream, there is no
-/// stream to frame: <see cref="Refusal"/> carries the status and body the Gateway forwards as it
-/// would on the non-streaming path. Otherwise <see cref="Events"/> is the provider's stream, which
-/// the caller must enumerate.
+/// A streaming provider answer. When the provider answered without a stream — a refusal, or a JSON
+/// body it chose instead — there is nothing to frame: <see cref="NonStreamed"/> carries the status
+/// and body the Gateway forwards as it would on the non-streaming path. Otherwise
+/// <see cref="Events"/> is the provider's stream, which the caller must enumerate.
 /// </summary>
 public sealed record ProviderStreamResponse
 {
     private ProviderStreamResponse() { }
 
-    /// <summary>The provider's status. Success means <see cref="Events"/> is the live stream.</summary>
+    /// <summary>The provider's status, forwarded unchanged on either shape.</summary>
     public required int StatusCode { get; init; }
 
     /// <summary>

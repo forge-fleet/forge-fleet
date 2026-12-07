@@ -14,9 +14,6 @@ public sealed class FakeProviderClient : IProviderClient
 
     private TaskCompletionSource _gate = Completed();
 
-    private int _pauseBeforeFrame = -1;
-    private TaskCompletionSource _pause = Completed();
-
     public List<ProviderRequest> Calls { get; } = [];
 
     /// <summary>Signals when the provider has been entered, so a test can act while a call is blocked.</summary>
@@ -42,18 +39,6 @@ public sealed class FakeProviderClient : IProviderClient
     }
 
     public void Release() => _gate.TrySetResult();
-
-    /// <summary>
-    /// Holds the stream just before frame <paramref name="index"/> until <see cref="ReleasePause"/>,
-    /// so a test can act while the provider is mid-stream rather than after it finished.
-    /// </summary>
-    public void PauseBeforeFrame(int index)
-    {
-        _pauseBeforeFrame = index;
-        _pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    public void ReleasePause() => _pause.TrySetResult();
 
     /// <summary>The JSON body the fake provider answers with when usage is reported.</summary>
     public static string SuccessBody(int promptTokens = 11, int completionTokens = 7) =>
@@ -179,11 +164,6 @@ public sealed class FakeProviderClient : IProviderClient
             {
                 await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-                if (index == _pauseBeforeFrame)
-                {
-                    await _pause.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-                }
-
                 var isLast = index == frames.Length - 1;
                 yield return new ProviderStreamEvent
                 {
@@ -213,12 +193,6 @@ public sealed class FakeProviderClient : IProviderClient
         {
             closed.Signal();
         }
-    }
-
-    public FakeProviderClient ThrowStream(Exception exception)
-    {
-        _streams.Enqueue(_ => throw exception);
-        return this;
     }
 
     public FakeProviderClient RefuseStream(int statusCode, string body)
