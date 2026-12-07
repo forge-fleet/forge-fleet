@@ -35,70 +35,6 @@ public sealed class RecordingHandler(string body = "{}") : HttpMessageHandler
 }
 
 /// <summary>
-/// Answers with a live <c>text/event-stream</c> body produced on demand, so the client's own reading
-/// is exercised: the split across chunks, the end marker, and the usage embedded in the last event.
-/// </summary>
-public sealed class StreamingHandler(string events, string mediaType = "text/event-stream")
-    : HttpMessageHandler
-{
-    public List<HttpRequestMessage> Requests { get; } = [];
-
-    protected override async Task<HttpResponseMessage> SendAsync(
-        HttpRequestMessage request,
-        CancellationToken cancellationToken)
-    {
-        Requests.Add(request);
-
-        // Deliver the body in small pieces so the client must reassemble lines rather than read one
-        // string, which is the bug a whole-body reader hides.
-        var body = new ChunkedStream(Encoding.UTF8.GetBytes(events));
-
-        var content = new StreamContent(body);
-        content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
-
-        await Task.CompletedTask.ConfigureAwait(false);
-        return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
-    }
-
-    private sealed class ChunkedStream(byte[] data) : Stream
-    {
-        private readonly MemoryStream _inner = new(data);
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => _inner.Length;
-
-        public override long Position
-        {
-            get => _inner.Position;
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            _inner.Read(buffer, offset, Math.Min(count, 3));
-
-        public override ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default) =>
-            _inner.ReadAsync(buffer[..Math.Min(buffer.Length, 3)], cancellationToken);
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-}
-
-/// <summary>
 /// Exercises the real HTTP client, which the endpoint tests bypass by substituting
 /// <see cref="IProviderClient"/>. These cover the two properties the Gateway depends on at the
 /// network edge: the URL comes from configuration plus a fixed path, and the key is attached here
@@ -281,16 +217,32 @@ public sealed class HttpProviderClientTests
     }
 
     [Fact]
-    public async Task Streaming_ARefusalIsNotAStream()
+    public async Task Streaming_AJsonAnswerIsNotAStream()
     {
-        // A provider that answers with an error has no stream to frame; forwarding it as a normal
-        // response is what keeps the error body the caller sees.
+        // A provider that ignores `stream` and answers one JSON body has no stream to frame;
+        // forwarding it as a normal response is what keeps the body the caller sees.
         var handler = new StreamingHandler("""{ "error": "no such model" }""", mediaType: "application/json");
 
         var response = await CreateClient(handler, "https://provider.test/v1")
             .StreamAsync(RequestFor(StreamingBody, stream: true), CancellationToken.None);
 
         Assert.False(response.IsStreaming);
+        Assert.Equal("""{ "error": "no such model" }""", response.NonStreamed?.Body);
+    }
+
+    [Fact]
+    public async Task Streaming_AnErrorStatusIsNotAStreamAndKeepsItsBody()
+    {
+        // A real 4xx has its own arm: the status, not just the media type, decides there is no stream.
+        var handler = new StreamingHandler(
+            """{ "error": "no such model" }""",
+            status: HttpStatusCode.BadRequest);
+
+        var response = await CreateClient(handler, "https://provider.test/v1")
+            .StreamAsync(RequestFor(StreamingBody, stream: true), CancellationToken.None);
+
+        Assert.False(response.IsStreaming);
+        Assert.Equal(400, response.StatusCode);
         Assert.Equal("""{ "error": "no such model" }""", response.NonStreamed?.Body);
     }
 

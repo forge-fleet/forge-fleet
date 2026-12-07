@@ -264,6 +264,61 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     }
 
     [Fact]
+    public async Task ACleanStreamWithNoEvents_IsAnswered502AndCharged()
+    {
+        // A 200 text/event-stream body that ends immediately is not an empty success: nothing reached
+        // the client and nothing was reported, so the reservation is charged.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-empty");
+        factory.Provider.RespondWithStream([], usage: null, completed: true);
+        var sink = new RecordingSink();
+        var service = factory.Services.GetRequiredService<GatewayService>();
+
+        var outcome = await service.HandleAsync(
+            $"Bearer {grant.Token}",
+            StreamingBody(),
+            sink,
+            CancellationToken.None);
+
+        Assert.Equal(502, outcome.StatusCode);
+        Assert.False(sink.Started);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(1, session.Budget.ActualRequests);
+        Assert.Equal(1_024, session.Budget.ActualOutputTokens);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    [Fact]
+    public async Task AStreamCallThatTimesOut_IsAProviderErrorAnsweredAs502()
+    {
+        // HttpClient's timeout cancels the call while the caller is still connected, so it must not
+        // escape as an unhandled exception or be recorded as a client cancel.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-times-out");
+        factory.Provider.ThrowStream(new TaskCanceledException("timed out", new TimeoutException()));
+        var sink = new RecordingSink();
+        var service = factory.Services.GetRequiredService<GatewayService>();
+
+        var outcome = await service.HandleAsync(
+            $"Bearer {grant.Token}",
+            StreamingBody(),
+            sink,
+            CancellationToken.None);
+
+        Assert.Equal(502, outcome.StatusCode);
+        Assert.False(sink.Started);
+
+        var records = await factory.Services.GetRequiredService<IUsageRecorder>()
+            .ReadAsync("stream-times-out", CancellationToken.None);
+        var record = Assert.Single(records);
+        Assert.Equal(ModelRequestStatus.ProviderError, record.Status);
+        Assert.True(record.UsageEstimated);
+    }
+
+    [Fact]
     public async Task AStreamThatEndsMidEvent_ChargesRatherThanSettlingAsCompleted()
     {
         // An EOF-terminated body looks exactly like a clean end to a line reader. The truncated frame

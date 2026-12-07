@@ -52,7 +52,8 @@ because a client that saw a clean end would believe an incomplete answer was com
 | Ending | Ledger | Metered status |
 | --- | --- | --- |
 | The stream ended without error | settle, usage reported or held as unknown | `Succeeded` |
-| The client disconnected, the read failed, or the body ended mid-event | charge the reservation | `Cancelled` / `ProviderError` |
+| The client disconnected | charge the reservation | `Cancelled` |
+| The read failed, the body ended mid-event, or a `200` stream produced no event | charge the reservation, answer `502` | `ProviderError` |
 | The provider refused before streaming | settle against what it reported (nothing) | `ProviderError` |
 
 A clean end settles even when the provider never sent `[DONE]`: providers differ on that terminator,
@@ -99,5 +100,5 @@ token and over the request cap before any byte, settle on reported usage, charge
 unknown-usage hold, the upstream close and charge on a client disconnect, a provider refusal, and the absence
 of the key and the prompt in the stream. [HttpProviderClientTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/HttpProviderClientTests.cs)
 covers the wire edge: chunk-split reading, the usage on the last event, the `[DONE]` marker, an
-EOF-truncated body flagged rather than settled, CRLF framing normalised to LF, and a refusal that is not a
-stream.
+EOF-truncated body flagged rather than settled, CRLF framing normalised to LF, a JSON answer that is not a
+stream, and an error status that keeps its body.
