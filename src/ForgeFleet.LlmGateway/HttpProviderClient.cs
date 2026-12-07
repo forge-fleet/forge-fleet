@@ -128,8 +128,8 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
     /// Reads the provider's server-sent events as they arrive. The upstream body is read line by
     /// line into the response buffer, so a chunk is forwarded when the provider produced it rather
     /// than when the whole answer is complete. A read that fails throws, which the caller treats as
-    /// a broken stream and charges; a stream that ends without the provider's own <c>[DONE]</c>
-    /// marker is likewise not a completed answer. SPEC LLM-02, LLM-04, ADR-0016.
+    /// a broken stream and charges; a body that ends mid-event yields a truncated frame for the same
+    /// reason. SPEC LLM-02, LLM-04, ADR-0016.
     /// </summary>
     private static async IAsyncEnumerable<ProviderStreamEvent> ReadEventsAsync(
         HttpResponseMessage response,
@@ -146,9 +146,9 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
 
             while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
             {
-                // An empty line terminates one server-sent event. Everything up to it, including its
-                // own line breaks, is forwarded as the provider wrote it, so a client parses the
-                // provider's frames rather than the Gateway's re-encoding of them. SPEC LLM-04.
+                // An empty line terminates one server-sent event. Lines are re-emitted with LF, which
+                // is what an SSE client parses, so a provider that writes CRLF does not have its
+                // framing copied into the client's parser. SPEC LLM-04.
                 if (line.Length == 0)
                 {
                     if (frame.Length == 0)
@@ -166,11 +166,12 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
                 await frame.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false);
             }
 
-            // A frame that never got its terminating blank line is still forwarded so the caller can
-            // finish writing it, but it is not a completion: the stream was cut off.
+            // A frame that never got its terminating blank line is forwarded so a client can see the
+            // bytes that did arrive, but it is flagged: the body was cut off, so the caller must not
+            // settle it as a completed answer. SPEC LLM-04.
             if (frame.Length > 0)
             {
-                yield return ReadFrame(frame.ToArray());
+                yield return ReadFrame(frame.ToArray()) with { IsTruncated = true };
             }
         }
     }

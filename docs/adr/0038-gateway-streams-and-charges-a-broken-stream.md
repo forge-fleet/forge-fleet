@@ -52,7 +52,7 @@ because a client that saw a clean end would believe an incomplete answer was com
 | Ending | Ledger | Metered status |
 | --- | --- | --- |
 | The stream ended without error | settle, usage reported or held as unknown | `Succeeded` |
-| The client disconnected, or the read failed | charge the reservation | `Cancelled` / `ProviderError` |
+| The client disconnected, the read failed, or the body ended mid-event | charge the reservation | `Cancelled` / `ProviderError` |
 | The provider refused before streaming | settle against what it reported (nothing) | `ProviderError` |
 
 A clean end settles even when the provider never sent `[DONE]`: providers differ on that terminator,
@@ -80,9 +80,10 @@ mechanism that ADR anticipated for exactly this case.
 - A stream's usage is whatever the provider reports in its events; the Gateway does not count tokens itself,
   so a provider that never reports usage leaves the stream held at the reservation and flagged, exactly as
   the non-streaming path does.
-- The stream is forwarded byte for byte, including the provider's own framing, so a tool-call delta or a
-  provider-specific field reaches the client unmodified. The Gateway parses only `data:` lines for `usage` and
-  `[DONE]`, and writes no frame content to a log.
+- Each event's payload is forwarded unmodified, so a tool-call delta or a provider-specific field reaches the
+  client intact. Line endings are normalised to LF — the form an SSE client parses — so the framing is valid
+  SSE rather than a byte-for-byte copy of a CRLF provider. The Gateway parses only `data:` lines for `usage`
+  and `[DONE]`, and writes no frame content to a log.
 - A request that is still streaming when its lease lapses keeps its reservation under
   [ADR-0017](0017-lapsed-lease-holds-the-reservation.md); a stream that outlives `LapsedHoldDuration` is
   charged on completion if its row survives, and is otherwise reported through the reservation that was
@@ -97,5 +98,6 @@ boots the real pipeline and covers ordered forwarding, the unchanged non-streami
 token and over the request cap before any byte, settle on reported usage, charge on a mid-stream break, the
 unknown-usage hold, the upstream close and charge on a client disconnect, a provider refusal, and the absence
 of the key and the prompt in the stream. [HttpProviderClientTests](../../tests/unit/ForgeFleet.LlmGateway.Tests/HttpProviderClientTests.cs)
-covers the wire edge: chunk-split reading, the usage on the last event, the `[DONE]` marker, and a refusal
-that is not a stream.
+covers the wire edge: chunk-split reading, the usage on the last event, the `[DONE]` marker, an
+EOF-truncated body flagged rather than settled, CRLF framing normalised to LF, and a refusal that is not a
+stream.

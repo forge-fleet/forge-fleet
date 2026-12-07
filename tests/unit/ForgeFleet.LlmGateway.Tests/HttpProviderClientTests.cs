@@ -240,6 +240,47 @@ public sealed class HttpProviderClientTests
     }
 
     [Fact]
+    public async Task Streaming_ABodyThatEndsMidEvent_IsFlaggedTruncated()
+    {
+        // EOF terminates an SSE body just as cleanly as a blank line. Only the missing terminator
+        // tells them apart, so the last event must say it was cut off.
+        const string events = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choi";
+        var handler = new StreamingHandler(events);
+
+        var response = await CreateClient(handler, "https://provider.test/v1")
+            .StreamAsync(RequestFor(StreamingBody, stream: true), CancellationToken.None);
+
+        var received = new List<ProviderStreamEvent>();
+        await foreach (var item in response.Events)
+        {
+            received.Add(item);
+        }
+
+        Assert.Equal(2, received.Count);
+        Assert.False(received[0].IsTruncated);
+        Assert.True(received[1].IsTruncated);
+    }
+
+    [Fact]
+    public async Task Streaming_CrlfFraming_IsNormalisedToLf()
+    {
+        // The relay is not a byte copy: it emits the LF framing an SSE client parses.
+        const string events = "data: {\"a\":1}\r\n\r\n";
+        var handler = new StreamingHandler(events);
+
+        var response = await CreateClient(handler, "https://provider.test/v1")
+            .StreamAsync(RequestFor(StreamingBody, stream: true), CancellationToken.None);
+
+        var received = new List<ProviderStreamEvent>();
+        await foreach (var item in response.Events)
+        {
+            received.Add(item);
+        }
+
+        Assert.Equal("data: {\"a\":1}\n\n", Encoding.UTF8.GetString(Assert.Single(received).Data.Span));
+    }
+
+    [Fact]
     public async Task Streaming_ARefusalIsNotAStream()
     {
         // A provider that answers with an error has no stream to frame; forwarding it as a normal

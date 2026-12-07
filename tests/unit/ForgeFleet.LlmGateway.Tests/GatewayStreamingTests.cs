@@ -173,6 +173,69 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     }
 
     [Fact]
+    public async Task AProviderReadFailure_IsAnsweredAs502AndChargesRatherThanEscapingAs500()
+    {
+        // A truncated or reset body surfaces from HttpClient as HttpIOException (: IOException), not
+        // HttpRequestException. Before the fix it escaped the handler, so the caller saw 500 and the
+        // stream was never aborted.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-read-failure");
+        factory.Provider.RespondWithStream(
+            ["""{"choices":[{"delta":{"content":"partial"}}]}"""],
+            usage: null,
+            completed: false);
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = GatewayFactory.StreamingChatRequest(),
+        };
+        using var response = await agent.SendAsync(
+            message, HttpCompletionOption.ResponseHeadersRead, CancellationToken.None);
+
+        // The first frame committed the response, so the failure shows as a truncated stream...
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await Assert.ThrowsAnyAsync<Exception>(() => response.Content.ReadAsStringAsync());
+
+        // ...and the provider was billed for what it produced.
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(1, session.Budget.ActualRequests);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+        Assert.Equal(1_024, session.Budget.ActualOutputTokens);
+    }
+
+    [Fact]
+    public async Task AStreamThatEndsMidEvent_ChargesRatherThanSettlingAsCompleted()
+    {
+        // An EOF-terminated body looks exactly like a clean end to a line reader. The truncated frame
+        // is what distinguishes them, so the outcome must be a charge, not a settle.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-truncated");
+        factory.Provider.RespondWithTruncatedStream(
+            """{"choices":[{"delta":{"content":"hi"}}]}""");
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = GatewayFactory.StreamingChatRequest(),
+        };
+        using var response = await agent.SendAsync(
+            message, HttpCompletionOption.ResponseHeadersRead, CancellationToken.None);
+        await Assert.ThrowsAnyAsync<Exception>(() => response.Content.ReadAsStringAsync());
+
+        await factory.Provider.StreamClosed.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(1, session.Budget.ActualRequests);
+        Assert.Equal(1_024, session.Budget.ActualOutputTokens);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    [Fact]
     public async Task AStreamThatEndsCleanlyWithoutTheDoneMarker_StillSettles()
     {
         // Providers differ on the [DONE] terminator. Its absence is not a failure: charging a

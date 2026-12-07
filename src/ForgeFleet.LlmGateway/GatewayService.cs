@@ -26,35 +26,6 @@ public sealed class GatewayService(
     private DateTimeOffset Now() => time.GetUtcNow();
 
     /// <summary>
-    /// Handles one non-streaming chat-completions call. <paramref name="authorization"/> is the raw
-    /// header; the token is hashed for lookup and never compared, echoed, or logged in clear.
-    /// </summary>
-    /// <remarks>
-    /// Admission is the same call the streaming path makes, so the token, the model allowlist, and
-    /// the request and concurrency caps cannot be enforced on one path and forgotten on the other.
-    /// SPEC §15.1, §15.2.
-    /// </remarks>
-    public async Task<GatewayOutcome> CompleteAsync(
-        string? authorization,
-        string requestBody,
-        CancellationToken cancellationToken)
-    {
-        var requestId = $"req-{Guid.NewGuid():n}";
-        var admission = await AdmitAsync(authorization, requestBody, requestId, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (admission is Admission.Refused refused)
-        {
-            return refused.Outcome;
-        }
-
-        var admitted = (Admission.Admitted)admission;
-        await using var scope = admitted.Scope;
-        var outcome = await ForwardAsync(scope, requestId, cancellationToken).ConfigureAwait(false);
-        return WithRemainingBudget(outcome, admitted.ReservedState);
-    }
-
-    /// <summary>
     /// Handles one chat-completions call and answers it in the form the caller asked for. Admission
     /// runs before the path is chosen, so a request with no token or over a cap is refused before any
     /// byte of a stream is written, and the token, allowlist, and caps are checked by the same code
@@ -386,8 +357,11 @@ public sealed class GatewayService(
                     clientDisconnected = true;
                     break;
                 }
-                catch (HttpRequestException)
+                catch (Exception ex) when (ex is HttpRequestException or IOException)
                 {
+                    // A truncated or reset response body surfaces from HttpClient as HttpIOException,
+                    // which derives from IOException rather than HttpRequestException. Both mean the
+                    // provider stopped mid-stream, so both charge and truncate.
                     broken = true;
                     break;
                 }
@@ -399,6 +373,14 @@ public sealed class GatewayService(
 
                 var current = events.Current;
                 observedUsage = current.Usage ?? observedUsage;
+
+                if (current.IsTruncated)
+                {
+                    // The body ended mid-event: a dropped connection and a clean end are otherwise
+                    // indistinguishable here. Forward the partial bytes, then charge and truncate.
+                    broken = true;
+                    break;
+                }
 
                 if (!started)
                 {

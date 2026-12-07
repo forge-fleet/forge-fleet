@@ -5,7 +5,7 @@ namespace ForgeFleet.LlmGateway;
 /// <summary>
 /// The result of admitting a request: either a refusal the caller returns unchanged, or a live
 /// <see cref="RequestScope"/> together with the budget state left after its reservation. The two
-/// cases are different types so <see cref="GatewayService.CompleteAsync"/> has no branch that could
+/// cases are different types so <see cref="GatewayService.HandleAsync"/> has no branch that could
 /// forward without a scope, and therefore without a reserved budget. SPEC §15.2.
 /// </summary>
 /// <remarks>
