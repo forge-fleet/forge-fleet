@@ -1,9 +1,9 @@
 namespace ForgeFleet.ControlPlane.Observability;
 
 /// <summary>
-/// Configuration for the Control Plane's tracing. Tracing is off when no OTLP endpoint is configured: a span
-/// pipeline with nowhere to send spans costs a process resources and proves nothing, so the endpoint's
-/// presence is what turns it on. SPEC §19.2.
+/// Configuration for the Control Plane's tracing. The request spans are always produced; what the endpoint
+/// gates is *export*. A span pipeline with nowhere to send spans costs a process resources and proves nothing,
+/// so an empty endpoint registers no exporter. SPEC §19.2.
 /// </summary>
 public sealed class ObservabilityOptions
 {

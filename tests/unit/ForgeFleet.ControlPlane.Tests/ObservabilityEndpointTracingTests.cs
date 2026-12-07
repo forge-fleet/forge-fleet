@@ -8,10 +8,16 @@ using Microsoft.Extensions.DependencyInjection;
 namespace ForgeFleet.ControlPlane.Tests;
 
 /// <summary>
-/// Proves the tracing wiring itself, not just <see cref="Observability.ObservabilityActivity"/> in isolation:
-/// a request through the real host produces an ASP.NET Core span that carries the allowlisted correlation
-/// attributes. Deleting the endpoint's annotation or the instrumentation registration would fail this test,
-/// which an <see cref="ActivitySource"/>-only unit test cannot see. SPEC §16.11, §19.2.
+/// Proves the endpoint annotation is wired, not just <see cref="Observability.ObservabilityActivity"/> in
+/// isolation: a request through the real host carries the allowlisted correlation attributes on the span the
+/// server produces. Deleting the endpoint's <c>Annotate</c> call fails this test, which an
+/// <see cref="ActivitySource"/>-only unit test cannot see.
+///
+/// It does not prove <c>AddAspNetCoreInstrumentation</c> is registered: the test's own listener, with
+/// <c>ShouldListenTo = _ =&gt; true</c>, is enough for ASP.NET Core to create and record the request span, so
+/// removing that registration would leave this test green. Export and the instrumentation registration are
+/// covered by <see cref="ObservabilityOptionsTests"/> only as far as the endpoint validation goes; the export
+/// path has no end-to-end test. SPEC §16.11, §19.2.
 /// </summary>
 public sealed class ObservabilityEndpointTracingTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>, IAsyncLifetime
