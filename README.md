@@ -159,7 +159,7 @@ platform; the table below is the honest snapshot, kept in sync with
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                            |
 | Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed. |
-| LLM Gateway         | **PoC** — non-streaming `POST /v1/chat/completions` proxy, reservations, finalization credential, usage records. No streaming.                                      |
+| LLM Gateway         | **PoC** — `POST /v1/chat/completions` proxy serving JSON and `stream: true` event streams, reservations, finalization credential, usage records. Tool-call fidelity against a real provider is unverified. |
 | Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command. |
 | GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                    |
 | Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                              |

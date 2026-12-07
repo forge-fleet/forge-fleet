@@ -52,6 +52,9 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         // The provider must be told to stream too, or it answers with one JSON body and the
         // Gateway would try to read it as events.
         Assert.True(call.Body.GetProperty("stream").GetBoolean());
+        // And it must be asked for the trailing usage event, or every stream settles as unknown at
+        // the reserved output cap and the unused remainder is never returned. SPEC LLM-03.
+        Assert.True(call.Body.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
     }
 
     [Fact]
@@ -72,8 +75,11 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
         Assert.Equal(FakeProviderClient.SuccessBody(3, 4), body);
         Assert.Empty(factory.Provider.StreamCalls);
-        // The provider is not asked to stream when the caller did not.
-        Assert.False(Assert.Single(factory.Provider.Calls).Body.GetProperty("stream").GetBoolean());
+        // The provider is not asked to stream when the caller did not, and no streaming-only option
+        // is sent, since a provider may reject it on a JSON request.
+        var call = Assert.Single(factory.Provider.Calls);
+        Assert.False(call.Body.GetProperty("stream").GetBoolean());
+        Assert.False(call.Body.TryGetProperty("stream_options", out _));
     }
 
     [Fact]
@@ -529,6 +535,9 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     [Fact]
     public async Task AStreamingRequest_DoesNotLeakTheProviderKeyOrThePrompt()
     {
+        // SPEC LLM-05 and §17 SEC-06: neither the upstream key nor the prompt body may reach a
+        // response or a log. The log is a real sink, so a future LogDebug of the body fails here
+        // rather than passing silently.
         using var factory = new GatewayFactory(fixture);
         var grant = await factory.MintAsync(attemptId: "stream-secrets");
         factory.Provider.RespondWithStream(
@@ -542,5 +551,13 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
 
         Assert.DoesNotContain(GatewayFactory.ProviderApiKey, body, StringComparison.Ordinal);
         Assert.DoesNotContain("ping", body, StringComparison.Ordinal);
+
+        Assert.NotEmpty(factory.Logs.Messages);
+        foreach (var message in factory.Logs.Messages)
+        {
+            Assert.DoesNotContain(GatewayFactory.ProviderApiKey, message, StringComparison.Ordinal);
+            Assert.DoesNotContain(grant.Token, message, StringComparison.Ordinal);
+            Assert.DoesNotContain("ping", message, StringComparison.Ordinal);
+        }
     }
 }

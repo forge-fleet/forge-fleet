@@ -38,6 +38,12 @@ refusal is the same JSON error the non-streaming path returns. The `stream` flag
 then owned by the Gateway: it is sent upstream as `true` or `false` so the provider cannot disagree with the
 chosen transport, and a provider that ignores it is handled rather than parsed as events.
 
+While streaming, the Gateway also sets `stream_options: { include_usage: true }`. An OpenAI-compatible
+provider only appends the trailing `usage` event when asked, and a stream without it settles as unknown at
+the reserved output cap — holding budget the provider never spent for the rest of the attempt. The option is
+requested only on the streaming path, because it is meaningless on a JSON call and a provider may reject an
+unknown field. A provider that still reports nothing is handled by the unknown-usage rule below.
+
 ### The response write is behind a sink, so the Gateway writes no HTTP
 
 [`IGatewayStreamSink`](../../src/ForgeFleet.LlmGateway/IGatewayStreamSink.cs) is the seam: the service starts
@@ -54,6 +60,10 @@ because a client that saw a clean end would believe an incomplete answer was com
 | The stream ended without error | settle, usage reported or held as unknown | `Succeeded` |
 | The client disconnected | charge the reservation | `Cancelled` |
 | The read failed, the body ended mid-event, or a `200` stream produced no event | charge the reservation, answer `502` | `ProviderError` |
+
+Nothing is written to a log on any of these paths. No component of the Gateway logs a request or response
+body, and `AStreamingRequest_DoesNotLeakTheProviderKeyOrThePrompt` asserts over a real log sink that neither
+the key, the attempt token, nor the prompt text appears in any message.
 | The provider refused before streaming | settle against what it reported (nothing) | `ProviderError` |
 
 A clean end settles even when the provider never sent `[DONE]`: providers differ on that terminator,
@@ -79,8 +89,8 @@ mechanism that ADR anticipated for exactly this case.
 ## Consequences
 
 - A stream's usage is whatever the provider reports in its events; the Gateway does not count tokens itself,
-  so a provider that never reports usage leaves the stream held at the reservation and flagged, exactly as
-  the non-streaming path does.
+  even after asking for `include_usage`, so a provider that still reports nothing leaves the stream held at the
+  reservation and flagged, exactly as the non-streaming path does.
 - Each event's payload is forwarded unmodified, so a tool-call delta or a provider-specific field reaches the
   client intact. Line endings are normalised to LF — the form an SSE client parses — so the framing is valid
   SSE rather than a byte-for-byte copy of a CRLF provider. The Gateway parses only `data:` lines for `usage`

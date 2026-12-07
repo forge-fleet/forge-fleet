@@ -559,6 +559,20 @@ public sealed class GatewayService(
         // The transport is the Gateway's choice: the provider must stream exactly when the caller
         // asked for a stream, or the Gateway would parse a JSON body as events.
         root["stream"] = stream;
+
+        // An OpenAI-compatible provider only appends its trailing `usage` event when asked, so a
+        // stream without this settles as unknown at the reserved output cap and never returns the
+        // unused remainder. Ask for it, and only while streaming: the field is meaningless otherwise
+        // and a provider may reject it on a JSON request. SPEC LLM-02, LLM-03.
+        if (stream)
+        {
+            root["stream_options"] = new JsonObject { ["include_usage"] = true };
+        }
+        else
+        {
+            root.Remove("stream_options");
+        }
+
         root["model"] = model;
         root.Remove("max_tokens");
         root["max_completion_tokens"] = maxOutputTokens;

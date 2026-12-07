@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace ForgeFleet.LlmGateway.Tests;
 
@@ -25,6 +26,12 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
     public const string ProviderApiKey = "sk-test-provider-key-never-leak";
 
     public FakeProviderClient Provider { get; } = new();
+
+    /// <summary>
+    /// Everything the host logged during a test. Wired through the real logging pipeline so a
+    /// message written by any component is captured, not only one the test remembered to look at.
+    /// </summary>
+    public CapturingLoggerProvider Logs { get; } = new();
 
     public ManualTimeProvider Clock { get; } =
         new(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
@@ -69,6 +76,8 @@ public sealed class GatewayFactory(PostgresGrantFixture fixture, string? operato
                 // startup).
                 ["LlmGateway:Lease:LapsedHoldDuration"] = "00:00:05",
             }));
+
+        builder.ConfigureLogging(logging => logging.AddProvider(Logs));
 
         builder.ConfigureServices(services =>
         {
