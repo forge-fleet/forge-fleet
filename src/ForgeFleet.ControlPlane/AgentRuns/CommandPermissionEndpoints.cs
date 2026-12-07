@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Authorization;
+using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Projects;
 
 namespace ForgeFleet.ControlPlane.AgentRuns;
@@ -62,6 +64,7 @@ public static class CommandPermissionEndpoints
                 statusCode: StatusCodes.Status404NotFound);
         }
 
+        ObservabilityActivity.Annotate(Activity.Current, run);
         var permissions = CommandPermissionProjection.Project(
             run.State,
             policy.RequiredCapability,

@@ -34,6 +34,12 @@ public sealed class AgentRunRecord
     public AgentRunOutcome? Outcome { get; set; }
     public CleanupStatus CleanupStatus { get; set; }
 
+    /// <summary>
+    /// When cleanup reached <c>Succeeded</c>, or null while it has not. Persisted so the cleanup-lag metric
+    /// measures a recorded instant rather than rendering an unfinished reclaim as zero. SPEC §16.11, §19.2.
+    /// </summary>
+    public DateTimeOffset? CleanupCompletedAt { get; set; }
+
     /// <summary>Optimistic concurrency token, guarded by <c>WHERE Version = @expected</c>. SPEC §12.3.</summary>
     public long Version { get; set; }
 
@@ -83,6 +89,7 @@ public sealed class AgentRunRecord
         State = State,
         Outcome = Outcome,
         CleanupStatus = CleanupStatus,
+        CleanupCompletedAt = CleanupCompletedAt,
         Version = Version,
         LeaseEpoch = LeaseEpoch,
         Deadline = Deadline,
@@ -131,6 +138,7 @@ public sealed class AgentRunRecord
         State = run.State,
         Outcome = run.Outcome,
         CleanupStatus = run.CleanupStatus,
+        CleanupCompletedAt = run.CleanupCompletedAt,
         Version = run.Version,
         LeaseEpoch = run.LeaseEpoch,
         Deadline = run.Deadline,

@@ -335,8 +335,8 @@ public sealed class PostgresRunReconcilerStore(
         RunEventStream events,
         CancellationToken cancellationToken)
     {
-        if (!run.TryAdvanceCleanup(CleanupStatus.InProgress)
-            || !run.TryAdvanceCleanup(CleanupStatus.Succeeded))
+        if (!run.TryAdvanceCleanup(CleanupStatus.InProgress, now)
+            || !run.TryAdvanceCleanup(CleanupStatus.Succeeded, now))
         {
             return false;
         }
@@ -419,6 +419,7 @@ public sealed class PostgresRunReconcilerStore(
         record.State = run.State;
         record.Outcome = run.Outcome;
         record.CleanupStatus = run.CleanupStatus;
+        record.CleanupCompletedAt = run.CleanupCompletedAt;
         record.Version = run.Version;
         record.LeaseEpoch = run.LeaseEpoch;
         record.StartedAt = run.StartedAt;

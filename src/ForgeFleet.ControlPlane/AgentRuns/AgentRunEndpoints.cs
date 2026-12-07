@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -191,9 +193,15 @@ public static class AgentRunEndpoints
         }
 
         var run = await store.FindAsync(runId, project.ProjectId, cancellationToken);
-        return run is null
-            ? NotFound(runId)
-            : Results.Ok(AgentRunInspectionResponse.FromDomain(run));
+        if (run is null)
+        {
+            return NotFound(runId);
+        }
+
+        // The span carries the run, attempt, task, and state from the allowlist, so a slow inspection is
+        // traceable back to the run without reading its payload. SPEC §16.11, §19.2.
+        ObservabilityActivity.Annotate(Activity.Current, run);
+        return Results.Ok(AgentRunInspectionResponse.FromDomain(run));
     }
 
     /// <summary>

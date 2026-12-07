@@ -47,6 +47,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0034](0034-durable-audit-trail.md)                        | A durable audit trail: the allow joins the change, the refusal stands alone                  | Accepted (PoC)                             |
 | [0035](0035-command-permission-read.md)                    | Command availability is a read computed by the submit path's own predicates                  | Accepted (PoC)                             |
 | [0036](0036-command-list-delivery-status.md)               | The command list reads the command table; delivery status from the latest delivery            | Accepted (PoC)                             |
+| [0037](0037-metrics-from-durable-tables.md)                | Metrics derived from durable tables; one attribute allowlist for metrics and traces          | Accepted (PoC)                             |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

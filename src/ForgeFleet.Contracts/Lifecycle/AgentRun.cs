@@ -34,6 +34,13 @@ public sealed class AgentRun
     /// </summary>
     public CleanupStatus CleanupStatus { get; private set; } = CleanupStatus.Pending;
 
+    /// <summary>
+    /// The instant cleanup reached <see cref="CleanupStatus.Succeeded"/>, or <see langword="null"/> while it
+    /// has not. Recorded so cleanup duration is a measurement rather than an inference: without it a
+    /// status view can only say that cleanup happened, not how long it took. SPEC §16.11, §19.2, LC-13.
+    /// </summary>
+    public DateTimeOffset? CleanupCompletedAt { get; private set; }
+
     /// <summary>Optimistic concurrency token. Commands carry the version they were written against. SPEC §12.3.</summary>
     public long Version { get; private set; }
 
@@ -143,6 +150,7 @@ public sealed class AgentRun
             State = snapshot.State,
             Outcome = snapshot.Outcome,
             CleanupStatus = snapshot.CleanupStatus,
+            CleanupCompletedAt = snapshot.CleanupCompletedAt,
             Version = snapshot.Version,
             LeaseEpoch = snapshot.LeaseEpoch,
             Deadline = snapshot.Deadline,
@@ -310,7 +318,13 @@ public sealed class AgentRun
     /// <see cref="State"/> and <see cref="Outcome"/>: a run can be <c>Finished</c> while cleanup is still
     /// <c>Failed</c> and retrying. SPEC §11.2, LC-13.
     /// </summary>
-    public bool TryAdvanceCleanup(CleanupStatus to)
+    /// <param name="to">The status the writer observed.</param>
+    /// <param name="now">
+    /// When the writer observed it. Stamped onto <see cref="CleanupCompletedAt"/> only by the move into
+    /// <see cref="CleanupStatus.Succeeded"/>, because that is the instant the lag is measured to; a retry
+    /// that reports <c>Failed</c> leaves the completion instant absent rather than moving it.
+    /// </param>
+    public bool TryAdvanceCleanup(CleanupStatus to, DateTimeOffset now)
     {
         if (!CleanupTransitions.CanTransition(CleanupStatus, to))
         {
@@ -318,8 +332,23 @@ public sealed class AgentRun
         }
 
         CleanupStatus = to;
+
+        if (to is CleanupStatus.Succeeded)
+        {
+            CleanupCompletedAt = now;
+        }
+
         return true;
     }
+
+    /// <summary>
+    /// How long cleanup took after the run finished, or <see langword="null"/> when it has not completed —
+    /// never <see cref="TimeSpan.Zero"/>, which would look like an instantaneous reclaim. SPEC §16.11, §19.2.
+    /// </summary>
+    public TimeSpan? CleanupLag =>
+        CleanupCompletedAt is { } completed && FinishedAt is { } finished && completed >= finished
+            ? completed - finished
+            : null;
 
     /// <summary>True when the run must stop and preserve results because its own deadline passed.</summary>
     public bool IsPastDeadline(DateTimeOffset now) => now >= Deadline;
