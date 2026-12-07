@@ -26,7 +26,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0013](0013-argocd-gitops.md)                              | Argo CD as the reference GitOps controller; controller-independent charts                    | Proposed                                   |
 | [0014](0014-bounded-research-gateway.md)                   | Bounded research gateway; untrusted content fetched without agent credentials                | Proposed                                   |
 | [0015](0015-claim-scoped-budget-reservations.md)           | Claim-scoped budget reservations; released when the claim expires                            | Accepted (PoC), superseded in part by 0017 |
-| [0016](0016-cancel-and-failure-charge-the-reservation.md)  | A cancelled or failed request charges its reservation instead of returning it                | Accepted (PoC)                             |
+| [0016](0016-cancel-and-failure-charge-the-reservation.md)  | A cancelled or failed request charges its reservation instead of returning it                | Accepted (PoC), extended by 0038           |
 | [0017](0017-lapsed-lease-holds-the-reservation.md)         | A lapsed lease reclaims the slot, not the reservation                                        | Accepted (PoC)                             |
 | [0018](0018-finalization-credential-spends-the-reserve.md) | The finalization reserve is reachable only through a separate finalization credential        | Accepted (PoC)                             |
 | [0019](0019-per-credential-request-counting.md)            | The request allowance is per credential, over one attempt-wide ceiling                       | Accepted (PoC)                             |
@@ -110,10 +110,10 @@ failed revoke a retry rather than a silent success. `ExtendBudget` becomes a cap
 command whose pure eligibility check runs before the Gateway mutation, serialized on the run row. The
 Worker holds each token but injects neither into a runtime, because no adapter exists yet.
 
-ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards a non-streaming
-`POST /v1/chat/completions` and the remaining questions are streaming, the CLI's BYOK
-authentication flow, and adapter capabilities, all recorded in [M0 evidence](../m0-poc.md).
-It is still unwritten, so it stays open rather than accepted.
+ADR-0006 is no longer blocked by the M0 gate: the gateway now forwards `POST /v1/chat/completions`
+as either JSON or a `stream: true` event stream ([ADR-0038](0038-gateway-streams-and-charges-a-broken-stream.md)),
+and the remaining questions are the CLI's BYOK authentication flow and adapter capabilities, all
+recorded in [M0 evidence](../m0-poc.md). It is still unwritten, so it stays open rather than accepted.
 
 [ADR-0013](0013-argocd-gitops.md) records Argo CD as the single GitOps controller for the
 installation. It is Proposed, not Accepted, because nothing has been deployed; the design it

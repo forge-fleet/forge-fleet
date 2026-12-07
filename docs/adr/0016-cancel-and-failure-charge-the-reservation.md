@@ -2,7 +2,7 @@
 
 |                  |                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                               |
+| **Status**       | Accepted (PoC scope; **extended** by [ADR-0038](0038-gateway-streams-and-charges-a-broken-stream.md), which applies this rule to a stream cancelled or broken mid-flight)                                                                                                                                                                                                                                                                                                                                                                               |
 | **Date**         | 2026-12-01                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Gap closed**   | Fixes the cancellation under-count reported in [#12](https://github.com/forge-fleet/forge-fleet/issues/12); the direction [ADR-0015](0015-claim-scoped-budget-reservations.md) left implicit when it separated release from settlement.                                                                                                                                                            |
 | **Spec**         | [§15.2 Gateway MUSTs](../../SPEC.md#152-gateway-musts-lifecycle-accounting) · [LLM-02, LLM-03, LLM-04](../../SPEC.md#151-functional-requirements)                                                                                                                                                                                                                                                  |
@@ -97,9 +97,9 @@ return budget.**
 - **One more statement on the hot path.** `ChargeReservedAsync` takes the same row lock and runs the
   same single transaction as settlement, so the added cost is the same as a settle that already
   happened; there is no extra round trip.
-- **Streaming is still out of scope.** A streamed response cancelled mid-stream will need the same
-  rule when cancellation exists mid-stream; this ADR covers the non-streaming request the Gateway
-  serves today.
+- **Streaming was out of scope when this was accepted.** [ADR-0038](0038-gateway-streams-and-charges-a-broken-stream.md)
+  applied the same rule to a stream: a client that disconnects mid-stream, or a provider whose body
+  breaks, charges the reservation and truncates the stream rather than settling it.
 
 ## Verification
 
