@@ -13,9 +13,9 @@ namespace ForgeFleet.ControlPlane.Observability;
 /// (AGENTS.md rule 4). SPEC §16.11, §19.2.
 /// </summary>
 /// <remarks>
-/// Every aggregate below is a <c>GROUP BY</c> over rows the writers already persist, so the value is
+/// Every aggregate below is counted in the database over rows the writers already persist, so the value is
 /// derived rather than incremented — a restart, a second instance, or a rolled-back transaction changes
-/// nothing about what the next scrape reports.
+/// nothing about what the next scrape reports — and no table is materialised on a scrape as it grows.
 /// </remarks>
 public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsStore
 {
@@ -61,34 +61,32 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
 
     private async Task<MetricFamily> CommandDeliveriesAsync(CancellationToken cancellationToken)
     {
-        // A command has one delivery row per claiming epoch, so counting rows would count a re-delivered
-        // command twice and keep an earlier epoch's Failed row after a later epoch reached Applied. The
-        // latest epoch per command is the command's current status — the same rule the command list
-        // follows — so this counts commands, not delivery rows. SPEC §12.3, ADR-0022, ADR-0036.
-        var statuses = await db.CommandDeliveries
+        // The effective status of a command is its latest-epoch delivery row, and the command row's own
+        // status when no delivery row exists — the same projection GET /v1/agent-runs/{id}/commands uses
+        // (ADR-0036). Reading command_deliveries alone would omit every command no worker has pulled, so the
+        // Accepted series would be structurally 0 and the alert for a dead worker would never fire.
+        // SPEC §12.3, ADR-0022, ADR-0036.
+        var byStatus = await db.Commands
             .AsNoTracking()
-            .Where(d => d.LeaseEpoch == db.CommandDeliveries
-                .Where(other => other.CommandId == d.CommandId)
-                .Max(other => other.LeaseEpoch))
-            .Select(d => d.Status)
+            .GroupBy(command => db.CommandDeliveries
+                .Where(delivery => delivery.CommandId == command.CommandId)
+                .OrderByDescending(delivery => delivery.LeaseEpoch)
+                .Select(delivery => (CommandDeliveryStatus?)delivery.Status)
+                .FirstOrDefault() ?? command.Status)
+            .Select(group => new { Status = group.Key, Count = group.LongCount() })
             .ToListAsync(cancellationToken);
 
-        var counts = statuses
-            .GroupBy(status => status)
-            .Select(g => new { Status = g.Key, Count = g.LongCount() })
-            .ToList();
-
-        var byStatus = counts.ToDictionary(c => c.Status, c => c.Count);
+        var counts = byStatus.ToDictionary(c => c.Status, c => c.Count);
         var samples = Enum.GetValues<CommandDeliveryStatus>()
             .Select(status => new MetricSample(
                 [Label(ObservabilityAttributes.DeliveryStatus, status.ToString())],
-                byStatus.GetValueOrDefault(status)))
+                counts.GetValueOrDefault(status)))
             .ToList();
 
         return new MetricFamily(
             MetricNames.CommandDeliveries,
             MetricType.Gauge,
-            "Command delivery rows in each delivery status (SPEC 12.3, 16.4).",
+            "Commands in each effective delivery status, counting a command once at its latest epoch (SPEC 12.3, 16.4).",
             samples);
     }
 
@@ -98,20 +96,17 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
         // two are distinguishable without a second column. An operator release must not be counted as an
         // expiry — that is the difference between "work stopped on its own" and "someone stopped it".
         // SPEC §16.11, §19.2, ADR-0021.
-        var ended = await db.Leases
+        // Counted in SQL so the read does not materialise leases, which are never deleted: an expiry is the
+        // row whose EndedAt is its ExpiresAt, a release is one whose EndedAt is not. This restates the
+        // equality LeaseEndReasons documents because a GROUP BY cannot call a C# predicate; a test pins the
+        // two classifications to agree. ADR-0021, ADR-0037.
+        var expired = await db.Leases
             .AsNoTracking()
-            .Where(l => l.EndedAt != null)
-            .Select(l => new { l.EndedAt, l.ExpiresAt })
-            .ToListAsync(cancellationToken);
+            .LongCountAsync(l => l.EndedAt != null && l.EndedAt == l.ExpiresAt, cancellationToken);
 
-        // The classification is the Contracts rule, not a second copy of the equality here: an expiry and a
-        // release must be read the same way by the metric and by any other caller. ADR-0021, ADR-0037.
-        var reasons = ended
-            .Select(l => LeaseEndReasons.FromTimestamps(l.EndedAt, l.ExpiresAt))
-            .ToList();
-
-        var expired = reasons.LongCount(r => r == LeaseEndReasons.Expired);
-        var released = reasons.LongCount(r => r == LeaseEndReasons.Released);
+        var released = await db.Leases
+            .AsNoTracking()
+            .LongCountAsync(l => l.EndedAt != null && l.EndedAt != l.ExpiresAt, cancellationToken);
 
         return new MetricFamily(
             MetricNames.LeaseEnds,
@@ -155,38 +150,43 @@ public sealed class PostgresMetricsStore(ControlPlaneDbContext db) : IMetricsSto
         // The lags are aggregated into fixed cumulative buckets rather than labelled by run id: one series
         // per run would grow without bound as agent_runs accumulates, which is neither a bounded label set
         // nor an aggregate a dashboard can consume. SPEC §16.11, §19.2, LC-13.
-        var completed = await db.AgentRuns
+        // Counted in SQL over the same predicate AgentRun.CleanupLagBetween uses (cleanup completed at or
+        // after the finish), so agent_runs is not materialised on a scrape. A test pins the two agree.
+        // ADR-0037.
+        var measured = db.AgentRuns
             .AsNoTracking()
-            .Where(r => r.CleanupCompletedAt != null && r.FinishedAt != null)
-            .Select(r => new { r.FinishedAt, r.CleanupCompletedAt })
-            .ToListAsync(cancellationToken);
-
-        // The measurement is the Contracts rule, so the metric and any other reader compute the lag the
-        // same way. ADR-0037.
-        var lags = completed
-            .Select(r => AgentRun.CleanupLagBetween(r.FinishedAt, r.CleanupCompletedAt))
-            .OfType<TimeSpan>()
-            .Select(lag => lag.TotalSeconds)
-            .ToList();
+            .Where(r => r.CleanupCompletedAt != null
+                && r.FinishedAt != null
+                && r.CleanupCompletedAt >= r.FinishedAt);
 
         var samples = new List<MetricSample>(CleanupLagBoundsSeconds.Length + 3);
         foreach (var bound in CleanupLagBoundsSeconds)
         {
+            var limit = bound;
+            var count = await measured.LongCountAsync(
+                r => (r.CleanupCompletedAt!.Value - r.FinishedAt!.Value).TotalSeconds <= limit,
+                cancellationToken);
+
             samples.Add(new MetricSample(
                 [new KeyValuePair<string, string>("le", bound.ToString("0", CultureInfo.InvariantCulture))],
-                lags.Count(seconds => seconds <= bound),
+                count,
                 Suffix: "_bucket"));
         }
 
+        var total = await measured.LongCountAsync(cancellationToken);
+        var sum = await measured.SumAsync(
+            r => (r.CleanupCompletedAt!.Value - r.FinishedAt!.Value).TotalSeconds,
+            cancellationToken);
+
         samples.Add(new MetricSample(
             [new KeyValuePair<string, string>("le", "+Inf")],
-            lags.Count,
+            total,
             Suffix: "_bucket"));
 
         // A histogram's sum and count describe the same measured set: sum of the seconds and how many runs
         // were measured at all, so a consumer can compute an average without re-reading the buckets.
-        samples.Add(new MetricSample([], lags.Sum(seconds => seconds), Suffix: "_sum"));
-        samples.Add(new MetricSample([], lags.Count, Suffix: "_count"));
+        samples.Add(new MetricSample([], sum, Suffix: "_sum"));
+        samples.Add(new MetricSample([], total, Suffix: "_count"));
 
         return new MetricFamily(
             MetricNames.CleanupLag,

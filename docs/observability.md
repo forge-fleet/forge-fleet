@@ -35,10 +35,12 @@ stopped on its own, a release is work stopped on purpose.
 
 ### Command deliveries count commands, not rows
 
-A command has one `command_deliveries` row per claiming epoch, so the gauge takes the latest epoch per
-command and groups by that status — the same "latest grant describes the command now" rule the command list
-follows ([ADR-0036](adr/0036-command-list-delivery-status.md)). Counting rows would double a redelivered
-command and keep an earlier epoch's `Failed` after a later epoch reached `Applied`.
+The gauge starts from the command table and takes each command's latest-epoch delivery row, falling back to
+the command row's own status when no delivery row exists — the same effective-status projection
+`GET /v1/agent-runs/{id}/commands` uses ([ADR-0036](adr/0036-command-list-delivery-status.md)). Counting
+`command_deliveries` rows would omit every command no worker has pulled, so `Accepted` would be structurally
+`0` and the alert for a dead worker would never fire; counting rows would also double a redelivered command
+and keep an earlier epoch's `Failed` after a later epoch reached `Applied`.
 
 ### Cleanup lag is a bounded histogram, and absent when not measured
 
@@ -52,9 +54,10 @@ A run whose cleanup has not completed has no `CleanupCompletedAt`
 look like an instantaneous reclaim; a missing series means "not measured yet". The same run still appears in
 `cleanup_status` under `Pending`/`InProgress`/`Failed`.
 
-`lease_end_reason` is classified by `Contracts.LeaseEndReasons`, and `cleanup_lag_seconds` by
-`Contracts.AgentRun.CleanupLagBetween`; the store projects the two column values and calls the same helper, so
-the rule has one copy (ADR-0037).
+Every family is counted in the database — `GROUP BY`, `COUNT(*) FILTER`, or a `LongCount` over a predicate —
+so a scrape never materialises a table that is never deleted. `lease_end_reason` and the cleanup-lag bounds
+restate the predicate `LeaseEndReasons`/`AgentRun.CleanupLagBetween` document because SQL cannot call a C#
+predicate; tests pin the two classifications to agree (ADR-0037).
 
 ## Traces
 
