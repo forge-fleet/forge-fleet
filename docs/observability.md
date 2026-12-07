@@ -17,7 +17,8 @@ token: it reports aggregates, never a run's payload, task text, or a credential.
 | Metric                                               | Type    | Labels                        | Derived from                                                                          |
 | ---------------------------------------------------- | ------- | ----------------------------- | ------------------------------------------------------------------------------------- |
 | `forgefleet_control_plane_runs`                      | gauge   | `state`                       | `agent_runs` grouped by `State`; every state gets a series even at zero                |
-| `forgefleet_control_plane_command_deliveries`        | gauge   | `delivery_status`             | each command's latest-epoch delivery row, grouped by `Status` (commands, not rows)    |
+| `forgefleet_control_plane_queue_age_seconds`         | gauge   | —                             | seconds the oldest `Pending` run has waited (`now − min(CreatedAt)`); 0 when empty    |
+| `forgefleet_control_plane_command_deliveries`        | gauge   | `delivery_status`             | each command's effective status (latest-epoch delivery row, else the command row)     |
 | `forgefleet_control_plane_lease_ends_total`          | counter | `lease_end_reason`            | `leases` where `EndedAt` is set, split `Expired`/`Released` by `EndedAt = ExpiresAt`  |
 | `forgefleet_control_plane_cleanup_status`            | gauge   | `cleanup_status`              | finished `agent_runs` grouped by `CleanupStatus`                                      |
 | `forgefleet_control_plane_cleanup_lag_seconds`       | histogram | `le`                        | `CleanupCompletedAt − FinishedAt`, bucketed (60/300/900/3600 s + `+Inf`), only where cleanup reached `Succeeded` |
@@ -54,10 +55,18 @@ A run whose cleanup has not completed has no `CleanupCompletedAt`
 look like an instantaneous reclaim; a missing series means "not measured yet". The same run still appears in
 `cleanup_status` under `Pending`/`InProgress`/`Failed`.
 
-Every family is counted in the database — `GROUP BY`, `COUNT(*) FILTER`, or a `LongCount` over a predicate —
-so a scrape never materialises a table that is never deleted. `lease_end_reason` and the cleanup-lag bounds
-restate the predicate `LeaseEndReasons`/`AgentRun.CleanupLagBetween` document because SQL cannot call a C#
-predicate; tests pin the two classifications to agree (ADR-0037).
+Every family is counted in the database in **one statement** — `GROUP BY` or `COUNT(*) FILTER` — so a scrape
+does not issue a query per bucket and never materialises a table that is never deleted. The predicates these
+statements scan are covered by the partial indexes the `AddObservabilityIndexes` migration declares
+(`agent_runs.CreatedAt` where `State = 'Pending'`, `(FinishedAt, CleanupCompletedAt)` where cleanup completed,
+and `leases.EndedAt` where it is set).
+
+`lease_end_reason` and the cleanup-lag bounds restate in SQL the predicate `LeaseEndReasons` /
+`AgentRun.CleanupLag` document, because a `GROUP BY` cannot call a C# predicate; tests pin the restatement to
+the Contracts rule (ADR-0037).
+
+Because `/metrics` needs no token, the cost of a scrape matters to any caller: the indexes and the
+single-statement shape keep it over the indexed rows the counters need rather than a scan per family.
 
 ## Traces
 
@@ -108,6 +117,6 @@ as zero, because a plausible zero is worse than a documented gap.
 | Checkpoint success ratio   | Not derivable yet — `CheckpointStarted`/`Saved`/`Failed` have no producer (SPEC §27).                         |
 | RPO                        | Not derivable — an operational value, not a row.                                                               |
 | Orphan resources           | Not derivable yet — the Worker's janitor does not report a count.                                             |
-| Queue age                  | Not derivable yet — `Pending` runs carry `CreatedAt`, but "age" of the queue needs a claim-attempt timestamp that is not persisted. |
+| Queue age                  | **Derivable, reported.** `forgefleet_control_plane_queue_age_seconds` is `now − min(CreatedAt)` over `Pending` runs. |
 | Denied egress              | Not derivable in the Control Plane — the egress proxy owns it.                                                 |
 | Build duration             | Not derivable in the Control Plane — the build subsystem owns it.                                              |
