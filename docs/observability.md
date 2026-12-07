@@ -58,12 +58,19 @@ The lag is cut into fixed cumulative buckets (60, 300, 900, 3600 seconds and `+I
 so the family keeps a constant number of series however many runs finish; a per-run `run_id` label would grow
 without bound because `agent_runs` is never deleted.
 
-A run is measured only when `CleanupCompletedAt` is set. That is the case exactly when cleanup reached
-`Succeeded` through [`AgentRun.TryAdvanceCleanup`](../src/ForgeFleet.Contracts/Lifecycle/AgentRun.cs) — with one
-caveat: the column was added nullable with no backfill (`AddRunCleanupCompletedAt`, per
-[ADR-0037](adr/0037-metrics-from-durable-tables.md)), so a run that reached `Succeeded` **before** that
-migration has no instant. It is counted by `cleanup_status{cleanup_status="Succeeded"}` but contributes nothing
-to `cleanup_lag_seconds`, and the two families disagree by that pre-migration history. Every bucket, `+Inf`, `_sum`, and `_count` is still rendered on every scrape (the histogram
+A run is measured only when `CleanupCompletedAt` is set, which is when cleanup reached `Succeeded` through
+[`AgentRun.TryAdvanceCleanup`](../src/ForgeFleet.Contracts/Lifecycle/AgentRun.cs). Two cases make a
+`Succeeded` run absent from this family while it still counts in `cleanup_status{cleanup_status="Succeeded"}`:
+
+- **Pre-migration history.** The column was added nullable with no backfill (`AddRunCleanupCompletedAt`, per
+  [ADR-0037](adr/0037-metrics-from-durable-tables.md)), so a run that reached `Succeeded` before that migration
+  has no instant.
+- **Clock skew between instances.** The histogram also excludes a completion earlier than the finish (the SQL
+  restatement of `AgentRun.CleanupLagBetween`), and `FinishedAt` is stamped by whichever instance ran the
+  reconciler while `CleanupCompletedAt` is stamped by whichever instance served the worker's report. A
+  Control Plane may run as several instances (AGENTS.md rule 4), so a run that reached `Succeeded` with
+  `CleanupCompletedAt < FinishedAt` is measured by nobody. The exclusion is deliberate — a negative lag is not
+  a duration — so the run is left unmeasured rather than reported as a bogus value. Every bucket, `+Inf`, `_sum`, and `_count` is still rendered on every scrape (the histogram
 convention), so "nothing measured yet" is `_count 0`, not an absent family — and an unfinished reclaim
 (`Pending`/`InProgress`/`Failed`) is never counted as `0` seconds.
 

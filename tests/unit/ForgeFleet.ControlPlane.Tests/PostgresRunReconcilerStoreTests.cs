@@ -220,6 +220,11 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         Assert.Equal(CleanupStatus.Succeeded, run.CleanupStatus);
         Assert.Equal(Now, run.FinishedAt);
 
+        // The reconciler is the writer for a finished run that was never provisioned, so it must stamp the
+        // instant the cleanup-lag histogram measures from. Without this a regression would leave the run
+        // reporting Succeeded while its lag stayed unmeasured, and no test would notice. SPEC §16.11, LC-13.
+        Assert.Equal(Now, run.CleanupCompletedAt);
+
         var events = await EventsAsync(db, 1);
         Assert.Equal(
             [AgentEventNames.AgentTerminated, AgentEventNames.RunFinished, AgentEventNames.CleanupCompleted],
