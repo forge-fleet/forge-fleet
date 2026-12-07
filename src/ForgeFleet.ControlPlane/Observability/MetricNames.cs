@@ -38,9 +38,10 @@ public static class MetricNames
 
     /// <summary>
     /// Seconds between a run finishing and its cleanup completing, as a cumulative histogram bucketed by
-    /// <c>le</c>. Only a run whose cleanup completed is counted, so a scrape with no bucket means "not
-    /// measured yet", never <c>0</c>. It is bucketed rather than labelled by run id because <c>agent_runs</c>
-    /// is never deleted and a per-run series would grow without bound. SPEC §19.2, LC-13, ADR-0037.
+    /// <c>le</c>. Every bucket and <c>_count</c> is always rendered, so "nothing measured yet" is
+    /// <c>_count 0</c>, never an absent family — and an unfinished reclaim is in no bucket, never counted as
+    /// <c>0</c> seconds. It is bucketed rather than labelled by run id because <c>agent_runs</c> is never
+    /// deleted and a per-run series would grow without bound. SPEC §19.2, LC-13, ADR-0037.
     /// </summary>
     public const string CleanupLag = "forgefleet_control_plane_cleanup_lag_seconds";
 

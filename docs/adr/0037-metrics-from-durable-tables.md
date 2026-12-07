@@ -36,7 +36,9 @@ indexes the migrations declare; the two grouping families use a composite `(Stat
 Nothing is incremented in-process, so a restart, a second instance, or a rolled-back transaction changes
 nothing about the next scrape — and
 [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) reads the same
-body from two app instances against one database to prove it.
+body from two hosts against one database to prove the durable families agree. Queue age is excluded from that
+equality: it is `now − min(CreatedAt)` and therefore relative to the scraping host's clock, so two hosts with
+skewed clocks legitimately differ, and it has its own test.
 
 The exposition is written by
 [`PrometheusTextWriter`](../../src/ForgeFleet.ControlPlane/Observability/PrometheusTextWriter.cs) rather than

@@ -35,9 +35,21 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
         var firstBody = await firstClient.GetStringAsync("/metrics");
         var secondBody = await secondClient.GetStringAsync("/metrics");
 
-        // Same number from both instances is the proof the value is not a field on either host: only the
-        // database holds what both report. SPEC §16.11.
-        Assert.Equal(firstBody, secondBody);
+        // Both hosts read the same rows, so every durable family agrees — a `static` or in-process counter
+        // would make one host's numbers depend on what the other seeded. Queue age is excluded from the
+        // equality because it mixes the scraping host's clock with the table and two skewed clocks would
+        // legitimately differ; it has its own test. SPEC §16.11, AGENTS.md rule 4.
+        var durableFamilies = firstBody
+            .Split('\n')
+            .Where(line => !line.StartsWith("forgefleet_control_plane_queue_age_seconds", StringComparison.Ordinal))
+            .ToArray();
+
+        var durableSecond = secondBody
+            .Split('\n')
+            .Where(line => !line.StartsWith("forgefleet_control_plane_queue_age_seconds", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Equal(durableFamilies, durableSecond);
         Assert.Contains($"forgefleet_control_plane_runs{{state=\"Running\"}} 3", firstBody, StringComparison.Ordinal);
         Assert.Contains($"forgefleet_control_plane_command_deliveries{{delivery_status=\"Delivered\"}} 2", firstBody, StringComparison.Ordinal);
         Assert.Contains("forgefleet_control_plane_events_recorded 5", firstBody, StringComparison.Ordinal);

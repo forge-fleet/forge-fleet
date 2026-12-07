@@ -10,7 +10,8 @@ derivable yet.
 Every number is computed from a durable table on each scrape by
 [`PostgresMetricsStore`](../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs); there is no
 counter object and no in-process cache, so two Control Plane instances against one database return the
-same body (AGENTS.md rule 4). The endpoint is `GET /metrics` in Prometheus text format, rendered by
+same body for every durable family (AGENTS.md rule 4). Queue age is the one exception: it is measured against
+the scraping host's clock, so it is host-relative by design. The endpoint is `GET /metrics` in Prometheus text format, rendered by
 [`PrometheusTextWriter`](../src/ForgeFleet.ControlPlane/Observability/PrometheusTextWriter.cs).
 
 ### The scrape requires the `metrics` capability
