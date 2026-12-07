@@ -32,9 +32,10 @@ public static class MetricNames
     public const string CleanupStatuses = "forgefleet_control_plane_cleanup_status";
 
     /// <summary>
-    /// Seconds between a run finishing and its cleanup completing, labelled by
-    /// <see cref="ObservabilityAttributes.RunId"/>. Emitted only for a run whose cleanup did complete, so a
-    /// missing series means "not measured yet", never <c>0</c>. SPEC §19.2, LC-13.
+    /// Seconds between a run finishing and its cleanup completing, as a cumulative histogram bucketed by
+    /// <c>le</c>. Only a run whose cleanup completed is counted, so a scrape with no bucket means "not
+    /// measured yet", never <c>0</c>. It is bucketed rather than labelled by run id because <c>agent_runs</c>
+    /// is never deleted and a per-run series would grow without bound. SPEC §19.2, LC-13, ADR-0037.
     /// </summary>
     public const string CleanupLag = "forgefleet_control_plane_cleanup_lag_seconds";
 

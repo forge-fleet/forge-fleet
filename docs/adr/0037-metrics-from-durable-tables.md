@@ -24,10 +24,12 @@ Two constraints shape how they are produced:
 
 ## Decision
 
-### Every metric is a `GROUP BY` over a durable table, read per scrape
+### Every metric is counted in the database over a durable table, read per scrape
 
 [`PostgresMetricsStore`](../../src/ForgeFleet.ControlPlane/Observability/PostgresMetricsStore.cs) computes
-each family on every `GET /metrics` from `agent_runs`, `command_deliveries`, `leases`, and `agent_events`.
+each family on every `GET /metrics` from `commands`, `command_deliveries`, `agent_runs`, `leases`, and
+`agent_events`, using `GROUP BY` or a `LongCount` over a predicate so no table that is never deleted is
+materialised into memory on a token-less endpoint.
 Nothing is incremented in-process, so a restart, a second instance, or a rolled-back transaction changes
 nothing about the next scrape — and
 [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) reads the same
@@ -50,10 +52,11 @@ column would duplicate a fact the row already carries.
 ### A delivery gauge counts commands, not rows
 
 `command_deliveries` is keyed `(CommandId, LeaseEpoch)`, so one command handed over in two epochs has two
-rows. The metric takes each command's latest epoch and groups by that status — the "latest grant describes
-the command now" rule the command list already follows ([ADR-0036](0036-command-list-delivery-status.md)).
-Counting rows would double a redelivered command and keep an earlier epoch's `Failed` after a later epoch
-reached `Applied`.
+rows — and a command not yet pulled has no row at all. The metric starts from the command table and takes
+each command's latest epoch, falling back to the command row's own status when no delivery row exists: the
+effective-status rule the command list already follows ([ADR-0036](0036-command-list-delivery-status.md)).
+Counting delivery rows would omit every unpulled command (so `Accepted` would be structurally `0`), double a
+redelivered command, and keep an earlier epoch's `Failed` after a later epoch reached `Applied`.
 
 ### Cleanup lag is a bounded histogram, not a per-run series
 
@@ -109,8 +112,8 @@ with nowhere to send spans.
 ## Verification
 
 [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) proves two
-instances agree, that a lease expiry and a release occupy distinct series, that a command delivered in two
-epochs counts once at its latest status, that a run whose cleanup never finished lands in no lag bucket while
+instances agree, that a lease expiry and a release occupy distinct series, that a command with no delivery
+row counts at its submit status and a command delivered in two epochs counts once at its latest status, that a run whose cleanup never finished lands in no lag bucket while
 a completed one is measured, and that an unfinished reclaim stays out of the `Succeeded` bucket.
 [ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs)
 asserts a real host's request span carries `trace.id`, `run.id`, and `attempt.id`.

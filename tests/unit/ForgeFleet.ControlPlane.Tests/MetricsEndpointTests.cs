@@ -60,6 +60,22 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task CommandDeliveries_CountACommandWithNoDeliveryRow_AtItsSubmitStatus()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        // A command accepted and not yet pulled has no delivery row at all; reading command_deliveries alone
+        // would omit it and the Accepted series would be structurally 0. SPEC §12.3, ADR-0036.
+        await SeedUndeliveredCommandsAsync(fixture);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        Assert.Contains("forgefleet_control_plane_command_deliveries{delivery_status=\"Accepted\"} 2", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_command_deliveries{delivery_status=\"Rejected\"} 1", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task LeaseEnds_DistinguishAnExpiryFromARelease()
     {
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);
@@ -169,6 +185,37 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
         }
 
         await db.SaveChangesAsync();
+    }
+
+    private static async Task SeedUndeliveredCommandsAsync(PostgresFixture fixture)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(db);
+
+        db.AgentRuns.Add(AgentRunRecord.FromDomain(Run(1, projectId, AgentRunState.Running)));
+
+        // Two commands persisted and never handed over, plus one refused at submit. None has a delivery row.
+        db.Commands.AddRange(
+            Command(sequence: 1, CommandDeliveryStatus.Accepted, rejected: false),
+            Command(sequence: 2, CommandDeliveryStatus.Accepted, rejected: false),
+            Command(sequence: 3, CommandDeliveryStatus.Rejected, rejected: true));
+
+        await db.SaveChangesAsync();
+
+        static CommandRecord Command(long sequence, CommandDeliveryStatus status, bool rejected) => new()
+        {
+            RunId = 1,
+            Sequence = sequence,
+            IdempotencyKey = $"key-{sequence.ToString(CultureInfo.InvariantCulture)}",
+            Type = AgentCommandType.Steer,
+            ActorId = "operator-test",
+            Mode = Contracts.Lifecycle.DeliveryMode.Immediate,
+            Status = status,
+            Rejected = rejected,
+            RejectionReason = rejected ? Contracts.Lifecycle.CommandRejectionReason.NotImplemented : null,
+            CreatedAt = Now,
+            ExpiresAt = Now.AddMinutes(15),
+        };
     }
 
     private static async Task SeedDeliveryEpochsAsync(
