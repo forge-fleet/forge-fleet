@@ -174,9 +174,12 @@ A pass is: a `200` with the provider's own body, and `Provider:ApiKey` appearing
 body, the response headers, or the process log. **This was not executed in this session; treat the
 gate as verified for policy and unverified for the real provider until it is.**
 
-**Open.** Streaming, provider-specific usage accounting, and Copilot CLI's exact BYOK
-authentication flow remain open per [§15](../SPEC.md#15-llm-gateway-and-budget-accounting) and
-[ADR-0006](adr/README.md).
+**Open.** Provider-specific usage accounting and Copilot CLI's exact BYOK authentication flow
+remain open per [§15](../SPEC.md#15-llm-gateway-and-budget-accounting) and
+[ADR-0006](adr/README.md). Streaming is now forwarded and metered — a `stream: true` request is an
+event stream that settles on the provider's reported usage and charges its reservation when the
+stream breaks ([ADR-0038](adr/0038-gateway-streams-and-charges-a-broken-stream.md)) — but tool-call
+fidelity through the stream against a real provider is still unverified.
 
 ## Gate 2 — GitHub App installation token
 

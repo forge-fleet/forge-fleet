@@ -72,12 +72,52 @@ internal sealed class RequestScope : IAsyncDisposable
     }
 
     /// <summary>
-    /// Marks the claim's budget as settled with observed usage. The caller has already reconciled
-    /// the ledger, so disposal must not charge or release the reservation again.
+    /// Applies one budget outcome to the claim's ledger and records the metered outcome in one step,
+    /// releasing the claim. Every terminal path — a completed answer, a provider failure, a client
+    /// disconnect, or a truncated stream — is the same shape, so no path can release a reservation
+    /// that the provider may have billed, and no path can settle twice. SPEC §15.2, LLM-03,
+    /// LLM-04, ADR-0016.
     /// </summary>
-    internal void MarkOutcomeRecorded()
+    /// <param name="outcome">How the request ended, and the usage the provider reported for it.</param>
+    /// <param name="recordedAt">
+    /// The instant the outcome was observed. Supplied by the caller rather than read from a wall
+    /// clock here so the metered time agrees with the same <see cref="TimeProvider"/> the lease and
+    /// budget use, and a test clock yields a deterministic record.
+    /// </param>
+    internal async Task CompleteAsync(RequestOutcome outcome, DateTimeOffset recordedAt)
     {
+        // The store owns which counters move: settle reconciles the reservation against the report,
+        // charge spends it. The scope never re-derives either rule. SPEC §15.2, ADR-0016.
+        if (outcome is RequestOutcome.Settled settled)
+        {
+            await _grants
+                .SettleAsync(
+                    Request.TokenHash,
+                    Request.ClaimId,
+                    settled.ActualInputTokens,
+                    settled.ActualOutputTokens,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            await _grants
+                .ChargeReservedAsync(Request.TokenHash, Request.ClaimId, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
         OutcomeRecorded = true;
+
+        await _usage
+            .RecordAsync(
+                Request.Context.ToRecord(
+                    outcome.Status,
+                    outcome.InputTokens,
+                    outcome.OutputTokens,
+                    outcome.UsageEstimated,
+                    recordedAt),
+                CancellationToken.None)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -88,29 +128,8 @@ internal sealed class RequestScope : IAsyncDisposable
     /// estimate plus the output cap is the known worst case, whereas unknown means the provider said
     /// nothing. SPEC LLM-03, LLM-04, ADR-0016.
     /// </summary>
-    /// <param name="recordedAt">
-    /// The instant the outcome was observed. Supplied by the caller rather than read from a wall
-    /// clock here so the metered time agrees with the same <see cref="TimeProvider"/> the lease and
-    /// budget use, and a test clock yields a deterministic record.
-    /// </param>
-    internal async Task ChargeReservedAsync(ModelRequestStatus status, DateTimeOffset recordedAt)
-    {
-        await _grants
-            .ChargeReservedAsync(Request.TokenHash, Request.ClaimId, CancellationToken.None)
-            .ConfigureAwait(false);
-        OutcomeRecorded = true;
-
-        await _usage
-            .RecordAsync(
-                Request.Context.ToRecord(
-                    status,
-                    Request.ReservedInputTokens,
-                    Request.ReservedOutputTokens,
-                    usageEstimated: true,
-                    recordedAt),
-                CancellationToken.None)
-            .ConfigureAwait(false);
-    }
+    internal Task ChargeReservedAsync(ModelRequestStatus status, DateTimeOffset recordedAt) =>
+        CompleteAsync(RequestOutcome.Charge(Request, status), recordedAt);
 
     public async ValueTask DisposeAsync()
     {
