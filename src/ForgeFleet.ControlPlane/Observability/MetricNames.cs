@@ -12,7 +12,11 @@ public static class MetricNames
     /// <summary>Runs currently in each state of SPEC §11.2, labelled by <see cref="ObservabilityAttributes.State"/>.</summary>
     public const string Runs = "forgefleet_control_plane_runs";
 
-    /// <summary>Commands by their latest delivery status, labelled by <see cref="ObservabilityAttributes.DeliveryStatus"/>.</summary>
+    /// <summary>
+    /// Commands by their latest-epoch delivery status, labelled by
+    /// <see cref="ObservabilityAttributes.DeliveryStatus"/>. Counts commands, not delivery rows: a command
+    /// handed over in two epochs is one series, at the latest epoch's status. SPEC §12.3, ADR-0036.
+    /// </summary>
     public const string CommandDeliveries = "forgefleet_control_plane_command_deliveries";
 
     /// <summary>

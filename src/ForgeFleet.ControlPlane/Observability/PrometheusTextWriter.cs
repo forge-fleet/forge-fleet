@@ -27,7 +27,8 @@ public static class PrometheusTextWriter
 
             foreach (var sample in family.Samples)
             {
-                builder.Append(family.Name);
+                // A histogram series carries a suffix (_bucket/_sum/_count); the TYPE line names the base.
+                builder.Append(family.Name).Append(sample.Suffix);
                 AppendLabels(builder, sample.Labels);
                 builder.Append(' ').AppendLine(sample.Value.ToString("G", CultureInfo.InvariantCulture));
             }
@@ -40,6 +41,7 @@ public static class PrometheusTextWriter
     {
         MetricType.Gauge => "gauge",
         MetricType.Counter => "counter",
+        MetricType.Histogram => "histogram",
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unhandled metric type."),
     };
 

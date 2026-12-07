@@ -21,6 +21,7 @@ public sealed class CleanupAndLeaseTelemetryTests
 
         Assert.Equal(completed, run.CleanupCompletedAt);
         Assert.Equal(TimeSpan.FromMinutes(3), run.CleanupLag);
+        Assert.Equal(TimeSpan.FromMinutes(3), AgentRun.CleanupLagBetween(run.FinishedAt, run.CleanupCompletedAt));
     }
 
     [Fact]
@@ -60,6 +61,12 @@ public sealed class CleanupAndLeaseTelemetryTests
         Assert.Equal(LeaseEndReasons.Expired, LeaseEndReasons.Of(expired));
         Assert.Equal(LeaseEndReasons.Released, LeaseEndReasons.Of(released));
         Assert.Null(LeaseEndReasons.Of(live));
+
+        // The metric projects the columns rather than materialising a Lease, so the same rule must be
+        // reachable from the two values. ADR-0037.
+        Assert.Equal(LeaseEndReasons.Expired, LeaseEndReasons.FromTimestamps(expiresAt, expiresAt));
+        Assert.Equal(LeaseEndReasons.Released, LeaseEndReasons.FromTimestamps(Now.AddSeconds(30), expiresAt));
+        Assert.Null(LeaseEndReasons.FromTimestamps(null, expiresAt));
     }
 
     private static AgentRun FinishedRun()

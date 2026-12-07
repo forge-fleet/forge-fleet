@@ -43,6 +43,23 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task CommandDeliveries_CountCommands_AtTheirLatestEpoch()
+    {
+        using var factory = new ControlPlaneFactory(fixture.ConnectionString);
+        using var client = factory.CreateClient();
+
+        // One command handed over in two epochs: Delivered at epoch 1, then Failed at epoch 2. Counting rows
+        // would report one Delivered and one Failed; counting the latest epoch per command reports only the
+        // current status. SPEC §12.3, ADR-0036.
+        await SeedDeliveryEpochsAsync(fixture, epochs: [(1, CommandDeliveryStatus.Delivered), (2, CommandDeliveryStatus.Failed)]);
+
+        var body = await client.GetStringAsync("/metrics");
+
+        Assert.Contains("forgefleet_control_plane_command_deliveries{delivery_status=\"Delivered\"} 0", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_command_deliveries{delivery_status=\"Failed\"} 1", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task LeaseEnds_DistinguishAnExpiryFromARelease()
     {
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);
@@ -65,19 +82,18 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);
         using var client = factory.CreateClient();
 
-        var unfinishedRunId = await SeedCleanupAsync(fixture, CleanupStatus.InProgress, completedAt: null);
-        var finishedRunId = await SeedCleanupAsync(fixture, CleanupStatus.Succeeded, completedAt: Now.AddMinutes(-4));
+        await SeedCleanupAsync(fixture, CleanupStatus.InProgress, completedAt: null);
+        await SeedCleanupAsync(fixture, CleanupStatus.Succeeded, completedAt: Now.AddMinutes(-4));
 
         var body = await client.GetStringAsync("/metrics");
 
-        // An unfinished reclaim produces no series, so it is never rendered as 0 seconds — which would look
-        // like an instantaneous cleanup. Only the completed run is measured. SPEC §16.11, LC-13.
-        Assert.DoesNotContain($"{{run_id=\"{unfinishedRunId.ToString(CultureInfo.InvariantCulture)}\"}}", body, StringComparison.Ordinal);
-        Assert.Contains(
-            // Finished five minutes before Now, cleanup completed one minute later: a 60-second lag.
-            $"forgefleet_control_plane_cleanup_lag_seconds{{run_id=\"{finishedRunId.ToString(CultureInfo.InvariantCulture)}\"}} 60",
-            body,
-            StringComparison.Ordinal);
+        // Only the completed run is measured: one run in the +Inf bucket, and none below a 60-second bound
+        // because its lag is 60 s. An unfinished reclaim contributes to no bucket, so it is never rendered as
+        // a 0-second lag. SPEC §16.11, LC-13.
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"60\"} 1", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_bucket{le=\"+Inf\"} 1", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_count 1", body, StringComparison.Ordinal);
+        Assert.Contains("forgefleet_control_plane_cleanup_lag_seconds_sum 60", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -148,6 +164,45 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
                 RunId = command.RunId,
                 LeaseEpoch = 1,
                 Status = CommandDeliveryStatus.Delivered,
+                Attempt = 1,
+            });
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task SeedDeliveryEpochsAsync(
+        PostgresFixture fixture,
+        IReadOnlyList<(long Epoch, CommandDeliveryStatus Status)> epochs)
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        var projectId = await TestProjects.SeedAsync(db);
+
+        db.AgentRuns.Add(AgentRunRecord.FromDomain(Run(1, projectId, AgentRunState.Running)));
+
+        var command = new CommandRecord
+        {
+            RunId = 1,
+            Sequence = 1,
+            IdempotencyKey = "key-1",
+            Type = AgentCommandType.Steer,
+            ActorId = "operator-test",
+            Mode = Contracts.Lifecycle.DeliveryMode.Immediate,
+            Status = CommandDeliveryStatus.Accepted,
+            CreatedAt = Now,
+            ExpiresAt = Now.AddMinutes(15),
+        };
+        db.Commands.Add(command);
+        await db.SaveChangesAsync();
+
+        foreach (var (epoch, status) in epochs)
+        {
+            db.CommandDeliveries.Add(new CommandDeliveryRecord
+            {
+                CommandId = command.CommandId,
+                RunId = 1,
+                LeaseEpoch = epoch,
+                Status = status,
                 Attempt = 1,
             });
         }

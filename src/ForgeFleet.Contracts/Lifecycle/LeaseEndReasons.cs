@@ -28,11 +28,21 @@ public static class LeaseEndReasons
     {
         ArgumentNullException.ThrowIfNull(lease);
 
-        if (lease.EndedAt is not { } ended)
+        return FromTimestamps(lease.EndedAt, lease.ExpiresAt);
+    }
+
+    /// <summary>
+    /// The same classification from the two column values, so a caller that projects <c>EndedAt</c> and
+    /// <c>ExpiresAt</c> straight out of a query applies the rule here rather than restating its equality in
+    /// SQL — one copy of the rule, whichever side of the wire it runs on. ADR-0021, ADR-0037.
+    /// </summary>
+    public static string? FromTimestamps(DateTimeOffset? endedAt, DateTimeOffset expiresAt)
+    {
+        if (endedAt is not { } ended)
         {
             return null;
         }
 
-        return ended == lease.ExpiresAt ? Expired : Released;
+        return ended == expiresAt ? Expired : Released;
     }
 }
