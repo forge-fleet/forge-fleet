@@ -287,6 +287,13 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal(padded, body!["instruction"]!.GetValue<string>());
+
+        // Read the stored row too: the response could echo the request without the column holding it.
+        var taskId = body["taskId"]!.GetValue<long>();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var stored = await db.TaskRevisions.SingleAsync(r => r.TaskId == taskId);
+        Assert.Equal(padded, stored.Instruction);
     }
 
     private static long CreateTaskId(JsonObject body) => body["taskId"]!.GetValue<long>();
