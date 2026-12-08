@@ -1,5 +1,4 @@
 using TaskState = ForgeFleet.Contracts.Tasks.TaskState;
-using WorkTask = ForgeFleet.Contracts.Tasks.Task;
 
 namespace ForgeFleet.ControlPlane.Tasks;
 
@@ -15,13 +14,4 @@ public sealed record TaskSummary(
     TaskState State,
     long RequirementsRevision,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt)
-{
-    public static TaskSummary FromDomain(WorkTask task) => new(
-        task.TaskId,
-        task.ProjectId,
-        task.State,
-        task.CurrentRevision.RequirementsRevision,
-        task.CreatedAt,
-        task.UpdatedAt);
-}
+    DateTimeOffset UpdatedAt);

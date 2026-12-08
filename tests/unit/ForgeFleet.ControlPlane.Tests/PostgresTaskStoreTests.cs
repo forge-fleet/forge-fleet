@@ -278,11 +278,9 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
 
         // The list carries the highest revision of each task, not revision 1: a page that showed the
         // original instruction for a revised task would report requirements nobody is working to.
-        var byId = page.Tasks.ToDictionary(t => t.TaskId, t => t.CurrentRevision);
-        Assert.Equal(2, byId[revised.TaskId].RequirementsRevision);
-        Assert.Equal("after revision", byId[revised.TaskId].Instruction);
-        Assert.Equal(1, byId[single.TaskId].RequirementsRevision);
-        Assert.Equal("single revision", byId[single.TaskId].Instruction);
+        var byId = page.Tasks.ToDictionary(t => t.TaskId, t => t.RequirementsRevision);
+        Assert.Equal(2, byId[revised.TaskId]);
+        Assert.Equal(1, byId[single.TaskId]);
     }
 
     [Fact]
@@ -328,18 +326,14 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
 
         public IReadOnlyList<System.Data.Common.DbParameter> TaskListParameters { get; private set; } = [];
 
+        public string? TaskListRevisionSql { get; private set; }
+
         public override InterceptionResult<System.Data.Common.DbDataReader> ReaderExecuting(
             System.Data.Common.DbCommand command,
             CommandEventData eventData,
             InterceptionResult<System.Data.Common.DbDataReader> result)
         {
-            if (command.CommandText.Contains("FROM control_plane.tasks", StringComparison.Ordinal)
-                && !command.CommandText.Contains("task_revisions", StringComparison.Ordinal))
-            {
-                TaskListSql = command.CommandText;
-                TaskListParameters = [.. command.Parameters.Cast<System.Data.Common.DbParameter>()];
-            }
-
+            Capture(command);
             return result;
         }
 
@@ -349,15 +343,44 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
             InterceptionResult<System.Data.Common.DbDataReader> result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("FROM control_plane.tasks", StringComparison.Ordinal)
-                && !command.CommandText.Contains("task_revisions", StringComparison.Ordinal))
+            Capture(command);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Capture(System.Data.Common.DbCommand command)
+        {
+            if (command.CommandText.Contains("task_revisions", StringComparison.Ordinal))
+            {
+                TaskListRevisionSql = command.CommandText;
+                return;
+            }
+
+            if (command.CommandText.Contains("FROM control_plane.tasks", StringComparison.Ordinal))
             {
                 TaskListSql = command.CommandText;
                 TaskListParameters = [.. command.Parameters.Cast<System.Data.Common.DbParameter>()];
             }
-
-            return ValueTask.FromResult(result);
         }
+    }
+
+    [Fact]
+    public async Task The_list_read_does_not_select_the_instruction_column()
+    {
+        await using var seed = await CreateDbContextAsync();
+        var seeder = new PostgresTaskStore(seed);
+        await CreateTaskAsync(seeder, "an instruction that must not be read by a list");
+
+        var interceptor = new CapturingTaskQueryInterceptor();
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions(interceptor));
+        var store = new PostgresTaskStore(db);
+
+        await store.ListAsync(new TaskListQuery(_projectId, AfterTaskId: null, Max: 10), CancellationToken.None);
+
+        Assert.NotNull(interceptor.TaskListRevisionSql);
+        // The revision subquery projects the number, not the row: a list that selected the entity would
+        // move up to 20,000 characters per task for text the response never carries. SPEC §12.3.
+        Assert.DoesNotContain("\"Instruction\"", interceptor.TaskListRevisionSql, StringComparison.Ordinal);
+        Assert.Contains("max(", interceptor.TaskListRevisionSql, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<string> ExplainAsync(string sql, IReadOnlyList<System.Data.Common.DbParameter> parameters)

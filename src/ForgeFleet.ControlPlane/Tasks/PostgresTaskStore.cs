@@ -286,33 +286,40 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
 
         var ids = rows.ConvertAll(r => r.TaskId);
 
-        // One query for the current revision of every task on the page rather than one per row: the page
-        // bound is the caller's, and a per-row read would make the list cost grow with it.
+        // One query for the current revision number of every task on the page rather than one per row: the
+        // page bound is the caller's, and a per-row read would make the list cost grow with it. Selecting
+        // only the number is deliberate — the instruction is the largest column in the schema, and a page of
+        // it is text this read never returns. SPEC §12.3, ADR-0032.
         var revisions = ids.Count == 0
             ? []
             : await db.TaskRevisions
                 .AsNoTracking()
                 .Where(r => ids.Contains(r.TaskId))
                 .GroupBy(r => r.TaskId)
-                .Select(g => g.OrderByDescending(r => r.RequirementsRevision).First())
+                .Select(g => new
+                {
+                    TaskId = g.Key,
+                    RequirementsRevision = g.Max(r => r.RequirementsRevision),
+                })
                 .ToListAsync(cancellationToken);
 
-        var byTask = revisions.ToDictionary(r => r.TaskId, ToRevision);
+        var byTask = revisions.ToDictionary(r => r.TaskId, r => r.RequirementsRevision);
 
-        var page = new List<WorkTask>(rows.Count);
+        var page = new List<TaskSummary>(rows.Count);
         foreach (var row in rows)
         {
             // Every listed task has revision 1 by construction; a row with none is corrupt rather than a
             // task to skip, so it fails loudly instead of vanishing from the list.
-            var current = byTask.TryGetValue(row.TaskId, out var revision)
-                ? revision
-                : throw CorruptTask(row.TaskId);
+            if (!byTask.TryGetValue(row.TaskId, out var revision))
+            {
+                throw CorruptTask(row.TaskId);
+            }
 
-            page.Add(WorkTask.Restore(
+            page.Add(new TaskSummary(
                 row.TaskId,
                 row.ProjectId,
-                current,
                 row.State,
+                revision,
                 row.CreatedAt,
                 row.UpdatedAt));
         }
