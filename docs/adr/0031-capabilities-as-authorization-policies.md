@@ -30,7 +30,8 @@ not for a caller who is not allowed to ask. A missing capability is an authoriza
 ### `UseAuthorization` is enabled and each capability is a named policy
 
 `builder.Services.AddAuthorization` registers one policy per capability — `budget`, `kill`, `steer`, `checkpoint`,
-`finalize` ([`ControlPlaneCapabilities`](../../src/ForgeFleet.ControlPlane/Authorization/ControlPlaneCapabilities.cs)) —
+`finalize`, and (since task intake) `tasks`
+([`ControlPlaneCapabilities`](../../src/ForgeFleet.ControlPlane/Authorization/ControlPlaneCapabilities.cs)) —
 each requiring an authenticated user and a [`CapabilityRequirement`](../../src/ForgeFleet.ControlPlane/Authorization/CapabilityRequirement.cs).
 [`CapabilityAuthorizationHandler`](../../src/ForgeFleet.ControlPlane/Authorization/CapabilityAuthorizationHandler.cs)
 answers it through the existing [`OperatorIdentity.HasCapability`](../../src/ForgeFleet.ControlPlane/OperatorIdentity.cs),
@@ -94,6 +95,10 @@ reserved for a command the Contracts applier rejects. The two ADRs do not both g
   **Superseded in part by [ADR-0033](0033-worker-list-is-a-platform-wide-read.md):** the worker registry read
   (`GET /v1/workers`) is now gated by a `workers` capability. Registration, heartbeat, deregistration, and the
   lease endpoints are still unchanged.
+- **Extended by task intake:** the closed set also carries `tasks`, the authority to create a task and to append
+  a revision that replaces its requirements ([SPEC §11.1](../../SPEC.md#111-task-attempt-workspace)). It is not a
+  command capability and not a platform-wide read like `workers`; both task writes are gated by it, and both
+  write an allow row in the mutation's transaction.
 
 ## Verification
 

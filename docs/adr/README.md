@@ -41,7 +41,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0028](0028-worker-workspace-reconciler.md)                | The Worker provisions the attempt namespace from a fixed template; the Control Plane records | Accepted (PoC)                             |
 | [0029](0029-supervisor-fake-runtime-adapter.md)            | The Supervisor, a fake runtime adapter, and the fenced start report                          | Accepted (PoC)                             |
 | [0030](0030-project-binding-and-scoped-run-reads.md)       | A project is a row with an owner; a run is bound to it and reads are scoped                  | Accepted (PoC)                             |
-| [0031](0031-capabilities-as-authorization-policies.md)     | Capabilities are named authorization policies; a missing one is `403`                        | Accepted (PoC), superseded in part by 0033, 0034 |
+| [0031](0031-capabilities-as-authorization-policies.md)     | Capabilities are named authorization policies; a missing one is `403`                        | Accepted (PoC), extended for `tasks`; superseded in part by 0033, 0034 |
 | [0032](0032-run-list-cursor-paging.md)                     | A run list pages by run-id keyset over a `(ProjectId, RunId)` index                          | Accepted (PoC)                             |
 | [0033](0033-worker-list-is-a-platform-wide-read.md)        | The worker list is a platform-wide read gated by a `workers` capability                      | Accepted (PoC), supersedes 0031 in part    |
 | [0034](0034-durable-audit-trail.md)                        | A durable audit trail: the allow joins the change, the refusal stands alone                  | Accepted (PoC)                             |
