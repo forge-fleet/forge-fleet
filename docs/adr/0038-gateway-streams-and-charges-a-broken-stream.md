@@ -104,6 +104,10 @@ mechanism that ADR anticipated for exactly this case.
   [ADR-0017](0017-lapsed-lease-holds-the-reservation.md); a stream that outlives `LapsedHoldDuration` is
   charged on completion if its row survives, and is otherwise reported through the reservation that was
   already held.
+- A *revoke* does not stop a stream in flight. It withdraws the credential for new calls and leaves a live
+  claim alone ([ADR-0021](0021-lease-lifecycle-and-expiry.md)), so the run-to-completion half of
+  [LLM-04](../../SPEC.md#151-functional-requirements) is unimplemented and [§27](../../SPEC.md#27-contract-status)
+  keeps it `PoC required`. Only a client disconnect closes the upstream request today.
 - Tool-call fidelity beyond forwarding, provider-specific usage extensions, and mid-turn steering remain
   unverified; [§27](../../SPEC.md#27-contract-status) keeps them separate rows.
 

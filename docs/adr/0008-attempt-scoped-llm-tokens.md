@@ -88,9 +88,12 @@ issuer; selecting one remains open under [ADR-0003](0003-development-jwt-authent
   are not implemented.
 - Streaming was not implemented in this PoC: a BYOK client asking for `stream: true` got a single
   JSON body. [ADR-0038](0038-gateway-streams-and-charges-a-broken-stream.md) adds it — the response
-  is an event stream forwarded as the provider sent it, a broken or disconnected stream charges its
-  reservation rather than releasing it ([LLM-04](../../SPEC.md#151-functional-requirements)), and
-  cancellation now really does close the upstream request mid-flight.
+  is an event stream forwarded as the provider sent it, and a broken or disconnected stream charges
+  its reservation rather than releasing it ([LLM-04](../../SPEC.md#151-functional-requirements)).
+  A client disconnect closes the upstream request. Revocation does not: it withdraws the credential
+  for new calls and deliberately leaves a live claim alone, so a revoked attempt's in-flight stream
+  still runs to completion — that half of LLM-04 is not implemented, and [§27](../../SPEC.md#27-contract-status)
+  keeps it `PoC required`.
 - Usage accounting depends on the provider reporting `usage`. When it does not, the reservation is
   held and flagged `UsageEstimated`, so [LLM-03](../../SPEC.md#151-functional-requirements) holds
   conservatively rather than claiming a precise cap.

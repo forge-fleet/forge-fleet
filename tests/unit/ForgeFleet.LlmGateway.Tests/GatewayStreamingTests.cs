@@ -523,6 +523,7 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         Assert.NotNull(session);
         Assert.True(session.Budget.HasUnknownUsage);
         Assert.Equal(1_024, session.Budget.UnknownOutputTokens);
+        Assert.True(session.Budget.UnknownInputTokens > 0);
         Assert.Equal(1, session.Budget.ActualRequests);
         Assert.Equal(0, session.Budget.OutstandingInputReservations);
     }
