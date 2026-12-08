@@ -41,6 +41,32 @@ public sealed class TaskTransitionTests
     public void CanTransition_matches_the_closed_table(TaskState from, TaskState to, bool expected) =>
         Assert.Equal(expected, TaskTransitions.CanTransition(from, to));
 
+    [Theory]
+    [InlineData(TaskState.Done, true)]
+    [InlineData(TaskState.Cancelled, true)]
+    [InlineData(TaskState.Superseded, true)]
+    [InlineData(TaskState.Proposed, false)]
+    [InlineData(TaskState.Ready, false)]
+    [InlineData(TaskState.Running, false)]
+    [InlineData(TaskState.Review, false)]
+    public void IsTerminal_names_exactly_the_three_closed_states(TaskState state, bool expected) =>
+        Assert.Equal(expected, TaskTransitions.IsTerminal(state));
+
+    [Theory]
+    [InlineData(TaskState.Proposed, TaskState.Ready, TaskState.Cancelled, TaskState.Superseded)]
+    [InlineData(TaskState.Ready, TaskState.Running, TaskState.Cancelled, TaskState.Superseded)]
+    [InlineData(TaskState.Running, TaskState.Review, TaskState.Cancelled, TaskState.Superseded)]
+    [InlineData(TaskState.Review, TaskState.Done, TaskState.Ready)]
+    public void AllowedFrom_is_the_table_row_for_the_state(TaskState from, params TaskState[] expected) =>
+        Assert.Equal(expected.ToHashSet(), TaskTransitions.AllowedFrom(from).ToHashSet());
+
+    [Theory]
+    [InlineData(TaskState.Done)]
+    [InlineData(TaskState.Cancelled)]
+    [InlineData(TaskState.Superseded)]
+    public void AllowedFrom_a_terminal_state_is_empty(TaskState terminal) =>
+        Assert.Empty(TaskTransitions.AllowedFrom(terminal));
+
     [Fact]
     public void A_new_task_is_proposed_at_revision_one()
     {
