@@ -92,7 +92,7 @@ public static class TaskListEndpoints
         var response = new TaskPageResponse(
             page.NextTaskId,
             page.HasMore,
-            [.. page.Tasks.Select(TaskSummary.FromDomain)]);
+            [.. page.Tasks]);
 
         return Results.Ok(response);
     }
