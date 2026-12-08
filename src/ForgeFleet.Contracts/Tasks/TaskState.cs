@@ -28,8 +28,9 @@ public enum TaskState
     Cancelled,
 
     /// <summary>
-    /// A revision replaced the task's requirements before completion. Terminal, and distinct from
-    /// <see cref="Cancelled"/> because nobody decided the work should not happen. SPEC §11.1.
+    /// A different work item replaced this task before completion. Terminal, and distinct from
+    /// <see cref="Cancelled"/> because the work is replaced rather than unwanted. An ordinary revision
+    /// append is not supersession: the task keeps its identity and state across revisions. SPEC §11.1.
     /// </summary>
     Superseded,
 }
