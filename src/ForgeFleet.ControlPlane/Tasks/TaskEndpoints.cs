@@ -28,10 +28,16 @@ public static class TaskEndpoints
         // Creation is a named-capability decision, so the policy — not an `if` here — is what refuses a
         // token without it, and the pipeline's refusal is what the audit handler records. SPEC §9.1,
         // ADR-0031, ADR-0034.
+        // Creating a task and replacing its requirements are both "hand the platform an instruction",
+        // so one capability gates both. Gating creation alone would let a token without it change what
+        // an agent was told while leaving the record of who authorized that change empty. SPEC §9.1,
+        // ADR-0031, ADR-0034.
         endpoints
             .MapPost("/v1/projects/{projectId}/tasks", CreateAsync)
             .RequireAuthorization(ControlPlaneCapabilities.Tasks);
-        endpoints.MapPost("/v1/tasks/{taskId}/revisions", AddRevisionAsync);
+        endpoints
+            .MapPost("/v1/tasks/{taskId}/revisions", AddRevisionAsync)
+            .RequireAuthorization(ControlPlaneCapabilities.Tasks);
         endpoints.MapGet("/v1/tasks/{taskId}", InspectAsync);
         return endpoints;
     }
@@ -118,7 +124,7 @@ public static class TaskEndpoints
         TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
-        if (OperatorIdentity.ActorIdOf(user) is null)
+        if (OperatorIdentity.ActorIdOf(user) is not { } actorId)
         {
             return Unauthenticated("Revising a task needs an authenticated operator identity.");
         }
@@ -167,6 +173,9 @@ public static class TaskEndpoints
                 Branch = branch,
                 CreatedAt = timeProvider.GetUtcNow(),
             },
+            // The same allowance the create path commits, so replacing a task's requirements is
+            // audited with the revision it authorized. LC-08, ADR-0034.
+            new AuditAllowance(actorId, ControlPlaneCapabilities.Tasks),
             cancellationToken);
 
         return task is null

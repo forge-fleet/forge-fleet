@@ -210,6 +210,85 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
         Assert.Equal("original", revision1.Instruction);
     }
 
+    [Fact]
+    public async Task Revising_is_refused_with_403_and_an_audit_row_when_the_capability_is_missing()
+    {
+        var projectId = await CreateProjectAsync();
+        long taskId;
+        using (var factory = FactoryFor(projectId))
+        using (var client = factory.CreateClient())
+        {
+            taskId = await CreateTaskAsync(client, projectId, "original");
+        }
+
+        // A token that can create (it has `tasks`) would still be refused here if the capability were
+        // checked only on creation; this token has none at all, so both routes must refuse it.
+        var withoutTasks = Authorization.ControlPlaneCapabilities.All
+            .Where(c => c != Authorization.ControlPlaneCapabilities.Tasks)
+            .ToList();
+        using var refusedFactory = FactoryFor(projectId, withoutTasks);
+        using var refusedClient = refusedFactory.CreateClient();
+
+        var response = await refusedClient.PostAsync(
+            $"/v1/tasks/{taskId}/revisions",
+            Json(new { instruction = "revised", repositoryUrl = "https://example.test/repo", branch = "feature" }));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("tasks", problem!["capability"]!.GetValue<string>());
+
+        using var scope = refusedFactory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.True(await db.AuditEvents.AnyAsync(e =>
+            e.ProjectId == projectId
+            && e.Capability == Authorization.ControlPlaneCapabilities.Tasks
+            && e.Decision == AuditDecision.Refused));
+
+        // Nothing was written: the task still reads at revision 1.
+        using var verifyFactory = FactoryFor(projectId);
+        using var verifyClient = verifyFactory.CreateClient();
+        var task = await verifyClient.GetFromJsonAsync<JsonObject>($"/v1/tasks/{taskId}");
+        Assert.Equal(1, task!["requirementsRevision"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task A_revision_writes_an_allow_audit_row_in_the_same_commit()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+        var taskId = await CreateTaskAsync(client, projectId, "original");
+
+        var revised = await client.PostAsync(
+            $"/v1/tasks/{taskId}/revisions",
+            Json(new { instruction = "revised", repositoryUrl = "https://example.test/repo", branch = "feature" }));
+        Assert.Equal(HttpStatusCode.OK, revised.StatusCode);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        // Two allows: one from create, one from the revision.
+        var allows = await db.AuditEvents.CountAsync(e =>
+            e.ProjectId == projectId
+            && e.Capability == Authorization.ControlPlaneCapabilities.Tasks
+            && e.Decision == AuditDecision.Allowed);
+        Assert.Equal(2, allows);
+    }
+
+    [Fact]
+    public async Task The_instruction_is_stored_verbatim_including_surrounding_whitespace()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        const string padded = "  keep\nthis  ";
+        var response = await client.PostAsync($"/v1/projects/{projectId}/tasks", Json(Body(instruction: padded)));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(padded, body!["instruction"]!.GetValue<string>());
+    }
+
     private static long CreateTaskId(JsonObject body) => body["taskId"]!.GetValue<long>();
 
     private static async Task<long> CreateTaskAsync(HttpClient client, long projectId, string instruction)
