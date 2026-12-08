@@ -19,6 +19,7 @@ public static class AuditRefusalReason
         ControlPlaneCapabilities.Checkpoint => AuditDecisionReason.CheckpointCapabilityRequired,
         ControlPlaneCapabilities.Finalize => AuditDecisionReason.FinalizeCapabilityRequired,
         ControlPlaneCapabilities.Workers => AuditDecisionReason.WorkersCapabilityRequired,
+        ControlPlaneCapabilities.Tasks => AuditDecisionReason.TasksCapabilityRequired,
         _ => AuditDecisionReason.CapabilityRequired,
     };
 }

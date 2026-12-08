@@ -16,6 +16,8 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     public DbSet<AgentEventRecord> AgentEvents => Set<AgentEventRecord>();
     public DbSet<WorkerRecord> Workers => Set<WorkerRecord>();
     public DbSet<AuditEventRecord> AuditEvents => Set<AuditEventRecord>();
+    public DbSet<TaskRecord> Tasks => Set<TaskRecord>();
+    public DbSet<TaskRevisionRecord> TaskRevisions => Set<TaskRevisionRecord>();
 
     /// <summary>
     /// Schema For this service's tables and its own migration history. Every service owns a
@@ -51,6 +53,49 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // Membership is the owner lookup, so the index serves "which projects does this actor own"
             // without a scan once a person can own more than one. SPEC §9.1, ADR-0030.
             project.HasIndex(p => p.OwnerActorId);
+        });
+
+        modelBuilder.Entity<TaskRecord>(task =>
+        {
+            task.ToTable("tasks");
+            task.HasKey(t => t.TaskId);
+            // An intake API mints the id, so it is an integer key rather than an external text identity.
+            // SPEC §10, §11.1.
+            task.Property(t => t.TaskId).UseIdentityByDefaultColumn();
+            task.Property(t => t.State).HasConversion<string>().HasMaxLength(32);
+            task.Property(t => t.ProjectId).IsRequired();
+
+            // Every operator read filters on the project and lists newest first, so the index is the
+            // project predicate followed by the cursor column in the query's order. SPEC §12.3, ADR-0032.
+            task.HasIndex(t => new { t.ProjectId, t.TaskId });
+
+            task.HasOne<ProjectRecord>()
+                .WithMany()
+                .HasForeignKey(t => t.ProjectId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TaskRevisionRecord>(revision =>
+        {
+            revision.ToTable("task_revisions");
+            // A revision is identified by its task and its number, so the composite key makes
+            // "revision 1 is one row" a database guarantee: revising inserts the next number rather than
+            // overwriting. SPEC §10, §11.1.
+            revision.HasKey(r => new { r.TaskId, r.RequirementsRevision });
+
+            // An instruction is untrusted text of arbitrary length and must not be truncated, so it is an
+            // unbounded column. SPEC §11.4.
+            revision.Property(r => r.Instruction).IsRequired();
+            // The URL and branch are bounded identifiers, so they are bounded columns like every other
+            // identifier this service stores; a value outside the bound is refused at the edge. SPEC §10.
+            revision.Property(r => r.RepositoryUrl).IsRequired().HasMaxLength(MaxIdentifierLength);
+            revision.Property(r => r.Branch).IsRequired().HasMaxLength(MaxIdentifierLength);
+
+            // A revision cannot outlive its task.
+            revision.HasOne<TaskRecord>()
+                .WithMany()
+                .HasForeignKey(r => r.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<AgentRunRecord>(run =>

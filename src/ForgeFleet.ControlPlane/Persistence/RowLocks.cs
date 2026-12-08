@@ -38,6 +38,24 @@ internal static class RowLocks
     }
 
     /// <summary>
+    /// The task's row, locked for the read-modify-write a revision or a transition performs. A revision
+    /// reads the highest number under this lock so two concurrent appends cannot agree on one, and a
+    /// transition judges the edge against the row as it stands rather than a value read before the lock.
+    /// SPEC §11.1.
+    /// </summary>
+    public static async Task<TaskRecord?> LockTaskAsync(
+        ControlPlaneDbContext db,
+        long taskId,
+        CancellationToken cancellationToken)
+    {
+        var rows = await db.Tasks
+            .FromSql($"""SELECT * FROM control_plane.tasks WHERE "TaskId" = {taskId} FOR UPDATE""")
+            .ToListAsync(cancellationToken);
+
+        return rows.Count == 0 ? null : rows[0];
+    }
+
+    /// <summary>
     /// The worker's row, locked for a read-modify-write. Registration decides its write from this read
     /// — including whether a platform <c>Unready</c> verdict stands — so a concurrent writer must not
     /// be able to replace the state between the read and the commit. ADR-0025.

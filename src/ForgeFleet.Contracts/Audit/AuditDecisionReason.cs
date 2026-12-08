@@ -32,4 +32,7 @@ public static class AuditDecisionReason
     public const string CheckpointCapabilityRequired = nameof(CheckpointCapabilityRequired);
     public const string FinalizeCapabilityRequired = nameof(FinalizeCapabilityRequired);
     public const string WorkersCapabilityRequired = nameof(WorkersCapabilityRequired);
+
+    /// <summary>Creating a task, the authority intake requires. SPEC §11.1, ADR-0031.</summary>
+    public const string TasksCapabilityRequired = nameof(TasksCapabilityRequired);
 }

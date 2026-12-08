@@ -39,9 +39,11 @@ actor does not own is refused before any read. A string or GUID id would add a s
 requirement behind it.
 
 `RunId` is the same kind of key and became a database-generated `bigint` in the same migration, for the
-same reason. It is *not* extended to `AttemptId`, `AgentId`, or `TaskId`: those are external identities
-this service does not mint — the Gateway's grant-ledger key, a CRD object name, and a task id — so an
-integer would be a second mapping over a value that already identifies something elsewhere. The rule is
+same reason. It is *not* extended to `AttemptId` or `AgentId`: those are external identities this service
+does not mint — the Gateway's grant-ledger key and a CRD object name — so an integer would be a second
+mapping over a value that already identifies something elsewhere. `TaskId` is a later exception: task
+intake mints it, so it became a `bigint` key of its own ([SPEC §10](../../SPEC.md#10-data-model)); only
+`agent_runs.TaskId` still holds the external text a client supplied until it is migrated. The rule is
 recorded in [SPEC §10](../../SPEC.md#10-data-model) so it is not re-litigated per table.
 
 **Ownership *is* membership for this milestone.** There is no membership table and no role model,
