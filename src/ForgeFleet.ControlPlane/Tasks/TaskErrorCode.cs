@@ -1,5 +1,3 @@
-using ForgeFleet.Contracts.Tasks;
-using WorkTask = ForgeFleet.Contracts.Tasks.Task;
 namespace ForgeFleet.ControlPlane.Tasks;
 
 /// <summary>
