@@ -150,6 +150,55 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Every_read_and_the_append_refuse_a_task_row_with_no_revision()
+    {
+        // Written past the store, because the store cannot produce this state: creation writes revision 1 in
+        // the same transaction. A row that somehow lacks it is corrupt, and every path must agree rather
+        // than answering 404 from one and inventing revision 1 from another. SPEC §11.1, §16.3.
+        long taskId;
+        await using (var seed = await CreateDbContextAsync())
+        {
+            var record = new TaskRecord
+            {
+                ProjectId = _projectId,
+                State = TaskState.Proposed,
+                CreatedAt = Now,
+                UpdatedAt = Now,
+            };
+            seed.Tasks.Add(record);
+            await seed.SaveChangesAsync();
+            taskId = record.TaskId;
+        }
+
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.FindAsync(taskId, _projectId, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.TransitionAsync(taskId, _projectId, TaskState.Ready, Now, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.ListAsync(new TaskListQuery(_projectId, AfterTaskId: null, Max: 10), CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.AddRevisionAsync(
+                new NewTaskRevision
+                {
+                    TaskId = taskId,
+                    ProjectId = _projectId,
+                    Instruction = "would become revision 1",
+                    RepositoryUrl = "https://example.test/repo",
+                    Branch = "main",
+                    CreatedAt = Now,
+                },
+                Allowance,
+                CancellationToken.None));
+
+        // Nothing was written by the append: the corrupt row still has no revision.
+        await using var verify = await CreateDbContextAsync();
+        Assert.Empty(await verify.TaskRevisions.Where(r => r.TaskId == taskId).ToListAsync());
+    }
+
+    [Fact]
     public async Task Find_is_scoped_to_the_project()
     {
         await using var db = await CreateDbContextAsync();
