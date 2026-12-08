@@ -514,7 +514,7 @@ Additional endpoints:
 | ---------------------------------------------- | --------------------------------------------------------- |
 | `POST /v1/projects`                            | Create a project the caller owns; `201`                   |
 | `POST /v1/projects/{projectId}/tasks`          | Create a task with its instruction; `201` in `Proposed`   |
-| `GET /v1/projects/{projectId}/tasks`           | The project's tasks, cursor-paged                         |
+| `GET /v1/projects/{projectId}/tasks`           | The project's tasks as summaries, cursor-paged            |
 | `GET /v1/tasks/{taskId}`                       | One task and its current requirements revision            |
 | `POST /v1/tasks/{taskId}/revisions`            | Append a revision; `200` at the next number               |
 | `POST /v1/agent-runs`                          | Create one run for an attempt; `201`, replay `200`, `409` |

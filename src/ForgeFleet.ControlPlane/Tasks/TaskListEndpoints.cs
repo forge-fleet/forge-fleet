@@ -7,7 +7,8 @@ namespace ForgeFleet.ControlPlane.Tasks;
 
 /// <summary>
 /// The collection read of <c>GET /v1/projects/{projectId}/tasks</c>: a project's tasks, newest first,
-/// paged by a task-id cursor. The path names the project so the read is naturally scoped; a path project
+/// paged by a task-id cursor. Each row is a <see cref="TaskSummary"/>, not a whole task: a page of full
+/// instructions would be megabytes for text an operator reads one task at a time (ADR-0032). The path names the project so the read is naturally scoped; a path project
 /// other than the token's is <c>404</c>. SPEC §12.3, ADR-0032.
 /// </summary>
 public static class TaskListEndpoints
@@ -93,7 +94,7 @@ public static class TaskListEndpoints
         var response = new TaskPageResponse(
             page.NextTaskId,
             page.HasMore,
-            [.. page.Tasks.Select(TaskResponse.FromDomain)]);
+            [.. page.Tasks.Select(TaskSummary.FromDomain)]);
 
         return Results.Ok(response);
     }
