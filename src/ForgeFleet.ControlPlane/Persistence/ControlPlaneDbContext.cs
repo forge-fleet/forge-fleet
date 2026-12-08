@@ -103,8 +103,10 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             run.ToTable("agent_runs");
             run.HasKey(r => r.RunId);
             // A database-generated identity: a run id is ours to mint and only ever compared, so it is a
-            // key rather than a name. AttemptId, AgentId, and TaskId stay text because they are external
-            // identities this service does not mint (SPEC §10, ADR-0030).
+            // key rather than a name. AttemptId and AgentId stay text because they are external identities
+            // this service does not mint. TaskId is a minted key since intake (SPEC §10, ADR-0030); this
+            // column still holds the client-supplied text a run was created with until a follow-up migration
+            // moves it to the key, so it is not a rule that TaskId must stay text.
             run.Property(r => r.RunId).UseIdentityByDefaultColumn();
             run.Property(r => r.State).HasConversion<string>().HasMaxLength(32);
             run.Property(r => r.Outcome).HasConversion<string>().HasMaxLength(32);
