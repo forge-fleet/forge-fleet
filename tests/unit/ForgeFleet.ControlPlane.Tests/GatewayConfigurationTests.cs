@@ -6,6 +6,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// the silent degradation SPEC §19 rules out. The check is eager, in host construction, so it runs
 /// before any request. SPEC §19.
 /// </summary>
+[Collection(StartupValidationCollection.Name)]
 public sealed class GatewayConfigurationTests
 {
     // This class builds hosts only to prove startup validation fails, and never opens a connection (the
