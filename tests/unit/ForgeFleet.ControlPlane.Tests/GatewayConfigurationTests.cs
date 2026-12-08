@@ -35,7 +35,11 @@ public sealed class GatewayConfigurationTests
         // runs during host construction; going through `CreateClient` adds the HTTP server to the path and
         // makes a server problem look like a validation failure.
         var exception = Assert.ThrowsAny<Exception>(() => _ = factory.Services);
-        Assert.Contains("LlmGateway:OperatorToken", Flatten(exception), StringComparison.Ordinal);
+        // Assert.True rather than Assert.Contains so a failure prints the whole chain: Assert.Contains
+        // truncates the actual value, which hides which object a startup failure mentions.
+        Assert.True(
+            Flatten(exception).Contains("LlmGateway:OperatorToken", StringComparison.Ordinal),
+            Flatten(exception));
     }
 
     [Fact]
@@ -52,7 +56,9 @@ public sealed class GatewayConfigurationTests
             scoping: ProjectScopingOptions.NoClaim);
 
         var exception = Assert.ThrowsAny<Exception>(() => _ = factory.Services);
-        Assert.Contains("absolute LlmGateway:BaseUrl", Flatten(exception), StringComparison.Ordinal);
+        Assert.True(
+            Flatten(exception).Contains("absolute LlmGateway:BaseUrl", StringComparison.Ordinal),
+            Flatten(exception));
     }
 
     private static string Flatten(Exception exception)
