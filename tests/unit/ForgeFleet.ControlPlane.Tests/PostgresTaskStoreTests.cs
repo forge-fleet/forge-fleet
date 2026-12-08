@@ -1,6 +1,7 @@
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Tasks;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TaskRevision = ForgeFleet.Contracts.Tasks.TaskRevision;
 using TaskState = ForgeFleet.Contracts.Tasks.TaskState;
 using WorkTask = ForgeFleet.Contracts.Tasks.Task;
@@ -283,6 +284,108 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
         Assert.Equal("after revision", byId[revised.TaskId].Instruction);
         Assert.Equal(1, byId[single.TaskId].RequirementsRevision);
         Assert.Equal("single revision", byId[single.TaskId].Instruction);
+    }
+
+    [Fact]
+    public async Task The_list_query_uses_the_project_task_index_and_does_not_scan_the_table()
+    {
+        await using (var seed = await CreateDbContextAsync())
+        {
+            // Created through the store rather than inserted, so each row has the revision 1 the list
+            // projects; a task without one is corrupt and the store refuses to list it.
+            var seeder = new PostgresTaskStore(seed);
+            for (var i = 0; i < 60; i++)
+            {
+                await CreateTaskAsync(seeder, $"task {i}");
+            }
+        }
+
+        var interceptor = new CapturingTaskQueryInterceptor();
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions(interceptor));
+        var store = new PostgresTaskStore(db);
+
+        var page = await store.ListAsync(new TaskListQuery(_projectId, AfterTaskId: null, Max: 50), CancellationToken.None);
+        Assert.Equal(50, page.Tasks.Count);
+
+        // The page query, not the revision lookup that follows it: the interceptor records both.
+        Assert.NotNull(interceptor.TaskListSql);
+
+        // Explain the exact SQL the list sent, with its own parameters, so the plan is the one paging would
+        // get. A sequential scan is the failure this guards against: the composite index exists precisely so
+        // paging neither sorts nor scans. SPEC §12.3, ADR-0032.
+        var plan = await ExplainAsync(interceptor.TaskListSql, interceptor.TaskListParameters);
+
+        Assert.Contains("IX_tasks_ProjectId_TaskId", plan, StringComparison.Ordinal);
+        Assert.DoesNotContain("Seq Scan on tasks", plan, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Records the command that selects from <c>control_plane.tasks</c>, ignoring the revision lookup
+    /// <see cref="PostgresTaskStore.ListAsync"/> runs after it, so the explained SQL is the page query.
+    /// </summary>
+    private sealed class CapturingTaskQueryInterceptor : DbCommandInterceptor
+    {
+        public string? TaskListSql { get; private set; }
+
+        public IReadOnlyList<System.Data.Common.DbParameter> TaskListParameters { get; private set; } = [];
+
+        public override InterceptionResult<System.Data.Common.DbDataReader> ReaderExecuting(
+            System.Data.Common.DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<System.Data.Common.DbDataReader> result)
+        {
+            if (command.CommandText.Contains("FROM control_plane.tasks", StringComparison.Ordinal)
+                && !command.CommandText.Contains("task_revisions", StringComparison.Ordinal))
+            {
+                TaskListSql = command.CommandText;
+                TaskListParameters = [.. command.Parameters.Cast<System.Data.Common.DbParameter>()];
+            }
+
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM control_plane.tasks", StringComparison.Ordinal)
+                && !command.CommandText.Contains("task_revisions", StringComparison.Ordinal))
+            {
+                TaskListSql = command.CommandText;
+                TaskListParameters = [.. command.Parameters.Cast<System.Data.Common.DbParameter>()];
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private async Task<string> ExplainAsync(string sql, IReadOnlyList<System.Data.Common.DbParameter> parameters)
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) {sql}";
+        foreach (var parameter in parameters)
+        {
+            // A captured parameter belongs to a disposed command; clone it onto this one by value.
+            var clone = command.CreateParameter();
+            clone.ParameterName = parameter.ParameterName;
+            clone.Value = parameter.Value;
+            clone.DbType = parameter.DbType;
+            command.Parameters.Add(clone);
+        }
+
+        var lines = new System.Text.StringBuilder();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            lines.AppendLine(reader.GetString(0));
+        }
+
+        return lines.ToString();
     }
 
     [Fact]

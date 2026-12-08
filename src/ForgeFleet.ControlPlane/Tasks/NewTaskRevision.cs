@@ -1,11 +1,9 @@
-using ForgeFleet.Contracts.Tasks;
-using WorkTask = ForgeFleet.Contracts.Tasks.Task;
 namespace ForgeFleet.ControlPlane.Tasks;
 
 /// <summary>
-/// A revision to append to an existing task. It carries no task id of its own and does not accept a
-/// revision number: the store assigns the next one, so a revision can never overwrite another.
-/// SPEC §11.1.
+/// A revision to append to an existing task. It names the task it extends but carries no revision
+/// number: the store assigns the next one under the task's row lock, so a revision can never overwrite
+/// another. SPEC §11.1.
 /// </summary>
 public sealed record NewTaskRevision
 {

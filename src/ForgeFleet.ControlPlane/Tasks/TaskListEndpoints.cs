@@ -1,8 +1,6 @@
 using System.Security.Claims;
-using ForgeFleet.Contracts.Tasks;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.AspNetCore.Mvc;
-using WorkTask = ForgeFleet.Contracts.Tasks.Task;
 namespace ForgeFleet.ControlPlane.Tasks;
 
 /// <summary>
