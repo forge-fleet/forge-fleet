@@ -511,9 +511,8 @@ public sealed class GatewayService(
     /// Validates the body and overwrites the fields the Gateway owns. The caller's model is
     /// checked against the grant, then replaced by the same value; the output cap is replaced
     /// by the clamped value so a caller cannot ask for unlimited generation. The stream flag is
-    /// read and then removed: the transport choice belongs to the Gateway, which uses it to pick
-    /// the provider call, and leaving it in the body would let a caller disagree with it.
-    /// SPEC LLM-02, LLM-04.
+    /// read, validated, and rewritten with the value the Gateway acts on, so the body it forwards
+    /// cannot disagree with the transport it chose. SPEC LLM-02, LLM-04.
     /// </summary>
     private bool TryPrepareRequest(
         string requestBody,

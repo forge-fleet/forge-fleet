@@ -18,7 +18,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | 0005                                                       | Policy ownership (versioned Control Plane policy → K3s)                                      | Pending                                    |
 | 0006                                                       | Copilot runtime adapter: SDK vs CLI-only, and the wire API through the Gateway               | Unblocked; open                            |
 | [0007](0007-command-application-layer.md)                  | Command application as one Contracts function                                                | Accepted                                   |
-| [0008](0008-attempt-scoped-llm-tokens.md)                  | Attempt-scoped LLM tokens; provider key confined to one client                               | Accepted (PoC)                             |
+| [0008](0008-attempt-scoped-llm-tokens.md)                  | Attempt-scoped LLM tokens; provider key confined to one client                               | Accepted (PoC), extended by 0038           |
 | [0009](0009-buildkit-sandbox-profile.md)                   | BuildKit sandbox profile for untrusted project builds                                        | Accepted (PoC)                             |
 | [0010](0010-github-app-installation-tokens.md)             | GitHub App installation tokens, minted outside the agent                                     | Accepted (PoC)                             |
 | [0011](0011-stateless-services-and-grant-persistence.md)   | Stateless services; grant and budget state in PostgreSQL                                     | Accepted                                   |
