@@ -102,7 +102,6 @@ public static class TaskEndpoints
                 RepositoryUrl = repositoryUrl,
                 Branch = branch,
                 CreatedAt = timeProvider.GetUtcNow(),
-                ActorId = actorId,
             },
             allowance,
             cancellationToken);

@@ -18,7 +18,4 @@ public sealed record NewTask
     public required string Branch { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
-
-    /// <summary>Audit only. The authenticated actor the allow is recorded for. SPEC §9.1.</summary>
-    public required string ActorId { get; init; }
 }

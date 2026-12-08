@@ -177,8 +177,8 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
         var current = await LoadCurrentRevisionAsync(taskId, cancellationToken);
         if (current is null)
         {
-            // A task row without a revision is corrupt: creation writes revision 1 in the same transaction.
-            throw new InvalidOperationException($"Task '{taskId}' has no requirements revision.");
+            // Creation writes revision 1 in the same transaction, so a row without one is corrupt.
+            throw CorruptTask(taskId);
         }
 
         // The move is composed through the domain gate rather than re-derived here, exactly as
@@ -233,16 +233,25 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
         }
 
         var current = await LoadCurrentRevisionAsync(taskId, cancellationToken);
-        return current is null
-            ? null
-            : WorkTask.Restore(
-                record.TaskId,
-                record.ProjectId,
-                current,
-                record.State,
-                record.CreatedAt,
-                record.UpdatedAt);
+        if (current is null)
+        {
+            // A task row without a revision is corrupt, and it is corrupt in every read: returning null
+            // here would answer 404 for a row that exists, which is the silent substitution SPEC §16.3
+            // forbids and tells the caller the wrong thing. The same state fails loudly everywhere.
+            throw CorruptTask(taskId);
+        }
+
+        return WorkTask.Restore(
+            record.TaskId,
+            record.ProjectId,
+            current,
+            record.State,
+            record.CreatedAt,
+            record.UpdatedAt);
     }
+
+    private static InvalidOperationException CorruptTask(long taskId) =>
+        new($"Task '{taskId}' has no requirements revision.");
 
     /// <summary>
     /// Keyset-paged, project-scoped list, newest first. The predicate and the ordering are the composite
@@ -297,7 +306,7 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
             // task to skip, so it fails loudly instead of vanishing from the list.
             var current = byTask.TryGetValue(row.TaskId, out var revision)
                 ? revision
-                : throw new InvalidOperationException($"Task '{row.TaskId}' has no requirements revision.");
+                : throw CorruptTask(row.TaskId);
 
             page.Add(WorkTask.Restore(
                 row.TaskId,

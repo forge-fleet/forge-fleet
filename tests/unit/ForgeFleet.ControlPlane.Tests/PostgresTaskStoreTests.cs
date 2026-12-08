@@ -43,7 +43,6 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
                 RepositoryUrl = "https://example.test/repo",
                 Branch = "main",
                 CreatedAt = Now,
-                ActorId = Allowance.ActorId,
             },
             Allowance,
             CancellationToken.None);
