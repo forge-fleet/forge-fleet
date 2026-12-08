@@ -5,14 +5,16 @@ namespace ForgeFleet.Contracts.Tasks;
 /// before anything claims an agent for it. SPEC §10, §11.1.
 /// </summary>
 /// <remarks>
-/// The name is unambiguous within <c>ForgeFleet.Contracts.Lifecycle</c>; a host that also needs
-/// <see cref="System.Threading.Tasks.Task"/> aliases this type (<c>using WorkTask = …Task;</c>) rather
-/// than qualifying every use.
+/// The type sits in <c>ForgeFleet.Contracts.Tasks</c> so it does not collide with
+/// <see cref="System.Threading.Tasks.Task"/> for every file that imports <c>ForgeFleet.Contracts.Lifecycle</c>;
+/// a host that needs both aliases this one (<c>using WorkTask = ForgeFleet.Contracts.Tasks.Task;</c>)
+/// rather than qualifying every use.
 /// <para>
 /// <see cref="TaskId"/> is a database-generated identity because this platform mints it — unlike the
 /// external <c>AttemptId</c> and <c>AgentId</c> strings (SPEC §10). <see cref="CurrentRevision"/> is the
 /// highest revision persisted for the task; the revision rows themselves are the immutable history, so
-/// a second revision supersedes the first without mutating it.
+/// a second revision replaces the first as current without mutating it and without changing the task's
+/// state.
 /// </para>
 /// <para>
 /// The state has a private setter and moves only through <see cref="TryTransition"/>, so the closed

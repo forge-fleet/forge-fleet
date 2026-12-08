@@ -373,7 +373,8 @@ shows up as a schema drift, a missing index, or a caller that now depends on a c
   happened. It never returns `AgentRunRecord`, `CommandRecord`, or any other EF class. The row is
   private to the store; an endpoint or a handler that needs a field reads it from the domain value.
 - **Types are the schema contract.** Use `long` for a key this platform mints (`RunId`, `ProjectId`)
-  and `string` for an external identity (`AttemptId`, `AgentId`, `TaskId`); the migration, the EF
+  and `string` for an external identity (`AttemptId`, `AgentId`), with `TaskId` a minted key since
+  intake (`agent_runs.TaskId` is the one remaining text copy, pending its own migration); the migration, the EF
   property, the domain value, and the DTO must all agree. A `string`-typed `long` at one boundary is
   an untested conversion waiting to fail.
 - **Declare the keys and indexes the queries and rules need.** A child that cannot outlive its parent
