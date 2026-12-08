@@ -124,6 +124,23 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Revising_inspecting_and_listing_without_authentication_are_401()
+    {
+        var projectId = await CreateProjectAsync();
+        using var anonymousFactory = new ControlPlaneFactory(
+            fixture.ConnectionString, authenticated: false, scoping: ProjectScopingOptions.For(projectId, Owner));
+        using var anonymous = anonymousFactory.CreateClient();
+
+        Assert.Equal(
+            HttpStatusCode.Unauthorized,
+            (await anonymous.PostAsync(
+                $"/v1/tasks/1/revisions",
+                Json(new { instruction = "x", repositoryUrl = "https://example.test/repo", branch = "main" }))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/v1/tasks/1")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"/v1/projects/{projectId}/tasks")).StatusCode);
+    }
+
+    [Fact]
     public async Task Inspect_returns_the_task_and_a_task_in_another_project_is_404()
     {
         var projectA = await CreateProjectAsync();
@@ -165,6 +182,9 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
         var page = await pageResponse.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Single(page!["tasks"]!.AsArray());
         Assert.Equal(second, page["tasks"]!.AsArray()[0]!["taskId"]!.GetValue<long>());
+        // A list row is the summary, not the whole task: it carries the revision number but no instruction.
+        Assert.Equal(1, page["tasks"]!.AsArray()[0]!["requirementsRevision"]!.GetValue<long>());
+        Assert.False(page["tasks"]!.AsArray()[0]!.AsObject().ContainsKey("instruction"));
         Assert.True(page["hasMore"]!.GetValue<bool>());
         Assert.Equal(second, page["nextTaskId"]!.GetValue<long>());
 

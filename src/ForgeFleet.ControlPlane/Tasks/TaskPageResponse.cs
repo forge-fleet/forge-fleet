@@ -10,4 +10,4 @@ namespace ForgeFleet.ControlPlane.Tasks;
 public sealed record TaskPageResponse(
     long? NextTaskId,
     bool HasMore,
-    IReadOnlyList<TaskResponse> Tasks);
+    IReadOnlyList<TaskSummary> Tasks);

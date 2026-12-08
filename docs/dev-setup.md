@@ -65,15 +65,17 @@ capability a command needs is refused `403` by the authorization policy
 dotnet user-jwts create --name local-operator --audience forgefleet-control-plane \
   --claim project=1 --valid-for 1h \
   --claim capabilities=steer --claim capabilities=checkpoint \
-  --claim capabilities=budget --claim capabilities=finalize --claim capabilities=kill
+  --claim capabilities=budget --claim capabilities=finalize --claim capabilities=kill \
+  --claim capabilities=tasks
 ```
 
-The capabilities are `steer` (also `Pause`, `Resume`, `RequestStatus`), `checkpoint`, `budget`
-(`ExtendBudget`), `finalize` (also `Cancel`), and `kill`. A command type with no policy is refused
-`403`, not allowed by default. A token may also use one space-separated `scope` claim with the same
-names.
+The command capabilities are `steer` (also `Pause`, `Resume`, `RequestStatus`), `checkpoint`, `budget`
+(`ExtendBudget`), `finalize` (also `Cancel`), and `kill`. `tasks` is the write authority for task intake:
+creating a task and appending a revision that replaces its requirements
+([SPEC §11.1](../SPEC.md#111-task-attempt-workspace)). A command type with no policy is refused `403`, not
+allowed by default. A token may also use one space-separated `scope` claim with the same names.
 
-`GET /v1/workers` lists the worker registry and needs a sixth capability, `workers`: a worker belongs to
+`GET /v1/workers` lists the worker registry and needs its own platform-wide capability, `workers`: a worker belongs to
 no project, so reading the fleet is a platform-wide read rather than something a project-scoped operator
 token implies ([ADR-0033](adr/0033-worker-list-is-a-platform-wide-read.md)). Mint a token with it to use
 the list:

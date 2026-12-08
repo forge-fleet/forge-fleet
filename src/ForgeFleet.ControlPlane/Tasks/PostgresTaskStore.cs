@@ -3,7 +3,6 @@ using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 using TaskRevision = ForgeFleet.Contracts.Tasks.TaskRevision;
 using TaskState = ForgeFleet.Contracts.Tasks.TaskState;
-using TaskTransitions = ForgeFleet.Contracts.Tasks.TaskTransitions;
 using WorkTask = ForgeFleet.Contracts.Tasks.Task;
 namespace ForgeFleet.ControlPlane.Tasks;
 
@@ -14,8 +13,8 @@ namespace ForgeFleet.ControlPlane.Tasks;
 /// </summary>
 /// <remarks>
 /// The store owns the state machine, not the endpoint: a transition is judged by
-/// <see cref="TaskTransitions"/> inside the transaction that writes it, so no caller can persist an edge
-/// SPEC §11.1 does not permit by forgetting an <c>if</c>.
+/// <see cref="ForgeFleet.Contracts.Tasks.Task.TryTransition"/> inside the transaction that writes it, so
+/// no caller can persist an edge SPEC §11.1 does not permit by forgetting an <c>if</c>.
 /// </remarks>
 public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
 {
@@ -175,19 +174,6 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
             return new TaskTransitionResult.NotFound();
         }
 
-        // Legality is the closed table's answer, applied to the row as it stands inside the lock, so a
-        // concurrent move cannot be judged against a state that has since changed. SPEC §11.1.
-        if (!TaskTransitions.CanTransition(taskRecord.State, target))
-        {
-            return new TaskTransitionResult.Refused(taskRecord.State, target);
-        }
-
-        taskRecord.State = target;
-        taskRecord.UpdatedAt = now;
-
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
         var current = await LoadCurrentRevisionAsync(taskId, cancellationToken);
         if (current is null)
         {
@@ -195,11 +181,35 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
             throw new InvalidOperationException($"Task '{taskId}' has no requirements revision.");
         }
 
-        return new TaskTransitionResult.Transitioned(WorkTask.Restore(
+        // The move is composed through the domain gate rather than re-derived here, exactly as
+        // CommandDelivery.TryAdvance is: the store must not restate the closed table, and the decision is
+        // taken against the row as it stands inside the lock so a concurrent move cannot be judged against
+        // a state that has since changed. SPEC §11.1, ADR-0022.
+        var task = WorkTask.Restore(
             taskRecord.TaskId,
             taskRecord.ProjectId,
             current,
             taskRecord.State,
+            taskRecord.CreatedAt,
+            taskRecord.UpdatedAt);
+
+        var from = task.State;
+        if (!task.TryTransition(target, now))
+        {
+            return new TaskTransitionResult.Refused(from, target);
+        }
+
+        taskRecord.State = task.State;
+        taskRecord.UpdatedAt = task.UpdatedAt;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new TaskTransitionResult.Transitioned(WorkTask.Restore(
+            taskRecord.TaskId,
+            taskRecord.ProjectId,
+            current,
+            task.State,
             taskRecord.CreatedAt,
             taskRecord.UpdatedAt));
     }
