@@ -277,6 +277,23 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
             (await otherClient.GetAsync($"/v1/projects/{projectId}/tasks")).StatusCode);
     }
 
+    [Theory]
+    [InlineData("after=0")]
+    [InlineData("max=0")]
+    [InlineData("max=-1")]
+    public async Task List_refuses_a_non_positive_cursor_or_page_size(string query)
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        // A zero or negative cursor is a caller bug, not "start at the newest": accepting it would make an
+        // off-by-one look like a valid request. SPEC §16.3.
+        var response = await client.GetAsync($"/v1/projects/{projectId}/tasks?{query}");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
     [Fact]
     public async Task A_second_revision_is_returned_at_the_next_number_and_leaves_revision_1_alone()
     {
