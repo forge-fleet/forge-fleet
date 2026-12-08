@@ -324,8 +324,11 @@ public sealed class GatewayService(
                 ModelAccessDenial.None,
                 requestId);
         }
-        catch (HttpRequestException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
+            // HttpClient usually wraps a failed body read in HttpRequestException, but not always —
+            // the stream reader can surface an IOException directly. Either way nothing reached the
+            // client yet, so this is a 502 rather than an unhandled 500.
             await scope.ChargeReservedAsync(ModelRequestStatus.ProviderError, Now()).ConfigureAwait(false);
             return GatewayOutcome.Refused(
                 StatusCodes.Status502BadGateway,

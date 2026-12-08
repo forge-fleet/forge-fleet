@@ -217,6 +217,21 @@ public sealed class HttpProviderClientTests
     }
 
     [Fact]
+    public async Task Streaming_ABodyReadThatFailsOnANonStreamedAnswer_IsNotASilentLeak()
+    {
+        // The non-streamed branch reads a whole body; a reset mid-read must surface as an exception the
+        // caller can map, not a 500, and the response must still be disposed.
+        var handler = new FailingBodyHandler();
+
+        // HttpClient wraps a body-read IOException in HttpRequestException, which the Gateway maps to
+        // 502; the point here is that it surfaces at all and that the connection is released.
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => CreateClient(handler, "https://provider.test/v1")
+            .StreamAsync(RequestFor(StreamingBody, stream: true), CancellationToken.None));
+
+        Assert.True(handler.Disposed, "A failed body read leaked the HttpResponseMessage.");
+    }
+
+    [Fact]
     public async Task Streaming_AJsonAnswerIsNotAStream()
     {
         // A provider that ignores `stream` and answers one JSON body has no stream to frame;

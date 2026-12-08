@@ -181,7 +181,7 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
     [Fact]
     public async Task AProviderReadFailureAfterTheStreamCommitted_ChargesAndTruncates()
     {
-        // A truncated or reset body surfaces from HttpClient as HttpIOException (: IOException), not
+        // Reading the streamed body directly surfaces a reset as HttpIOException (: IOException), not
         // HttpRequestException. Before the fix it escaped the handler, so the caller saw 500 and the
         // stream was never aborted.
         using var factory = new GatewayFactory(fixture);
@@ -298,6 +298,33 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         public void Abort()
         {
         }
+    }
+
+    [Fact]
+    public async Task AStreamCallThatFailsToReachTheProvider_IsAnswered502AndCharged()
+    {
+        // The transport failure arrives from IProviderClient.StreamAsync itself, before any event, so
+        // it is the branch that would otherwise escape the handler as a 500.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-transport-failure");
+        factory.Provider.ThrowStream(new HttpRequestException("connection refused"));
+        var sink = new RecordingSink();
+        var service = factory.Services.GetRequiredService<GatewayService>();
+
+        var outcome = await service.HandleAsync(
+            $"Bearer {grant.Token}",
+            StreamingBody(),
+            sink,
+            CancellationToken.None);
+
+        Assert.Equal(502, outcome.StatusCode);
+        Assert.False(sink.Started);
+
+        var session = await factory.Services.GetRequiredService<IGrantStore>()
+            .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
+        Assert.NotNull(session);
+        Assert.Equal(1, session.Budget.ActualRequests);
+        Assert.Equal(0, session.Budget.OutstandingInputReservations);
     }
 
     [Fact]
