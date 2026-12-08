@@ -29,8 +29,10 @@ spends 5–10× the output tokens for the same result.
 4. **Then edit.** Do not return to reading after the first edit unless a test or compiler
    failure points at a specific file. A second reading phase after the first edit is the same
    failure as the first one.
-5. Run `dotnet build ForgeFleet.sln -warnaserror` and the narrowest `dotnet test` filter that
-   covers your change. Fix what you broke; leave unrelated failures alone.
+5. Run `dotnet build ForgeFleet.sln -warnaserror` **and** the narrowest `dotnet test` filter that
+   covers your change, chained with `&&`. Fix what you broke; leave unrelated failures alone.
+   [Proving the change][proving] is the checklist for this step: a branch your test does not reach,
+   or a document still saying the capability is absent, is a defect the reviewer will find.
 6. Report: files changed, the SPEC requirement each change serves, and the exact commands you
    ran with their result. Say plainly if something is unverified. When you open the pull request,
    write its body from [the template](../pull_request_template.md): every criterion mapped to the
@@ -38,6 +40,60 @@ spends 5–10× the output tokens for the same result.
 7. Keep the prose short ([Output][output-rule]). Do not narrate the steps, restate the issue, or
    close with a summary of the summary. Each PR body section is one to three sentences or a bullet
    list; the evidence stays.
+
+## Proving the change, not describing it
+
+Six findings on one PR were two mistakes repeated, so do these as steps before you finish, not as
+advice to keep in mind.
+
+**Sweep the claim.** A change that makes a capability true leaves the repository saying it is untrue
+in places you never opened. `grep -rn "non-streaming\|not implemented\|out of scope" README.md
+AGENTS.md SPEC.md docs/` and read each hit. On one PR the stale claims were in `README.md`,
+`docs/adr/README.md` (prose *and* the status column), the body of the ADR that deferred the work, and
+`docs/m0-poc.md` — one review round each. An ADR you extend gets a status note **and** its index row;
+updating one without the other is itself a finding.
+
+**The test must reach the branch it names.** A test named for a behaviour it does not exercise is
+worse than no test, because the PR body will cite it.
+- A fake must throw what the real dependency throws. `HttpClient` surfaces a body-read failure as
+  `HttpIOException` — an `IOException`, **not** an `HttpRequestException`. A fake throwing the
+  latter left the real branch unexecuted and the claim unproven.
+- A test named `...IsAnswered502...` that asserts `BadRequest` is a finding. Rename it to what it
+  proves, then add the case it was meant to cover.
+- A branch added for an edge (a `200` fallback, an empty stream, a non-boolean input) needs its own
+  test; the happy path does not reach it.
+
+**Every sentence you write is a claim, including comments.** Re-read each comment against the code
+beneath it before the PR. "is read and then removed" sat above a line that reassigned the value; "is
+forwarded" sat above a branch that dropped it. Both were review findings, both free to check.
+
+**No speculative scaffolding.** Add a fake helper, an overload, or a `Pause` hook with the test that
+uses it, never "for later" — unused helpers and a dead duplicate method were both findings.
+
+## Traps these libraries set
+
+- `OperationCanceledException` is a client cancel **only** when the caller's token fired. `HttpClient`'s
+  timeout arrives as an OCE with the token untouched; classify it as a provider failure.
+- A charged request records the reserved bound, so its metered record is `usageEstimated: true` while
+  the ledger counts it as actual. "Estimated" and "unknown" are different fields — check
+  `ModelRequestRecord` and ADR-0016 before setting either.
+- A stream is complete at the provider's terminator. Reading to EOF makes "the socket closed" the
+  completion test, and a keep-alive connection then holds the lease and the reservation until timeout.
+- Read a response body inside `try`/`finally`: a read that throws outside it leaks the pooled connection.
+- Never coerce malformed input to the default. Reading `"stream": "true"` as `false` answers a
+  streaming client with a buffered body — the silent substitution [SPEC §16.3][no-substitution]
+  forbids, and not what the provider would do with the same body. Refuse it.
+
+## Running the gate
+
+- Chain with `&&`, never `;`: `dotnet build … && dotnet test …`. A failed build followed by a test that
+  passed on stale binaries reads as green.
+- `--no-build` after an edit runs the previous binary. Rebuild, or build and test in one command.
+- A test that hangs is a defect in the test. Two 300 s timeouts were one test driving an HTTP abort
+  through `TestServer`, which does not propagate it; drive cancellation at a seam you own and assert
+  your component's reaction.
+- A pre-existing flake in a project you did not touch still fails your PR's required check. Re-run the
+  job, do not weaken the assertion, and say so in the PR.
 
 ## The database is not an afterthought
 
@@ -85,3 +141,5 @@ a migration, or an entity. It is binding, not advice. The three that bite:
 [when-to-write-one]: ../../docs/adr/README.md#when-to-write-one
 [database-rules]: ../../AGENTS.md#working-with-the-database
 [output-rule]: ../../AGENTS.md#output-brief-prose-full-evidence
+[no-substitution]: ../../SPEC.md#163-steering-modes
+[proving]: #proving-the-change-not-describing-it
