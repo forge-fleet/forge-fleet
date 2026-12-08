@@ -34,7 +34,7 @@ copy of admission and metering.
 [`GatewayService.HandleAsync`](../../src/ForgeFleet.LlmGateway/GatewayService.cs) admits the request — token,
 grant, model allowlist, request/concurrency caps, reservation — and only then branches on the caller's
 `stream` flag. A refused request never touches the provider and never writes a byte, so the streaming
-refusal is the same JSON error the non-streaming path returns. The `stream` flag is read from the body and
+refusal is the same JSON error the non-streaming path returns. The `stream` flag is read from the body, refused if it is present and not a boolean, and
 then owned by the Gateway: it is sent upstream as `true` or `false` so the provider cannot disagree with the
 chosen transport, and a provider that ignores it is handled rather than parsed as events.
 

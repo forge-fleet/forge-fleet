@@ -556,12 +556,41 @@ public sealed class GatewayStreamingTests(PostgresGrantFixture fixture) : IAsync
         await factory.Provider.StreamClosed.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
         Assert.Equal(2, sink.WrittenFrames);
 
+        var records = await factory.Services.GetRequiredService<IUsageRecorder>()
+            .ReadAsync("stream-disconnect", CancellationToken.None);
+        // A disconnect is a cancel, not a provider failure: the two are different statuses on a wire
+        // surface LLM-05 names, and only the caller going away explains this ending.
+        Assert.Equal(ModelRequestStatus.Cancelled, Assert.Single(records).Status);
+
         var session = await factory.Services.GetRequiredService<IGrantStore>()
             .FindAsync(AttemptToken.Hash(grant.Token), CancellationToken.None);
         Assert.NotNull(session);
         Assert.Equal(1, session.Budget.ActualRequests);
         Assert.Equal(1_024, session.Budget.ActualOutputTokens);
         Assert.Equal(0, session.Budget.OutstandingInputReservations);
+    }
+
+    [Theory]
+    [InlineData("\"true\"")]
+    [InlineData("1")]
+    public async Task AMalformedStreamFlag_IsRefusedRatherThanAnsweredAsJson(string rawStream)
+    {
+        // SPEC §16.3: an unsupported request is an explicit error, never a quiet downgrade. Reading a
+        // non-boolean `stream` as false would answer a streaming client with a buffered body.
+        using var factory = new GatewayFactory(fixture);
+        var grant = await factory.MintAsync(attemptId: "stream-malformed-flag");
+        using var agent = factory.CreateAgentClient(grant.Token);
+
+        var body = $$"""
+            {"model":"deepseek-v4.1-flash:cloud","stream":{{rawStream}},"messages":[{"role":"user","content":"ping"}]}
+            """;
+        using var content = new StringContent(body, Encoding.UTF8, "application/json");
+
+        using var response = await agent.PostAsync("/v1/chat/completions", content);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(factory.Provider.StreamCalls);
+        Assert.Empty(factory.Provider.Calls);
     }
 
     private static string StreamingBody() =>

@@ -511,8 +511,8 @@ public sealed class GatewayService(
     /// Validates the body and overwrites the fields the Gateway owns. The caller's model is
     /// checked against the grant, then replaced by the same value; the output cap is replaced
     /// by the clamped value so a caller cannot ask for unlimited generation. The stream flag is
-    /// read, validated, and rewritten with the value the Gateway acts on, so the body it forwards
-    /// cannot disagree with the transport it chose. SPEC LLM-02, LLM-04.
+    /// read, refused if it is not a boolean, and rewritten with the value the Gateway acts on, so the
+    /// body it forwards cannot disagree with the transport it chose. SPEC LLM-02, LLM-04, §16.3.
     /// </summary>
     private bool TryPrepareRequest(
         string requestBody,
@@ -563,9 +563,20 @@ public sealed class GatewayService(
             requestedMax ?? Policy.DefaultMaxOutputTokens,
             Policy.MaxOutputTokensPerRequest);
 
-        stream = root["stream"] is JsonValue streamValue
-            && streamValue.TryGetValue<bool>(out var requestedStream)
-            && requestedStream;
+        // A `stream` that is present but not a boolean is refused rather than read as false. Quietly
+        // answering a streaming client with a JSON body is the substitution SPEC §16.3 forbids, and
+        // the provider would have refused the same body. A JSON null reads as absent here, because
+        // JsonNode does not distinguish the two — that is the one shape a caller means as "unset".
+        if (root["stream"] is { } streamNode)
+        {
+            if (streamNode is not JsonValue streamValue
+                || !streamValue.TryGetValue<bool>(out var requestedStream))
+            {
+                return false;
+            }
+
+            stream = requestedStream;
+        }
 
         // The transport is the Gateway's choice: the provider is told to stream exactly when the
         // Gateway will read a stream, so a caller cannot disagree with the chosen transport.
