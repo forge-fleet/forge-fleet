@@ -13,7 +13,9 @@ public sealed class GatewayConfigurationTests
     // so it uses a fixed, unreachable one and skips the Postgres fixture entirely: sharing that fixture's
     // container with the endpoint classes let a host that failed validation race a fixture container being
     // created for another class, which surfaced as "the object is already disposed" instead of the
-    // validation message. SPEC §19.
+    // validation message. It also passes ProjectScopingOptions.NoClaim, because the factory otherwise
+    // seeds a project row while building the host — a database round-trip this test must not make, and
+    // the remaining way a host built here could reach a connection it is not supposed to need. SPEC §19.
     private const string UnreachableConnection =
         "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused;Timeout=1";
 
@@ -26,7 +28,8 @@ public sealed class GatewayConfigurationTests
             {
                 ["LlmGateway:Enabled"] = "true",
                 ["LlmGateway:BaseUrl"] = "http://localhost:5099/",
-            });
+            },
+            scoping: ProjectScopingOptions.NoClaim);
 
         // Build the host rather than start a test server. The rule under test is startup validation, which
         // runs during host construction; going through `CreateClient` adds the HTTP server to the path and
@@ -45,7 +48,8 @@ public sealed class GatewayConfigurationTests
                 ["LlmGateway:Enabled"] = "true",
                 ["LlmGateway:BaseUrl"] = "not-a-url",
                 ["LlmGateway:OperatorToken"] = "operator-test-token",
-            });
+            },
+            scoping: ProjectScopingOptions.NoClaim);
 
         var exception = Assert.ThrowsAny<Exception>(() => _ = factory.Services);
         Assert.Contains("absolute LlmGateway:BaseUrl", Flatten(exception), StringComparison.Ordinal);
