@@ -58,25 +58,33 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
         ArgumentNullException.ThrowIfNull(request);
 
         // Headers are read before any event, so a refusal is still a normal response the caller can
-        // forward with the provider's status and body.
+        // forward with the provider's status and body. The response is owned by the branch that takes
+        // it: a non-streamed body is read and the response disposed in this frame — including when the
+        // read throws, so a reset body cannot leak the connection — while a streamed one is handed to
+        // the sequence that disposes it when enumeration ends. SPEC LLM-04.
         var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
 
         // A refusal, or a provider that ignored the request to stream, is a body rather than an
         // event stream. Both are forwarded as they are; the Gateway does not fabricate frames.
         if (!response.IsSuccessStatusCode || !IsEventStream(response))
         {
-            var body = await response.Content
-                .ReadAsStringAsync(cancellationToken)
-                .ConfigureAwait(false);
-            var status = (int)response.StatusCode;
-            response.Dispose();
-
-            return ProviderStreamResponse.NotStreamed(new ProviderResponse
+            try
             {
-                StatusCode = status,
-                Body = body,
-                Usage = ParseUsage(body),
-            });
+                var body = await response.Content
+                    .ReadAsStringAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                return ProviderStreamResponse.NotStreamed(new ProviderResponse
+                {
+                    StatusCode = (int)response.StatusCode,
+                    Body = body,
+                    Usage = ParseUsage(body),
+                });
+            }
+            finally
+            {
+                response.Dispose();
+            }
         }
 
         // The stream owns the response from here: disposing it — on the last event, a provider
@@ -126,10 +134,10 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
 
     /// <summary>
     /// Reads the provider's server-sent events as they arrive. The upstream body is read line by
-    /// line into the response buffer, so a chunk is forwarded when the provider produced it rather
-    /// than when the whole answer is complete. A read that fails throws, which the caller treats as
-    /// a broken stream and charges; a body that ends mid-event yields a truncated frame for the same
-    /// reason. SPEC LLM-02, LLM-04, ADR-0016.
+    /// line, so a chunk is forwarded when the provider produced it rather than when the whole answer
+    /// is complete. A read that fails throws, which the caller treats as a broken stream and charges;
+    /// a body that ends mid-event yields a truncated frame for the same reason, and the caller drops
+    /// it rather than forwarding half an event. SPEC LLM-02, LLM-04, ADR-0016.
     /// </summary>
     private static async IAsyncEnumerable<ProviderStreamEvent> ReadEventsAsync(
         HttpResponseMessage response,
@@ -188,9 +196,9 @@ public sealed class HttpProviderClient(HttpClient httpClient, IOptions<ProviderO
                 await frame.WriteAsync(new byte[] { (byte)'\n' }, cancellationToken).ConfigureAwait(false);
             }
 
-            // A frame that never got its terminating blank line is forwarded so a client can see the
-            // bytes that did arrive, but it is flagged: the body was cut off, so the caller must not
-            // settle it as a completed answer. SPEC LLM-04.
+            // A frame that never got its terminating blank line is flagged rather than presented as
+            // complete. The caller drops it — half an event would leave the client's parser unable to
+            // finish — and charges the request. SPEC LLM-04.
             if (frame.Length > 0)
             {
                 yield return ReadFrame(FrameBytes(frame)) with { IsTruncated = true };
