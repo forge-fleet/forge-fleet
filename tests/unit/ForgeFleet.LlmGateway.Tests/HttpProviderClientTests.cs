@@ -167,7 +167,10 @@ public sealed class HttpProviderClientTests
             received.Add(item);
         }
 
+        // The terminator stops the read and is flagged, so the Gateway settles there instead of
+        // waiting for the socket to close. Without this a keep-alive body holds the claim.
         Assert.Equal(3, received.Count);
+        Assert.True(received[2].IsCompletion);
         Assert.Equal("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", Encoding.UTF8.GetString(received[0].Data.Span));
         Assert.Null(received[0].Usage);
         Assert.Equal(9, received[1].Usage?.PromptTokens);
