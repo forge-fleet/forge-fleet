@@ -1,0 +1,22 @@
+using ForgeFleet.Contracts.Tasks;
+using WorkTask = ForgeFleet.Contracts.Tasks.Task;
+namespace ForgeFleet.ControlPlane.Tasks;
+
+/// <summary>
+/// The stable codes the task endpoints put in a problem response's <c>reason</c> extension, so a client
+/// branches on a value it can pin instead of on prose. SPEC §16.3.
+/// </summary>
+public enum TaskErrorCode
+{
+    /// <summary>A required field was absent or blank. SPEC §16.3.</summary>
+    RequiredFieldMissing,
+
+    /// <summary>A value is longer than the bound this API accepts. SPEC §16.3.</summary>
+    FieldTooLong,
+
+    /// <summary>A value carries a control character the stored column cannot hold. SPEC §16.3.</summary>
+    InvalidCharacter,
+
+    /// <summary>The body named a field the server refuses, such as an id or a state. SPEC §16.3.</summary>
+    UnsupportedField,
+}

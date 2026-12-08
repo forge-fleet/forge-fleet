@@ -8,7 +8,8 @@ namespace ForgeFleet.ControlPlane.Authorization;
 /// <remarks>
 /// The five command capabilities are the separate decisions SPEC §9.1 names (ADR-0031). <c>workers</c>
 /// is not one of them: SPEC §9.1 names no capability for a platform-wide read, so it is created by
-/// ADR-0033 for the worker registry. Do not look for it in §9.1.
+/// ADR-0033 for the worker registry. <c>tasks</c> is also not one of them: task intake is a write of its
+/// own, created by this change for SPEC §11.1. Do not look for either in §9.1.
 /// </remarks>
 public static class ControlPlaneCapabilities
 {
@@ -35,6 +36,14 @@ public static class ControlPlaneCapabilities
     /// </summary>
     public const string Metrics = "metrics";
 
+    /// <summary>
+    /// Creating a task: handing the platform an instruction and a repository binding. Task intake mints
+    /// the durable work item a run later executes, so it is an authority of its own rather than one of the
+    /// five command capabilities. A token without it is refused <c>403</c> and the refusal is audited.
+    /// SPEC §9.1, §11.1, ADR-0031, ADR-0034.
+    /// </summary>
+    public const string Tasks = "tasks";
+
     /// <summary>Every capability this build enforces, and therefore every policy it registers.</summary>
-    public static IReadOnlyList<string> All { get; } = [Budget, Kill, Steer, Checkpoint, Finalize, Workers, Metrics];
+    public static IReadOnlyList<string> All { get; } = [Budget, Kill, Steer, Checkpoint, Finalize, Workers, Metrics, Tasks];
 }

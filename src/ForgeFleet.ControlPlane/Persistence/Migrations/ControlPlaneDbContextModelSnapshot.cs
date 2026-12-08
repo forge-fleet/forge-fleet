@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261207180939_AddMetricsGroupingIndexes";
+    public override string LastMigrationId => "20261208075441_AddTasks";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -433,6 +433,65 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("projects", "control_plane");
             });
 
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.TaskRecord", b =>
+            {
+                var taskId = b.Property<long>("TaskId")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(taskId);
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long>("ProjectId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("State")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("TaskId");
+
+                b.HasIndex("ProjectId", "TaskId");
+
+                b.ToTable("tasks", "control_plane");
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.TaskRevisionRecord", b =>
+            {
+                b.Property<long>("TaskId")
+                    .HasColumnType("bigint");
+
+                b.Property<long>("RequirementsRevision")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Branch")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Instruction")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("RepositoryUrl")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.HasKey("TaskId", "RequirementsRevision");
+
+                b.ToTable("task_revisions", "control_plane");
+            });
+
         modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.WorkerRecord", b =>
             {
                 b.Property<string>("WorkerId")
@@ -512,6 +571,24 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasOne("ForgeFleet.ControlPlane.Persistence.AgentRunRecord", null)
                     .WithMany()
                     .HasForeignKey("RunId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.TaskRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.ProjectRecord", null)
+                    .WithMany()
+                    .HasForeignKey("ProjectId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("ForgeFleet.ControlPlane.Persistence.TaskRevisionRecord", b =>
+            {
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.TaskRecord", null)
+                    .WithMany()
+                    .HasForeignKey("TaskId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
             });

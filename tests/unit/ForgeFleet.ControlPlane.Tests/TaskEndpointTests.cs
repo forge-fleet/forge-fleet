@@ -1,0 +1,221 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ForgeFleet.Contracts.Audit;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Task intake and reads end to end: the real host, the authorization pipeline, the store, and real
+/// PostgreSQL. The acceptance criteria under test are the HTTP shapes SPEC §11.1 and §12.3 promise —
+/// <c>201</c> in <c>Proposed</c> at revision 1, a project-scoped read, a <c>400</c> for an unknown field,
+/// and a <c>403</c> that is also an audit row. SPEC §9.1, §11.4, LC-08, ADR-0030, ADR-0031, ADR-0034.
+/// </summary>
+public sealed class TaskEndpointTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private const string Owner = "operator-tasks";
+
+    public async Task InitializeAsync() => await fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private ControlPlaneFactory FactoryFor(long project, IReadOnlyList<string>? capabilities = null) =>
+        new(fixture.ConnectionString, subject: Owner, scoping: ProjectScopingOptions.For(project, Owner), capabilities: capabilities);
+
+    private static object Body(
+        string instruction = "Add a health endpoint",
+        string repositoryUrl = "https://example.test/repo",
+        string branch = "main") => new { instruction, repositoryUrl, branch };
+
+    private static StringContent Json(object content) =>
+        new(JsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
+
+    private async Task<long> CreateProjectAsync(string owner = Owner)
+    {
+        using var bootstrap = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: owner, scoping: ProjectScopingOptions.NoClaim);
+        using var client = bootstrap.CreateClient();
+
+        var response = await client.PostAsync("/v1/projects", Json(new { displayName = "tasks project" }));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        return body!["projectId"]!.GetValue<long>();
+    }
+
+    [Fact]
+    public async Task Create_returns_201_Proposed_revision_1()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync($"/v1/projects/{projectId}/tasks", Json(Body()));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("Proposed", body!["state"]!.GetValue<string>());
+        Assert.Equal(1, body["requirementsRevision"]!.GetValue<long>());
+        Assert.Equal("Add a health endpoint", body["instruction"]!.GetValue<string>());
+        Assert.True(body["taskId"]!.GetValue<long>() > 0);
+    }
+
+    [Fact]
+    public async Task Create_refuses_an_unknown_body_field_with_400()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks",
+            Json(new { instruction = "x", repositoryUrl = "https://example.test/repo", branch = "main", state = "Done" }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("UnsupportedField", body!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_is_refused_with_403_and_an_audit_row_when_the_capability_is_missing()
+    {
+        var projectId = await CreateProjectAsync();
+
+        // Every capability except the new one, so the refusal is specifically about `tasks`.
+        var withoutTasks = Authorization.ControlPlaneCapabilities.All
+            .Where(c => c != Authorization.ControlPlaneCapabilities.Tasks)
+            .ToList();
+
+        using var factory = FactoryFor(projectId, withoutTasks);
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync($"/v1/projects/{projectId}/tasks", Json(Body()));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("CapabilityRequired", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("tasks", problem["capability"]!.GetValue<string>());
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var refusal = await db.AuditEvents.SingleAsync(e =>
+            e.ProjectId == projectId
+            && e.Capability == Authorization.ControlPlaneCapabilities.Tasks
+            && e.Decision == AuditDecision.Refused);
+        Assert.Equal(AuditDecisionReason.TasksCapabilityRequired, refusal.Reason);
+    }
+
+    [Fact]
+    public async Task Create_without_authentication_is_401()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = new ControlPlaneFactory(
+            fixture.ConnectionString, authenticated: false, scoping: ProjectScopingOptions.For(projectId, Owner));
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync($"/v1/projects/{projectId}/tasks", Json(Body()));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Inspect_returns_the_task_and_a_task_in_another_project_is_404()
+    {
+        var projectA = await CreateProjectAsync();
+        long taskId;
+        using (var factoryA = FactoryFor(projectA))
+        using (var clientA = factoryA.CreateClient())
+        {
+            var created = await clientA.PostAsync($"/v1/projects/{projectA}/tasks", Json(Body()));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            taskId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["taskId"]!.GetValue<long>();
+
+            var read = await clientA.GetAsync($"/v1/tasks/{taskId}");
+            Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        }
+
+        // A second project owned by the same actor: the task is scoped out and answered 404, not 403.
+        const string otherOwner = "operator-tasks-b";
+        var projectB = await CreateProjectAsync(otherOwner);
+        using var factoryB = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: otherOwner, scoping: ProjectScopingOptions.For(projectB, otherOwner));
+        using var clientB = factoryB.CreateClient();
+
+        var foreign = await clientB.GetAsync($"/v1/tasks/{taskId}");
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+    }
+
+    [Fact]
+    public async Task List_is_cursor_paged_and_scoped_to_the_path_project()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        var first = await CreateTaskAsync(client, projectId, "first");
+        var second = await CreateTaskAsync(client, projectId, "second");
+
+        var pageResponse = await client.GetAsync($"/v1/projects/{projectId}/tasks?after={second + 1}&max=1");
+        Assert.Equal(HttpStatusCode.OK, pageResponse.StatusCode);
+        var page = await pageResponse.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Single(page!["tasks"]!.AsArray());
+        Assert.Equal(second, page["tasks"]!.AsArray()[0]!["taskId"]!.GetValue<long>());
+        Assert.True(page["hasMore"]!.GetValue<bool>());
+        Assert.Equal(second, page["nextTaskId"]!.GetValue<long>());
+
+        var nextResponse = await client.GetAsync(
+            $"/v1/projects/{projectId}/tasks?after={page["nextTaskId"]!.GetValue<long>()}&max=5");
+        var next = await nextResponse.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Single(next!["tasks"]!.AsArray());
+        Assert.Equal(first, next["tasks"]!.AsArray()[0]!["taskId"]!.GetValue<long>());
+        Assert.False(next["hasMore"]!.GetValue<bool>());
+
+        // A path project other than the token's is 404, so the route cannot probe which projects exist.
+        const string otherOwner = "operator-tasks-b";
+        var otherProject = await CreateProjectAsync(otherOwner);
+        using var other = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: otherOwner, scoping: ProjectScopingOptions.For(otherProject, otherOwner));
+        using var otherClient = other.CreateClient();
+        Assert.Equal(
+            HttpStatusCode.NotFound,
+            (await otherClient.GetAsync($"/v1/projects/{projectId}/tasks")).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_second_revision_is_returned_at_the_next_number_and_leaves_revision_1_alone()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+        var taskId = await CreateTaskAsync(client, projectId, "original");
+
+        var revised = await client.PostAsync(
+            $"/v1/tasks/{taskId}/revisions",
+            Json(new { instruction = "revised", repositoryUrl = "https://example.test/repo", branch = "feature" }));
+
+        Assert.Equal(HttpStatusCode.OK, revised.StatusCode);
+        var body = await revised.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(2, body!["requirementsRevision"]!.GetValue<long>());
+        Assert.Equal("revised", body["instruction"]!.GetValue<string>());
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var revision1 = await db.TaskRevisions.SingleAsync(r =>
+            r.TaskId == taskId && r.RequirementsRevision == 1);
+        Assert.Equal("original", revision1.Instruction);
+    }
+
+    private static long CreateTaskId(JsonObject body) => body["taskId"]!.GetValue<long>();
+
+    private static async Task<long> CreateTaskAsync(HttpClient client, long projectId, string instruction)
+    {
+        var response = await client.PostAsync($"/v1/projects/{projectId}/tasks", Json(Body(instruction)));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        return CreateTaskId((await response.Content.ReadFromJsonAsync<JsonObject>())!);
+    }
+}

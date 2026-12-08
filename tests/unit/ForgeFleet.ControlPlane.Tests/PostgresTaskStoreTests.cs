@@ -1,0 +1,233 @@
+using ForgeFleet.ControlPlane.Persistence;
+using ForgeFleet.ControlPlane.Tasks;
+using Microsoft.EntityFrameworkCore;
+using TaskRevision = ForgeFleet.Contracts.Tasks.TaskRevision;
+using TaskState = ForgeFleet.Contracts.Tasks.TaskState;
+using WorkTask = ForgeFleet.Contracts.Tasks.Task;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Task persistence against real PostgreSQL, because the guarantees under test are the database's: the
+/// composite primary key on <c>(TaskId, RequirementsRevision)</c> is what makes a revision immutable and
+/// numbered, and the <c>(ProjectId, TaskId)</c> index is what makes the project-scoped list a range scan.
+/// SPEC §10, §11.1, §20.1.
+/// </summary>
+public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private long _projectId;
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private Task<ControlPlaneDbContext> CreateDbContextAsync() => fixture.CreateDbContextAsync();
+
+    private static readonly Audit.AuditAllowance Allowance = new("operator-1", Authorization.ControlPlaneCapabilities.Tasks);
+
+    private async Task<WorkTask> CreateTaskAsync(PostgresTaskStore store, string instruction = "do the thing") =>
+        await store.CreateAsync(
+            new NewTask
+            {
+                ProjectId = _projectId,
+                Instruction = instruction,
+                RepositoryUrl = "https://example.test/repo",
+                Branch = "main",
+                CreatedAt = Now,
+                ActorId = Allowance.ActorId,
+            },
+            Allowance,
+            CancellationToken.None);
+
+    [Fact]
+    public async Task Create_persists_the_task_in_Proposed_at_revision_1_and_writes_the_allow_with_it()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+
+        var task = await CreateTaskAsync(store);
+
+        Assert.Equal(TaskState.Proposed, task.State);
+        Assert.Equal(TaskRevision.FirstRevision, task.CurrentRevision.RequirementsRevision);
+        Assert.Equal("do the thing", task.CurrentRevision.Instruction);
+
+        var revisionCount = await db.TaskRevisions.CountAsync(r => r.TaskId == task.TaskId);
+        Assert.Equal(1, revisionCount);
+
+        var allowed = await db.AuditEvents.SingleAsync(e =>
+            e.ProjectId == _projectId
+            && e.Capability == Authorization.ControlPlaneCapabilities.Tasks
+            && e.Decision == ForgeFleet.Contracts.Audit.AuditDecision.Allowed);
+        Assert.Equal(ForgeFleet.Contracts.Audit.AuditDecisionReason.CapabilityGranted, allowed.Reason);
+    }
+
+    [Fact]
+    public async Task A_second_revision_is_a_new_row_and_does_not_mutate_revision_1()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+        var created = await CreateTaskAsync(store, "original instruction");
+
+        var revised = await store.AddRevisionAsync(
+            new NewTaskRevision
+            {
+                TaskId = created.TaskId,
+                ProjectId = _projectId,
+                Instruction = "revised instruction",
+                RepositoryUrl = "https://example.test/repo",
+                Branch = "feature",
+                CreatedAt = Now.AddHours(1),
+            },
+            CancellationToken.None);
+
+        Assert.NotNull(revised);
+        Assert.Equal(2, revised.CurrentRevision.RequirementsRevision);
+        Assert.Equal("revised instruction", revised.CurrentRevision.Instruction);
+
+        // Revision 1 is unchanged: it is a separate row, not an updated one.
+        await using var verify = await CreateDbContextAsync();
+        var first = await verify.TaskRevisions.SingleAsync(r =>
+            r.TaskId == created.TaskId && r.RequirementsRevision == 1);
+        Assert.Equal("original instruction", first.Instruction);
+        Assert.Equal("main", first.Branch);
+
+        var count = await verify.TaskRevisions.CountAsync(r => r.TaskId == created.TaskId);
+        Assert.Equal(2, count);
+    }
+
+    [Fact]
+    public async Task Find_is_scoped_to_the_project()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+        var created = await CreateTaskAsync(store);
+
+        await using var read = await CreateDbContextAsync();
+        var reader = new PostgresTaskStore(read);
+
+        Assert.NotNull(await reader.FindAsync(created.TaskId, _projectId, CancellationToken.None));
+        Assert.Null(await reader.FindAsync(created.TaskId, _projectId + 1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AddRevision_refuses_a_task_in_another_project()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+        var created = await CreateTaskAsync(store);
+
+        await using var write = await CreateDbContextAsync();
+        var writer = new PostgresTaskStore(write);
+        var result = await writer.AddRevisionAsync(
+            new NewTaskRevision
+            {
+                TaskId = created.TaskId,
+                ProjectId = _projectId + 1,
+                Instruction = "foreign",
+                RepositoryUrl = "https://example.test/repo",
+                Branch = "main",
+                CreatedAt = Now.AddHours(1),
+            },
+            CancellationToken.None);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task Transition_is_refused_by_the_store_for_an_edge_the_table_does_not_permit()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+        var created = await CreateTaskAsync(store);
+
+        await using var write = await CreateDbContextAsync();
+        var writer = new PostgresTaskStore(write);
+
+        // Proposed -> Done is not an edge of SPEC §11.1.
+        var refused = await writer.TransitionAsync(
+            created.TaskId, _projectId, TaskState.Done, Now.AddMinutes(1), CancellationToken.None);
+
+        var refusal = Assert.IsType<TaskTransitionResult.Refused>(refused);
+        Assert.Equal(TaskState.Proposed, refusal.From);
+        Assert.Equal(TaskState.Done, refusal.To);
+
+        // Nothing was written: the task is still Proposed.
+        await using var verify = await CreateDbContextAsync();
+        var stored = await verify.Tasks.SingleAsync(t => t.TaskId == created.TaskId);
+        Assert.Equal(TaskState.Proposed, stored.State);
+    }
+
+    [Fact]
+    public async Task Transition_persists_a_permitted_edge()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+        var created = await CreateTaskAsync(store);
+
+        await using var write = await CreateDbContextAsync();
+        var writer = new PostgresTaskStore(write);
+
+        var moved = await writer.TransitionAsync(
+            created.TaskId, _projectId, TaskState.Ready, Now.AddMinutes(1), CancellationToken.None);
+
+        Assert.IsType<TaskTransitionResult.Transitioned>(moved);
+
+        await using var verify = await CreateDbContextAsync();
+        var stored = await verify.Tasks.SingleAsync(t => t.TaskId == created.TaskId);
+        Assert.Equal(TaskState.Ready, stored.State);
+    }
+
+    [Fact]
+    public async Task Transition_reports_NotFound_for_another_projects_task()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+        var created = await CreateTaskAsync(store);
+
+        await using var write = await CreateDbContextAsync();
+        var writer = new PostgresTaskStore(write);
+
+        var result = await writer.TransitionAsync(
+            created.TaskId, _projectId + 1, TaskState.Ready, Now.AddMinutes(1), CancellationToken.None);
+
+        Assert.IsType<TaskTransitionResult.NotFound>(result);
+    }
+
+    [Fact]
+    public async Task List_is_cursor_paged_newest_first_and_project_scoped()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+
+        var first = await CreateTaskAsync(store, "first");
+        var second = await CreateTaskAsync(store, "second");
+        var third = await CreateTaskAsync(store, "third");
+
+        await using var read = await CreateDbContextAsync();
+        var reader = new PostgresTaskStore(read);
+
+        var page1 = await reader.ListAsync(new TaskListQuery(_projectId, AfterTaskId: null, Max: 2), CancellationToken.None);
+        Assert.Equal(2, page1.Tasks.Count);
+        Assert.True(page1.HasMore);
+        Assert.Equal(third.TaskId, page1.Tasks[0].TaskId);
+        Assert.Equal(second.TaskId, page1.Tasks[1].TaskId);
+        Assert.Equal(second.TaskId, page1.NextTaskId);
+
+        var page2 = await reader.ListAsync(new TaskListQuery(_projectId, page1.NextTaskId, Max: 2), CancellationToken.None);
+        Assert.Single(page2.Tasks);
+        Assert.Equal(first.TaskId, page2.Tasks[0].TaskId);
+        Assert.False(page2.HasMore);
+
+        // Another project sees none of them.
+        var foreign = await reader.ListAsync(new TaskListQuery(_projectId + 1, AfterTaskId: null, Max: 10), CancellationToken.None);
+        Assert.Empty(foreign.Tasks);
+    }
+}

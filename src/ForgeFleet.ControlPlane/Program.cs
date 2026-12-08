@@ -10,6 +10,7 @@ using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Projects;
 using ForgeFleet.ControlPlane.Reconciliation;
+using ForgeFleet.ControlPlane.Tasks;
 using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.ControlPlane.Workspaces;
 using ForgeFleet.Shared;
@@ -113,6 +114,10 @@ builder.Services
 // A project is what a run is bound to, and its owner is the membership a token is proved against.
 // SPEC §10, §9.1, ADR-0030.
 builder.Services.AddScoped<IProjectStore, PostgresProjectStore>();
+
+// Task intake: the durable, versioned work item a run later executes. The instruction is stored as
+// untrusted text and never executed by this service. SPEC §11.1, §11.4.
+builder.Services.AddScoped<ITaskStore, PostgresTaskStore>();
 builder.Services.AddScoped<IAgentRunStore>(sp => new PostgresAgentRunStore(
     sp.GetRequiredService<ControlPlaneDbContext>(),
     sp.GetRequiredService<ILogger<PostgresAgentRunStore>>(),
@@ -202,6 +207,8 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 app.MapMetricsEndpoint();
 
 app.MapProjectEndpoints();
+app.MapTaskEndpoints();
+app.MapTaskListEndpoints();
 app.MapAgentRunEndpoints();
 app.MapAgentRunListEndpoints();
 app.MapAgentRunCommandEndpoints();
