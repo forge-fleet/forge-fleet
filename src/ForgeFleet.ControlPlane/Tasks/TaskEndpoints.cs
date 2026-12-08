@@ -239,8 +239,11 @@ public static class TaskEndpoints
         TaskFieldProblem.TooLong => Invalid(
             $"'{name}' is longer than this API accepts.",
             TaskErrorCode.FieldTooLong),
+        // A control character, not a NUL specifically: an instruction refuses only U+0000 because prose may
+        // hold tabs and newlines, while repositoryUrl and branch refuse the whole control range the
+        // identifier rules reject (IdentifierRules). One message must be true for both. SPEC §16.3.
         TaskFieldProblem.InvalidCharacter => Invalid(
-            $"'{name}' must not contain a NUL character.", TaskErrorCode.InvalidCharacter),
+            $"'{name}' must not contain a control character.", TaskErrorCode.InvalidCharacter),
         null => throw new InvalidOperationException("A normalized field cannot have no problem."),
         _ => throw new InvalidOperationException($"Unhandled task field problem {problem.Value}."),
     };

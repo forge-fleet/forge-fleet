@@ -162,6 +162,15 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
             Json(new { instruction = "x", repositoryUrl = "https://example.test/repo" }));
         Assert.Equal(HttpStatusCode.BadRequest, noBranch.StatusCode);
 
+        // A control character on an identifier is refused too — the whole range, not only a NUL — and the
+        // detail must not claim the value held a NUL it never had. SPEC §16.3.
+        var tabbedBranch = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks", Json(Body(branch: "feat\ture")));
+        Assert.Equal(HttpStatusCode.BadRequest, tabbedBranch.StatusCode);
+        var tabbedProblem = await tabbedBranch.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("InvalidCharacter", tabbedProblem!["reason"]!.GetValue<string>());
+        Assert.DoesNotContain("NUL", tabbedProblem["detail"]!.GetValue<string>(), StringComparison.Ordinal);
+
         // An over-long identifier is refused at the edge rather than by the 200-character column.
         var longBranch = await client.PostAsync(
             $"/v1/projects/{projectId}/tasks",
