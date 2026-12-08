@@ -111,10 +111,18 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
         var highest = await db.TaskRevisions
             .Where(r => r.TaskId == revision.TaskId)
             .Select(r => (long?)r.RequirementsRevision)
-            .MaxAsync(cancellationToken)
-            ?? 0;
+            .MaxAsync(cancellationToken);
 
-        var next = highest + 1;
+        // A task with no history is the corrupt row the other reads refuse, not a task at revision 0.
+        // Treating it as zero would write the caller's instruction as revision 1 and destroy the evidence
+        // that the original requirements existed, which is the opposite of what an append-only history is
+        // for. SPEC §11.1.
+        if (highest is null)
+        {
+            throw CorruptTask(revision.TaskId);
+        }
+
+        var next = highest.Value + 1;
 
         db.TaskRevisions.Add(new TaskRevisionRecord
         {
