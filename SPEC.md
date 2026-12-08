@@ -301,7 +301,7 @@ Agent lifecycle entities:
 
 | Entity          | Key fields                                                                                                        |
 | --------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Task            | TaskId, ProjectId, State, RequirementsRevision, Instruction, RepositoryUrl, Branch, CreatedAt, UpdatedAt          |
+| Task            | TaskId, ProjectId, State, CreatedAt, UpdatedAt (its current revision is the highest `TaskRevision` for it)      |
 | TaskRevision    | TaskId, RequirementsRevision, Instruction, RepositoryUrl, Branch, CreatedAt                                       |
 | AgentRun        | RunId, TaskId, AgentId, AttemptId, WorkspaceId, RuntimeSessionId, State, Version, Deadline, LeaseEpoch            |
 | AgentCommand    | CommandId, RunId, Sequence, Type, Payload, ActorId, IdempotencyKey, CreatedAt, ExpiresAt, ExpectedVersion         |
