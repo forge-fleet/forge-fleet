@@ -105,6 +105,51 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_rolls_the_allow_back_with_the_task_when_the_revision_save_fails()
+    {
+        // The allow is staged in the same transaction as the task and its revision, so a forced failure of
+        // the revision save must leave neither a task nor a row claiming the write was permitted. LC-08,
+        // ADR-0034.
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions(new FailingTaskRevisionSaveInterceptor()));
+        var store = new PostgresTaskStore(db);
+
+        await Assert.ThrowsAnyAsync<DbUpdateException>(() => CreateTaskAsync(store));
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Empty(await verify.Tasks.Where(t => t.ProjectId == _projectId).ToListAsync());
+        Assert.Empty(await verify.AuditEvents.Where(e => e.ProjectId == _projectId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task A_revision_rolls_the_allow_back_with_it_when_its_save_fails()
+    {
+        await using var seed = await CreateDbContextAsync();
+        var created = await CreateTaskAsync(new PostgresTaskStore(seed));
+
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions(new FailingTaskRevisionSaveInterceptor()));
+        var store = new PostgresTaskStore(db);
+
+        await Assert.ThrowsAnyAsync<DbUpdateException>(() => store.AddRevisionAsync(
+            new NewTaskRevision
+            {
+                TaskId = created.TaskId,
+                ProjectId = _projectId,
+                Instruction = "revised",
+                RepositoryUrl = "https://example.test/repo",
+                Branch = "feature",
+                CreatedAt = Now.AddHours(1),
+            },
+            Allowance,
+            CancellationToken.None));
+
+        await using var verify = await CreateDbContextAsync();
+        Assert.Single(await verify.TaskRevisions.Where(r => r.TaskId == created.TaskId).ToListAsync());
+        // Only the create's allow: the refused revision left no row claiming it was permitted.
+        Assert.Equal(1, await verify.AuditEvents.CountAsync(e =>
+            e.ProjectId == _projectId && e.Decision == ForgeFleet.Contracts.Audit.AuditDecision.Allowed));
+    }
+
+    [Fact]
     public async Task Find_is_scoped_to_the_project()
     {
         await using var db = await CreateDbContextAsync();

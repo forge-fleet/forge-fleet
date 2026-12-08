@@ -111,6 +111,68 @@ public sealed class TaskEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_refuses_a_blank_instruction_a_control_character_and_an_over_long_instruction()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        var blank = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks", Json(Body(instruction: "   ")));
+        Assert.Equal(HttpStatusCode.BadRequest, blank.StatusCode);
+        Assert.Equal(
+            "RequiredFieldMissing",
+            (await blank.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
+
+        var withNul = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks", Json(Body(instruction: "do it\u0000please")));
+        Assert.Equal(HttpStatusCode.BadRequest, withNul.StatusCode);
+        Assert.Equal(
+            "InvalidCharacter",
+            (await withNul.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
+
+        // One over the product bound: a value no column would reject, so this is the only check that
+        // refuses it. SPEC §16.3.
+        var tooLong = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks",
+            Json(Body(instruction: new string('x', Tasks.TaskTextRules.MaxInstructionLength + 1))));
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        Assert.Equal(
+            "FieldTooLong",
+            (await tooLong.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_refuses_a_missing_repository_url_or_branch()
+    {
+        var projectId = await CreateProjectAsync();
+        using var factory = FactoryFor(projectId);
+        using var client = factory.CreateClient();
+
+        var noUrl = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks",
+            Json(new { instruction = "x", branch = "main" }));
+        Assert.Equal(HttpStatusCode.BadRequest, noUrl.StatusCode);
+        Assert.Equal(
+            "RequiredFieldMissing",
+            (await noUrl.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
+
+        var noBranch = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks",
+            Json(new { instruction = "x", repositoryUrl = "https://example.test/repo" }));
+        Assert.Equal(HttpStatusCode.BadRequest, noBranch.StatusCode);
+
+        // An over-long identifier is refused at the edge rather than by the 200-character column.
+        var longBranch = await client.PostAsync(
+            $"/v1/projects/{projectId}/tasks",
+            Json(Body(branch: new string('b', Persistence.ControlPlaneDbContext.MaxIdentifierLength + 1))));
+        Assert.Equal(HttpStatusCode.BadRequest, longBranch.StatusCode);
+        Assert.Equal(
+            "FieldTooLong",
+            (await longBranch.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task Create_without_authentication_is_401()
     {
         var projectId = await CreateProjectAsync();
