@@ -34,8 +34,13 @@ public interface ITaskStore
     /// project is filtered in the query, so another project's task is one answer with an unknown id.
     /// SPEC §10, ADR-0030.
     /// </returns>
+    /// <param name="allowance">
+    /// The same verdict the create path carries: replacing a task's requirements is a change, so its allow
+    /// is staged into the revision's transaction and committed with it. LC-08, ADR-0034.
+    /// </param>
     Task<WorkTask?> AddRevisionAsync(
         NewTaskRevision revision,
+        AuditAllowance allowance,
         CancellationToken cancellationToken);
 
     /// <summary>

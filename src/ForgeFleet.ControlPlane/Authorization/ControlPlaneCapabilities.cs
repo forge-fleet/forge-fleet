@@ -37,9 +37,11 @@ public static class ControlPlaneCapabilities
     public const string Metrics = "metrics";
 
     /// <summary>
-    /// Creating a task: handing the platform an instruction and a repository binding. Task intake mints
-    /// the durable work item a run later executes, so it is an authority of its own rather than one of the
-    /// five command capabilities. A token without it is refused <c>403</c> and the refusal is audited.
+    /// Writing a task's requirements: creating one, or appending a revision that replaces its instruction
+    /// and repository binding. Both mint or change the durable work item a run later executes, so one
+    /// authority covers both rather than letting a token change what an agent was told without the
+    /// capability that would let it say that in the first place. It is an authority of its own, not one of
+    /// the five command capabilities. A token without it is refused <c>403</c> and the refusal is audited.
     /// SPEC §9.1, §11.1, ADR-0031, ADR-0034.
     /// </summary>
     public const string Tasks = "tasks";

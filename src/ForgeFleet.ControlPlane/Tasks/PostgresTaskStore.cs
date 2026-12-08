@@ -92,9 +92,11 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
 
     public async Task<WorkTask?> AddRevisionAsync(
         NewTaskRevision revision,
+        AuditAllowance allowance,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(revision);
+        ArgumentNullException.ThrowIfNull(allowance);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
@@ -126,6 +128,19 @@ public sealed class PostgresTaskStore(ControlPlaneDbContext db) : ITaskStore
         });
 
         taskRecord.UpdatedAt = revision.CreatedAt;
+
+        // The allow joins the revision in one commit: a failed insert rolls the audit row back with it,
+        // so an attempted change that never landed leaves no row claiming it was permitted. LC-08.
+        AuditLog.Stage(db, new NewAuditEvent
+        {
+            ProjectId = revision.ProjectId,
+            ActorId = allowance.ActorId,
+            Capability = allowance.Capability,
+            Decision = ForgeFleet.Contracts.Audit.AuditDecision.Allowed,
+            Target = ForgeFleet.Contracts.Audit.AuditTarget.None,
+            Reason = ForgeFleet.Contracts.Audit.AuditDecisionReason.CapabilityGranted,
+            OccurredAt = revision.CreatedAt,
+        });
 
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

@@ -86,6 +86,7 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
                 Branch = "feature",
                 CreatedAt = Now.AddHours(1),
             },
+            Allowance,
             CancellationToken.None);
 
         Assert.NotNull(revised);
@@ -136,6 +137,7 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
                 Branch = "main",
                 CreatedAt = Now.AddHours(1),
             },
+            Allowance,
             CancellationToken.None);
 
         Assert.Null(result);
@@ -199,6 +201,43 @@ public sealed class PostgresTaskStoreTests(PostgresFixture fixture)
             created.TaskId, _projectId + 1, TaskState.Ready, Now.AddMinutes(1), CancellationToken.None);
 
         Assert.IsType<TaskTransitionResult.NotFound>(result);
+    }
+
+    [Fact]
+    public async Task List_projects_each_tasks_current_revision_after_it_is_revised()
+    {
+        await using var db = await CreateDbContextAsync();
+        var store = new PostgresTaskStore(db);
+
+        var single = await CreateTaskAsync(store, "single revision");
+        var revised = await CreateTaskAsync(store, "before revision");
+
+        await using var write = await CreateDbContextAsync();
+        var writer = new PostgresTaskStore(write);
+        await writer.AddRevisionAsync(
+            new NewTaskRevision
+            {
+                TaskId = revised.TaskId,
+                ProjectId = _projectId,
+                Instruction = "after revision",
+                RepositoryUrl = "https://example.test/repo",
+                Branch = "feature",
+                CreatedAt = Now.AddHours(1),
+            },
+            Allowance,
+            CancellationToken.None);
+
+        await using var read = await CreateDbContextAsync();
+        var reader = new PostgresTaskStore(read);
+        var page = await reader.ListAsync(new TaskListQuery(_projectId, AfterTaskId: null, Max: 10), CancellationToken.None);
+
+        // The list carries the highest revision of each task, not revision 1: a page that showed the
+        // original instruction for a revised task would report requirements nobody is working to.
+        var byId = page.Tasks.ToDictionary(t => t.TaskId, t => t.CurrentRevision);
+        Assert.Equal(2, byId[revised.TaskId].RequirementsRevision);
+        Assert.Equal("after revision", byId[revised.TaskId].Instruction);
+        Assert.Equal(1, byId[single.TaskId].RequirementsRevision);
+        Assert.Equal("single revision", byId[single.TaskId].Instruction);
     }
 
     [Fact]

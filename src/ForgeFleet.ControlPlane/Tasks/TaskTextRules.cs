@@ -19,8 +19,10 @@ public static class TaskTextRules
 
     /// <summary>
     /// The instruction as it should be stored, or <see langword="null"/> with <paramref name="problem"/>
-    /// set. Surrounding whitespace is trimmed; interior newlines and tabs are preserved because they are
-    /// part of what the operator wrote.
+    /// set. It is returned exactly as supplied — leading, trailing, and interior whitespace included —
+    /// because a revision is the operator's own text and the audit of what an agent was told cannot be a
+    /// reformatted copy of it. A value that is only whitespace still has nothing to instruct with and is
+    /// refused. SPEC §11.4.
     /// </summary>
     public static string? NormalizeInstruction(string? instruction, out TaskFieldProblem? problem)
     {
@@ -38,14 +40,13 @@ public static class TaskTextRules
             return null;
         }
 
-        var stored = instruction.Trim();
-        if (stored.Length > MaxInstructionLength)
+        if (instruction.Length > MaxInstructionLength)
         {
             problem = TaskFieldProblem.TooLong;
             return null;
         }
 
-        return stored;
+        return instruction;
     }
 
     /// <summary>
