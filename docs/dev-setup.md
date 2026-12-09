@@ -206,9 +206,12 @@ so a Worker pointed only at a Control Plane does not need a cluster. To enable i
 
 `Gateway:Namespace` is required when the workspace is enabled: the attempt reaches the LLM Gateway
 directly, and an enabled Worker with no Gateway peer refuses to start rather than rendering a
-workspace that cannot make its first model call. The Gateway's own ingress policy is
+workspace that cannot make its first model call. The same rule covers `EgressProxy` and `Dns`: a peer
+with a blank namespace or a port outside 1..65535 is refused at startup, because the template rejects it
+later and that exception is not a provision outcome the loop retries. The Gateway's own policy is
 [charts/forgefleet-gateway](../charts/forgefleet-gateway/README.md), which admits attempt namespaces
-on the same port.
+on the same port and renders the Gateway's own egress (cluster DNS plus the provider the operator
+names).
 
 The Worker reads the in-cluster configuration when it runs in a Pod and the kubeconfig otherwise, and
 proves its authority with a `SelfSubjectAccessReview` before registering: it needs `get`, `create`, `update`,

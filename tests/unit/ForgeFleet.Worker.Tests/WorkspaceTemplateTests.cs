@@ -125,6 +125,29 @@ public sealed class WorkspaceTemplateTests
     }
 
     [Fact]
+    public void AnEnabledWorkspaceWithAnUnusablePeer_IsRefusedAtStartup()
+    {
+        // The startup predicate must cover every peer the template renders, not just the Gateway. Otherwise
+        // WorkspaceDesiredState.Validate throws from inside the loop, the Worker has already registered and
+        // claimed, and the hosted service faults on configuration the gate called valid — two predicates that
+        // drifted is exactly the failure the single-predicate comment promises to prevent. SPEC §17 SEC-03, §19.
+        AssertPeerRefusedAtStartup(options => options.EgressProxy.Namespace = " ");
+        AssertPeerRefusedAtStartup(options => options.EgressProxy.Port = 0);
+        AssertPeerRefusedAtStartup(options => options.Dns.Namespace = " ");
+        AssertPeerRefusedAtStartup(options => options.Dns.Port = 65536);
+    }
+
+    /// <summary>Both gates must refuse the same peer: startup first, and the template if a caller skips it.</summary>
+    private static void AssertPeerRefusedAtStartup(Action<WorkspaceOptions> mutate)
+    {
+        var options = Options();
+        mutate(options);
+
+        Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
+        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options).Render(1, "attempt-1"));
+    }
+
+    [Fact]
     public void AnUnsetGatewayNamespace_RefusesToRender_EvenWithoutTheHostCheck()
     {
         // Startup validation is the first gate; the template is the second. A caller that builds a template

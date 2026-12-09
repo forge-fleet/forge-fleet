@@ -55,22 +55,34 @@ public sealed class WorkspaceOptions
     public WorkspaceDnsOptions Dns { get; set; } = new();
 
     /// <summary>
-    /// The startup rule for an enabled workspace: the storage class, PVC size, Gateway peer, reconcile
-    /// interval, and cleanup bound must all be present. Kept here so the host and a test use one predicate
-    /// rather than two that can drift.
+    /// The startup rule for an enabled workspace: the storage class, PVC size, every rendered peer,
+    /// the reconcile interval, and the cleanup bound must all be present. Kept here so the host and a
+    /// test use one predicate rather than two that can drift.
     /// </summary>
+    /// <remarks>
+    /// Every peer the template renders is checked, not just the Gateway. <see cref="WorkspaceDesiredState.Validate"/>
+    /// rejects a blank namespace or an out-of-range port on <em>any</em> peer, and that exception is not a
+    /// provision outcome the loop retries, so a peer this predicate accepted but the template refused would
+    /// let the Worker register, claim a run, and then fault the hosted service on a configuration the
+    /// startup gate called valid (SPEC §17 SEC-03, §19).
+    /// </remarks>
     public static bool SatisfiesEnabledRequirements(WorkspaceOptions workspace) =>
         !workspace.Enabled
         || (!string.IsNullOrWhiteSpace(workspace.StorageClass)
             && !string.IsNullOrWhiteSpace(workspace.PvcSize)
-            && !string.IsNullOrWhiteSpace(workspace.Gateway.Namespace)
-            && workspace.Gateway.Port is > 0 and <= 65535
+            && IsUsablePeer(workspace.EgressProxy.Namespace, workspace.EgressProxy.Port)
+            && IsUsablePeer(workspace.Gateway.Namespace, workspace.Gateway.Port)
+            && IsUsablePeer(workspace.Dns.Namespace, workspace.Dns.Port)
             && workspace.ReconcileInterval > TimeSpan.Zero
             && workspace.MaxCleanupPerPass > 0);
 
+    /// <summary>A peer is usable when it names a namespace and a port a NetworkPolicy can express.</summary>
+    private static bool IsUsablePeer(string? peerNamespace, int port) =>
+        !string.IsNullOrWhiteSpace(peerNamespace) && port is > 0 and <= 65535;
+
     /// <summary>The operator-facing refusal used by startup validation.</summary>
     public const string EnabledRequirementsMessage =
-        "Worker:Workspace with Enabled=true requires StorageClass, PvcSize, Gateway:Namespace, a positive Gateway:Port, a positive ReconcileInterval, and MaxCleanupPerPass.";
+        "Worker:Workspace with Enabled=true requires StorageClass, PvcSize, a namespace and a 1..65535 port for EgressProxy, Gateway, and Dns, a positive ReconcileInterval, and MaxCleanupPerPass.";
 
     /// <summary>How often the reconciler converges a held workspace and drains cleanup work.</summary>
     public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromSeconds(30);
