@@ -4,7 +4,8 @@
 #
 # Three modes:
 #   ./scripts/m0/verify-multiarch.sh                  build the gateway locally, inspect the index
-#   ./scripts/m0/verify-multiarch.sh --target pi      build one stage of images/agent-pi
+#   ./scripts/m0/verify-multiarch.sh                 build images/agent-pi (the base) for both
+#   ./scripts/m0/verify-multiarch.sh --flavour java  build images/agent-pi-java for both
 #   ./scripts/m0/verify-multiarch.sh --push ghcr.io/owner/repo:tag
 #                                                     build, push, then inspect the registry
 #                                                     manifest the way a pulling node sees it
@@ -13,7 +14,7 @@
 # architecture; the extra entries buildx adds are attestation manifests and are not counted.
 #
 # --push applies to the gateway only. The agent images are pushed by
-# .github/workflows/agent-images.yml, which builds both agent stages for both architectures.
+# .github/workflows/agent-images.yml, which builds whichever image changed for both architectures.
 
 set -euo pipefail
 
@@ -26,28 +27,38 @@ trap 'rm -rf "$workdir"' EXIT
 
 if [[ "${1:-}" == "--push" && -n "${2:-}" ]]; then
   push_ref="$2"
-elif [[ "${1:-}" == "--target" && -n "${2:-}" ]]; then
-  target="$2"
-  # A target selects the agent image's Dockerfile and its own tag; the gateway is the default so
-  # the original invocation keeps working.
-  image="forgefleet/agent-pi:${target}-$(date -u +%Y%m%d)-m0"
+elif [[ "${1:-}" == "--flavour" && -n "${2:-}" ]]; then
+  target="agent-pi-$2"
+  image="forgefleet/${target}:$(date -u +%Y%m%d)-m0"
 fi
 
-if [[ -n "$target" ]]; then
-  dockerfile="$repo_root/images/agent-pi/Dockerfile"
-  context="$repo_root/images/agent-pi"
-  target_args=(--target "$target")
+if [[ -n "${target:-}" ]]; then
+  dockerfile="$repo_root/images/${target}/Dockerfile"
+  context="$repo_root/images/${target}"
+  target_args=()
+  # A flavour FROMs the base, so a base that covers both platforms must exist in the local store. A
+  # single-architecture base cannot satisfy a two-platform build ("no match for platform in
+  # manifest"), so it is built with the same --platform as the flavour, through `--load`. An OCI
+  # output cannot be used as a build input, which is why this is a separate build rather than a
+  # reuse of the archive below.
+  base_ref="forgefleet/agent-pi-base:multi"
+  echo "== building the prerequisite base $base_ref for both platforms"
+  docker buildx build --file "$repo_root/images/agent-pi/Dockerfile" \
+    --platform linux/amd64,linux/arm64 --tag "$base_ref" --load \
+    "$repo_root/images/agent-pi" >/dev/null
+  image_args=(--build-arg "BASE_IMAGE=$base_ref")
 else
   dockerfile="$repo_root/images/gateway/Dockerfile"
   context="$repo_root"
   target_args=()
+  image_args=()
 fi
 
 echo "== building for linux/amd64,linux/arm64"
 if [[ -n "$push_ref" ]]; then
   docker buildx build \
     --file "$dockerfile" \
-    "${target_args[@]}" \
+    ${image_args[@]+"${image_args[@]}"} \
     --platform linux/amd64,linux/arm64 \
     --tag "$image" \
     --tag "$push_ref" \
@@ -63,7 +74,7 @@ else
 
   docker buildx build \
     --file "$dockerfile" \
-    "${target_args[@]}" \
+    ${image_args[@]+"${image_args[@]}"} \
     --platform linux/amd64,linux/arm64 \
     --tag "$image" \
     --output "type=oci,dest=$out/image.tar" \
