@@ -501,9 +501,6 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             case GitHubCredentialOutcome.Revoked:
                 return true;
 
-            // "Nothing to withdraw" from a client that was handed a token means it could not tell, not that the
-            // token is dead — the run held one a moment ago. Only a client that answered about *this* token may
-            // clear the seal, so this keeps it, exactly as a failed revoke does. ADR-0039.
             case GitHubCredentialOutcome.Unrecoverable:
                 // Nothing can open it, so a retry can never succeed. The token lapses at its own expiry, and
                 // leaving the columns set would make every future pass retry a revoke that cannot happen.
@@ -511,6 +508,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 return true;
 
             default:
+                // A failed revoke, and "nothing to withdraw" from a client handed a token that could not tell,
+                // both keep the seal: only an answer about *this* token may clear it. ADR-0039.
                 logger.LogWarning("GitHub could not revoke the installation token of run {RunId}; the reconciler retries it.", runId);
                 return false;
         }

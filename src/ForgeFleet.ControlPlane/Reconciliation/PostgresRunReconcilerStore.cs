@@ -206,7 +206,7 @@ public sealed class PostgresRunReconcilerStore(
             var pendingRevocation = run.State.RequiresImmediateAccessRevocation()
                 && record.CredentialExpiresAt is not null;
             var pendingInstallationRevocation = run.State.RequiresImmediateAccessRevocation()
-                && record.GitHubTokenCiphertext is not null;
+                && GitHubCredentialService.SealedTokenOf(record) is not null;
 
             await transaction.CommitAsync(cancellationToken);
             return new RunPass(
@@ -233,7 +233,7 @@ public sealed class PostgresRunReconcilerStore(
         var needsRevocation = run.State.RequiresImmediateAccessRevocation()
             && record.CredentialExpiresAt is not null;
         var needsInstallationRevocation = run.State.RequiresImmediateAccessRevocation()
-            && record.GitHubTokenCiphertext is not null;
+            && GitHubCredentialService.SealedTokenOf(record) is not null;
 
         return new RunPass(Changed: true, run.AttemptId, needsRevocation, needsInstallationRevocation);
     }
@@ -438,10 +438,11 @@ public sealed class PostgresRunReconcilerStore(
     }
 
     /// <summary>
-    /// Withdraws the sealed installation token a terminal run still holds, then clears the columns in a locked
-    /// transaction that re-reads the row — the same shape the LLM revoke uses, so a concurrent writer's columns
-    /// are not overwritten. A revoke GitHub cannot complete leaves the token to lapse; the columns are cleared
-    /// with it, so the pass does not retry a token nobody can withdraw. ADR-0039.
+    /// Withdraws the sealed installation token a terminal run still holds, and clears the columns only when GitHub
+    /// confirmed the token is gone. A revoke it cannot complete leaves the seal set, so the next pass selects the
+    /// same run and tries again — that retry is why the clause exists. A token whose envelope cannot be opened is
+    /// the one exception: nobody can withdraw it, so its columns are cleared and it lapses at its own expiry.
+    /// ADR-0039.
     /// </summary>
     private async Task RevokeInstallationTokenAsync(long runId, DateTimeOffset now, CancellationToken cancellationToken)
     {

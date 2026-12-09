@@ -84,10 +84,9 @@ public sealed class GitHubTokenBrokerTests
     [Fact]
     public void The_one_shot_command_resolves_through_the_shared_registration()
     {
-        // The CLI's Program calls AddGitHubIntegration and resolves IssueTokenCommand from that container. Building
-        // the same container here proves the command is constructible from it — if Program went back to
-        // GitHubAppTokenService, this registration would no longer satisfy the command's constructor and the
-        // resolution would throw. ADR-0039.
+        // This proves the registration can construct the one-shot command, so the two cannot drift in their
+        // dependencies. It does not read Program.cs: a Program that stopped calling AddGitHubIntegration would not
+        // fail this test, only a real host start or a code review of Program would catch that. ADR-0039.
         var configuration = Configuration();
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);

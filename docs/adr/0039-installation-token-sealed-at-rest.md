@@ -157,7 +157,9 @@ coordinate. Starting and answering each claim with a `503` is the silent degrada
 - `CredentialRecordRenderingTests` and `WorkerLeaseRenderingTests` — `LeaseClaim.Granted` and `WorkerLease`
   render `none`/`present`, never the token, so one debug line or failed assertion cannot publish it.
 - `GitHubTokenBrokerTests.The_one_shot_command_resolves_through_the_shared_registration` — the command is
-  constructible from the shared container, so the CLI cannot quietly go back to its own mint sequence.
+  constructible from the shared container, so its dependencies cannot drift from the Control Plane's. It does
+  **not** read `Program.cs`, so nothing automatically catches a `Program` that stopped calling the shared
+  registration; that remains a review obligation rather than a test.
 - `A_run_with_no_repository_binding_claims_without_an_installation_token` — a run whose task names no
   repository gets a lease with no token and no mint.
 - `GitHubConfigurationTests` — enabled without an App id or without a sealing key fails host construction and
@@ -171,7 +173,10 @@ coordinate. Starting and answering each claim with a `503` is the silent degrada
   open, and a 16-byte key is refused.
 - `GitHubTokenBrokerTests` — the attempt permissions are the four the run needs and no more; the revoke reaches
   `DELETE /installation/token` with the token being revoked; a `401` is `AlreadyInvalid`; a `5xx` is
-  `Unavailable`; the container yields one broker, so the CLI and the Control Plane call the same code.
+  `Unavailable`; the container yields one broker.
+- `PostgresRunReconcilerStoreTests.ADisabledGitHubClient_LeavesTheSealAndRecordsNoCredentialRevoked` — a host
+  whose client cannot revoke keeps a terminal run's seal and appends no `CredentialRevoked`, so a deployment
+  with minting turned off cannot record a revoke it never made.
 - `GitHubRepositoryReferenceTests` — a canonical URL yields the repository name and anything else is refused
   rather than guessed.
 

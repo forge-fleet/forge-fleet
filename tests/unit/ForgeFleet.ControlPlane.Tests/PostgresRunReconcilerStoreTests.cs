@@ -97,6 +97,18 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         return run;
     }
 
+    /// <summary>
+    /// A run already past every transition, with nothing else pending: no credential expiry, no cleanup. The only
+    /// reason the reconciler selects it is a seal a failed revoke left behind. ADR-0039.
+    /// </summary>
+    private static AgentRun FinishedRun(long runId)
+    {
+        var run = LiveRun(runId, AgentRunState.Running);
+        run.TryTransition(AgentRunState.Terminating, Now);
+        run.TryTransition(AgentRunState.Finished, Now);
+        return run;
+    }
+
     private static async Task<AgentRunRecord> ReadAsync(ControlPlaneDbContext db, long runId) =>
         await db.AgentRuns.AsNoTracking().SingleAsync(r => r.RunId == runId);
 
@@ -106,6 +118,42 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
             .Where(e => e.RunId == runId)
             .OrderBy(e => e.Sequence)
             .ToListAsync();
+
+    /// <summary>
+    /// A host that cannot revoke must not clear the seal or record a revoke it did not make. The disabled client
+    /// answers "nothing to withdraw", which a naive reading takes as success; reverting either guard here leaves
+    /// the assertions below failing, which is the only thing that pins them. ADR-0039.
+    /// </summary>
+    [Fact]
+    public async Task ADisabledGitHubClient_LeavesTheSealAndRecordsNoCredentialRevoked()
+    {
+        await using var seed = await CreateDbContextAsync();
+        await SeedAsync(seed, FinishedRun(1));
+
+        // The seal a failed revoke left behind. No credential expiry and no pending cleanup, so the only reason
+        // this run is a candidate at all is the GitHub retry clause.
+        var record = await seed.AgentRuns.SingleAsync();
+        record.GitHubTokenCiphertext = "sealed::still-live";
+        record.GitHubTokenExpiresAt = Now.AddHours(1);
+        await seed.SaveChangesAsync();
+
+        await using var db = await CreateDbContextAsync();
+        var store = CreateStore(db);
+        await store.ReconcileAsync(Now, 100, default);
+
+        await using var verify = await CreateDbContextAsync();
+        var run = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
+        Assert.Equal("sealed::still-live", run.GitHubTokenCiphertext);
+
+        var revocations = await verify.AgentEvents
+            .Where(e => e.RunId == 1 && e.Type == AgentEventNames.CredentialRevoked)
+            .Select(e => e.PayloadJson)
+            .ToListAsync();
+        Assert.DoesNotContain(
+            revocations,
+            payload => payload is not null
+                && payload.Contains(CredentialRevocationScopes.GitHub, StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task ARealFinalizeWhoseGraceExpires_FinishesFailed_NotCompleted()
