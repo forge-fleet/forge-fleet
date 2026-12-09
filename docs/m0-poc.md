@@ -313,6 +313,7 @@ run.
 | A missing key fails closed                   | the container exits non-zero when it must generate and `PI_API_KEY` is absent                                                                                                                                  |
 | The checkout is reused                       | a second start over an existing checkout keeps a file written after the first                                                                                                                                  |
 | The GitHub token is not the model credential | `git` and `gh` receive it; `models.json` never contains it                                                                                                                                                     |
+| Auth prompts fail closed | `GIT_TERMINAL_PROMPT=0` and `GH_PROMPT_DISABLED=1` by default, so a missing token refuses instead of waiting for a human; `AGENT_ALLOW_INTERACTIVE_AUTH=1` re-enables both, for a local debugging session |
 
 `--with-completion` additionally calls a real OpenAI-compatible endpoint. On this machine it ran
 against a local Ollama server with `gemma4:12b`, and Pi answered through it — so the entrypoint, the

@@ -1,6 +1,7 @@
 {
   "cSpell.words": [
     "APIV",
+    "AUTHGUARD",
     "automapper",
     "automount",
     "Autorest",
@@ -32,6 +33,7 @@
     "djangoproject",
     "Dockerfiles",
     "dorny",
+    "DOTNETBUILD",
     "DOWCC",
     "dport",
     "dstdom",

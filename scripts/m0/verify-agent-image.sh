@@ -209,6 +209,14 @@ echo 'built=yes'
 exit 0
 DOTNETBUILD
 
+cat >"$workdir/auth-guard.sh" <<'AUTHGUARD'
+# The two variables that decide whether `git` and `gh` can wait for a human. `0`/`1` means the
+# image fails closed; `unset` means AGENT_ALLOW_INTERACTIVE_AUTH=1 re-enabled the prompts.
+set -u
+printf '%s/%s\n' "${GIT_TERMINAL_PROMPT:-unset}" "${GH_PROMPT_DISABLED:-unset}"
+exit 0
+AUTHGUARD
+
 cat >"$workdir/java-caches.sh" <<'JAVACACHES'
 # Maven and Gradle need a writable cache under the agent's home. Checked from inside the image as
 # uid 10001, the uid the agent actually runs as.
@@ -381,6 +389,21 @@ if [[ -z "$(run_probe java-caches "$image_java")" ]]; then
     pass "the agent's Maven and Gradle caches exist and are writable"
 else
     fail "a Maven or Gradle cache is missing or not writable"
+fi
+
+echo "== authentication prompts fail closed by default, and are opt-in"
+blocked="$(run_through_entrypoint auth-guard "$image_pi" -e PI_API_KEY=x -e PI_BASE_URL=x -e PI_MODEL=x)"
+if grep -qx '0/1' <<<"${blocked##*$'\n'}"; then
+    pass "GIT_TERMINAL_PROMPT=0 and GH_PROMPT_DISABLED=1 without the opt-in"
+else
+    fail "prompts are not disabled by default: ${blocked##*$'\n'}"
+fi
+allowed="$(run_through_entrypoint auth-guard "$image_pi" -e PI_API_KEY=x -e PI_BASE_URL=x -e PI_MODEL=x \
+    -e AGENT_ALLOW_INTERACTIVE_AUTH=1)"
+if grep -qx 'unset/unset' <<<"${allowed##*$'\n'}"; then
+    pass "AGENT_ALLOW_INTERACTIVE_AUTH=1 leaves both prompts enabled"
+else
+    fail "the opt-in did not re-enable prompts: ${allowed##*$'\n'}"
 fi
 
 echo "== the scanner finds a planted canary (negative control)"

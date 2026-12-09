@@ -27,9 +27,17 @@ spec:
     seccompProfile: { type: RuntimeDefault }
   containers:
     - name: agent
-      # Pinned by digest, not by tag: a tag can be re-pointed, and this example is meant to
-      # reproduce the same image tomorrow. `docker manifest inspect <tag>` prints the index digest;
-      # `scripts/m0/check-base-images.sh` reports when a pin has moved.
+      # Pinned by digest, not by tag, so the example reproduces the same image tomorrow. That is
+      # why the pull policy is irrelevant here: a digest names immutable content, and
+      # `IfNotPresent` returns the same bytes a `Always` pull would fetch. Nothing re-pulls on a
+      # merge, and nothing needs to — bump the digest instead:
+      #
+      #   docker buildx imagetools inspect \
+      #     ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet:latest | grep Digest
+      #
+      # A digest you have not pulled yet is fetched regardless of the policy. Do not switch to
+      # `:latest`, which can be re-pointed: kubelet would keep the stale local copy under
+      # `IfNotPresent`, and the example would stop matching the file it is described by.
       image: ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:f7956f53b753818d2e37c4a3e10a1fc813ff8248fa37e61647f05a9ae6f4e8e0
       imagePullPolicy: IfNotPresent
       # Through the entrypoint, so what is exercised is the image's own start-time contract:
@@ -40,6 +48,11 @@ spec:
       args: ["sleep", "infinity"]
       env:
         - { name: PI_API_KEY,  value: ollama }
+        # Local debugging only: let `gh` and `git` prompt instead of failing closed. The image
+        # refuses to prompt by default (SPEC §19 LC-09), which is right for an unattended run and
+        # wrong for a session whose point is to drive the login flow yourself. Remove this line to
+        # see the fail-closed behaviour.
+        - { name: AGENT_ALLOW_INTERACTIVE_AUTH, value: "1" }
         # Docker Desktop only. On Lima/K3s this is the VM's host gateway instead; see the README.
         - { name: PI_BASE_URL, value: "http://host.docker.internal:11434/v1" }
         - { name: PI_MODEL,    value: "deepseek-v4.1-flash:cloud" }
