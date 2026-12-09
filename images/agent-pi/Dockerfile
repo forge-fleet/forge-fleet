@@ -9,7 +9,7 @@
 # scripts/m0/verify-agent-image.sh does that, and .github/workflows/agent-images.yml does it in a
 # first job. A flavour never copies from this file.
 #
-#   docker build --tag forgefleet/agent-pi-base:latest images/agent-pi
+#   docker build --tag forgefleet/agent-pi-base:local images/agent-pi
 #
 # Multi-architecture by construction: TARGETARCH selects the runtime artifacts, so
 # `docker buildx build --platform linux/amd64,linux/arm64` yields one image per architecture. Both

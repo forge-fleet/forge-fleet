@@ -36,7 +36,7 @@ context="$repo_root/images/agent-pi"
 dockerfile="$context/Dockerfile"
 pin="$(grep -oE '^ARG PI_VERSION=[^ ]+' "$dockerfile" | cut -d= -f2)"
 
-image_base="forgefleet/agent-pi-base:verify"
+image_base="forgefleet/agent-pi-base:local"
 image_pi="$image_base"
 image_dotnet="forgefleet/agent-pi-dotnet:verify"
 image_java="forgefleet/agent-pi-java:verify"

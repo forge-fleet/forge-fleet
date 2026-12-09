@@ -235,10 +235,10 @@ Node, on a non-root user, for amd64 and arm64. [images/agent-pi-dotnet](images/a
 
 ```bash
 # The base must exist first: every flavour names it.
-docker build -t forgefleet/agent-pi-base:latest images/agent-pi
+docker build -t forgefleet/agent-pi-base:local images/agent-pi
 
 # Pick a flavour.
-docker build --build-arg BASE_IMAGE=forgefleet/agent-pi-base:latest \
+docker build --build-arg BASE_IMAGE=forgefleet/agent-pi-base:local \
   -t agent-pi-java images/agent-pi-java
 ```
 
