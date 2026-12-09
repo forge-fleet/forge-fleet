@@ -135,6 +135,26 @@ public sealed class WorkspaceTemplateTests
         AssertPeerRefusedAtStartup(options => options.EgressProxy.Port = 0);
         AssertPeerRefusedAtStartup(options => options.Dns.Namespace = " ");
         AssertPeerRefusedAtStartup(options => options.Dns.Port = 65536);
+
+        // A blank namespace is not the only value the renderer cannot use. A space, an upper-case letter, or a
+        // value over the DNS-1123 limit would become an invalid matchLabels value the API server rejects at
+        // apply time, so the startup gate must refuse it with the template, not one pass later. SPEC §17 SEC-03.
+        AssertPeerRefusedAtStartup(options => options.EgressProxy.Namespace = "Bad Namespace!");
+        AssertPeerRefusedAtStartup(options => options.Gateway.Namespace = "llm_gateway");
+        AssertPeerRefusedAtStartup(options => options.Dns.Namespace = new string('a', WorkspacePeerNamespace.MaxLength + 1));
+    }
+
+    [Fact]
+    public void AnEnabledWorkspaceWithoutAReclaimPolicy_IsRefusedAtStartup()
+    {
+        // WorkspaceTemplate.Render requires ReclaimPolicy exactly as it requires StorageClass and PvcSize. The
+        // startup predicate must include it, or the first render throws after the Worker has registered and
+        // claimed — the same register/claim/fault failure the peer checks exist to prevent. SPEC §16.8, §19.
+        var options = Options();
+        options.ReclaimPolicy = " ";
+
+        Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
+        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options).Render(1, "attempt-1"));
     }
 
     /// <summary>Both gates must refuse the same peer: startup first, and the template if a caller skips it.</summary>

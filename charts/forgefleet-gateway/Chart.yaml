@@ -1,6 +1,6 @@
 apiVersion: v2
 name: forgefleet-gateway
-description: The LLM Gateway's ingress policy for a Forge Fleet execution cluster — attempt namespaces and nothing else.
+description: The LLM Gateway's NetworkPolicies for a Forge Fleet execution cluster — attempt namespaces in, cluster DNS and the operator-stated provider out.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -15,7 +15,8 @@ sources:
 maintainers:
   - name: Forge Fleet
 annotations:
-  # P1 of docs/architecture/infrastructure-management.md §14. This chart owns the policy that lets
-  # an attempt call the Gateway. It does not deploy the Gateway itself; the deployment belongs to the
-  # install issue (#76), which adds its own objects to this chart or its sibling.
+  # P1 of docs/architecture/infrastructure-management.md §14. This chart owns both halves of the
+  # Gateway's policy: attempt namespaces in, and cluster DNS plus the operator-stated provider out.
+  # It does not deploy the Gateway itself; the deployment belongs to the install issue (#76), which
+  # adds its own objects to this chart or its sibling.
   forgefleet.io/phase: P1

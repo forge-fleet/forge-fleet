@@ -451,7 +451,15 @@ PY
     # of aborting the check.
     printf '%s\r\nHost: %s\r\nConnection: close\r\n\r\n' \
       "$1" "$(awk '{print $2}' <<<"$1")" >&3 2>/dev/null || true
-    head -1 <&3 2>/dev/null || true
+    # A bound on the read, not just on the attempt count: a port that accepts the connection but
+    # never sends a status line (Squid hung, a half-open connection, a resolver stall) would
+    # otherwise block here until the workflow timeout. An empty response on timeout keeps the
+    # readiness loop's 30 attempts the real bound.
+    local response=""
+    if ! IFS= read -r -t 5 response <&3 2>/dev/null; then
+      response=""
+    fi
+    printf '%s\n' "$response"
     exec 3<&- 3>&-
   }
 

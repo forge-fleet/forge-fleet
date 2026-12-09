@@ -151,6 +151,17 @@ public sealed class WorkspaceObjectRendererTests
             },
         };
         Assert.Throws<InvalidOperationException>(zeroPort.Validate);
+
+        // A namespace the API server would reject is not a usable selector either: the renderer writes it into
+        // matchLabels, so the model must fail before rendering rather than let the apply discover it.
+        var invalidNamespace = state with
+        {
+            Network = state.Network with
+            {
+                AllowedPeers = [new WorkspacePeerSpec { Namespace = "Bad Namespace!", Ports = [new WorkspacePeerPort("TCP", 8080)] }],
+            },
+        };
+        Assert.Throws<InvalidOperationException>(invalidNamespace.Validate);
     }
 
     [Fact]

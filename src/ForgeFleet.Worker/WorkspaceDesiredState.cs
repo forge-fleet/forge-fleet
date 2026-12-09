@@ -82,16 +82,17 @@ public sealed record WorkspaceDesiredState
                 "A workspace allow policy must name at least the proxy, Gateway, and DNS peers; an empty allow list would starve the workload. SPEC §17 SEC-03.");
         }
 
-        // A peer with no namespace would render a selector that admits a namespace nobody configured, and
-        // one with no usable port would render a rule that admits no traffic. Both are negative controls the
-        // template must fail before the cluster sees them (SPEC §17 SEC-03).
+        // A peer namespace becomes a matchLabels value the API server validates, so a value that is not a
+        // DNS-1123 label would either widen the selector or be rejected at apply time. A peer with no usable
+        // port would render a rule that admits no traffic. Both are negative controls the template must fail
+        // before the cluster sees them (SPEC §17 SEC-03).
         if (Network.AllowedPeers.Any(peer =>
-                string.IsNullOrWhiteSpace(peer.Namespace)
+                !WorkspacePeerNamespace.IsValid(peer.Namespace)
                 || peer.Ports.Count == 0
                 || peer.Ports.Any(port => string.IsNullOrWhiteSpace(port.Protocol) || port.Port is <= 0 or > 65535)))
         {
             throw new InvalidOperationException(
-                "Every workspace peer needs a namespace and at least one valid protocol/port; a blank selector or port would widen the policy or admit nothing. SPEC §17 SEC-03.");
+                "Every workspace peer needs a DNS-1123 namespace and at least one valid protocol/port; an invalid selector or port would widen the policy, be rejected by the API server, or admit nothing. SPEC §17 SEC-03.");
         }
     }
 }

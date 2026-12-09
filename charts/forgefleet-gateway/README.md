@@ -20,7 +20,9 @@ chart is how the policy is tested independently of the image.
 
 ## What it renders
 
-One `NetworkPolicy` in `namespace` per policy half:
+One `NetworkPolicy` per policy half — `…-ingress` and `…-egress-dns` — plus a single
+`…-egress-provider` policy when at least one provider destination is configured. All of them live in
+`namespace`:
 
 **`…-ingress`**
 
@@ -37,16 +39,21 @@ One `NetworkPolicy` in `namespace` per policy half:
 - `policyTypes: [Egress]` only.
 - One rule: a `namespaceSelector` on `egress.dns.namespace`, on `egress.dns.port` for UDP and TCP.
 
-**`…-egress-provider`** — one per entry in `egress.providerDestinations`
+**`…-egress-provider`** — one policy, one rule per entry in `egress.providerDestinations`
 
 - The same pod selector.
 - `policyTypes: [Egress]` only.
-- One rule: one TCP `ipBlock` (with its `except` list, if any) on that destination's port.
+- One rule per destination: one TCP `ipBlock` (with its `except` list, if any) on that destination's
+  port. One policy holds every rule so two destinations cannot share a policy name and replace each
+  other.
 
 No empty selector, no second source on the ingress rule, and no `0.0.0.0/0` allow the operator did
-not state: an empty attempt selector, an empty pod selector, a blank DNS namespace, or an
-out-of-range port is a render failure rather than a broad default, and an empty
-`egress.providerDestinations` renders no provider rule at all.
+not state: an empty attempt selector, an empty pod selector, a blank DNS namespace, an out-of-range
+port, or a provider destination whose `cidr` or `except` entry is not a valid IPv4 or IPv6 CIDR is a
+render failure rather than a broad default, and an empty `egress.providerDestinations` renders no
+provider rule at all. The template checks CIDR syntax and that an `except` entry is the same address
+family as its `cidr`; whether an `except` range is fully inside its `cidr` remains the API server's
+check, because the chart template has no IP-address parser to run the containment test.
 
 ## Values
 
@@ -58,7 +65,7 @@ out-of-range port is a render failure rather than a broad default, and an empty
 | `attemptNamespaces.matchLabels` | workspace name + managed-by labels | Labels every attempt namespace carries. |
 | `egress.dns.namespace` | `kube-system` | Namespace holding the cluster resolver. |
 | `egress.dns.port` | `53` | Resolver port, allowed for UDP and TCP. |
-| `egress.providerDestinations` | `[]` | Provider addresses the Gateway calls upstream. Each entry is `cidr`, `port` (default `443`), and optional `except` CIDRs. NetworkPolicy cannot express a hostname, so the operator states addresses. |
+| `egress.providerDestinations` | `[]` | Provider addresses the Gateway calls upstream. Each entry is `cidr` (a valid IPv4 or IPv6 CIDR), `port` (default `443`), and optional `except` CIDRs of the same family. NetworkPolicy cannot express a hostname, so the operator states addresses. |
 | `commonLabels` | `{}` | Extra labels on rendered objects. |
 
 ## Install and verify
@@ -73,10 +80,11 @@ helm upgrade --install forgefleet-gateway charts/forgefleet-gateway \
 
 `verify-gateway-chart.sh` renders the chart, asserts the peer set, the port, and the egress rules,
 requires an unsafe render to fail (missing selectors, a zero or out-of-range port, a blank
-namespace, a provider destination with no `cidr`), and then breaks each property in turn (empty
-selector, `ipBlock` on ingress, a second namespace, a wrong port, a provider rule nobody configured)
-and requires the assertion to reject it. It needs `helm`, `ruby`, and `python3`; it does not need a
-cluster.
+namespace, a provider destination with no `cidr` or a malformed one, or an `except` entry of the
+wrong address family), asserts that each render contains exactly the expected policy names, and then
+breaks each property in turn (empty selector, `ipBlock` on ingress, a second namespace, a wrong port,
+a provider rule nobody configured, an extra permissive policy) and requires the assertion to reject
+it. It needs `helm`, `ruby`, and `python3`; it does not need a cluster.
 
 ## Not in scope
 
