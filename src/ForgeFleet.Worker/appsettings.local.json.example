@@ -25,6 +25,10 @@
       "ReclaimPolicy": "Delete",
       "PvcSize": "10Gi",
       "EgressProxy": { "Namespace": "platform", "Port": 3128 },
+      // Required when enabled: the LLM Gateway's namespace and port. The attempt reaches it directly, and
+      // the Gateway's own ingress policy admits attempt namespaces. A blank namespace refuses startup, like
+      // a missing StorageClass, rather than rendering a workspace that fails its first model call.
+      "Gateway": { "Namespace": "platform", "Port": 8080 },
       "Dns": { "Namespace": "kube-system", "Port": 53 }
     }
   }

@@ -5,7 +5,8 @@ namespace ForgeFleet.Worker;
 /// <summary>
 /// Renders a validated <see cref="WorkspaceDesiredState"/> to Kubernetes objects. Kept separate from the
 /// client that applies them, so a test can assert the rendered security properties — restricted labels, no
-/// automounted token, default-deny, quota, and the two allowed peers — without a cluster (SPEC §17, ADR-0028).
+/// automounted token, default-deny, quota, and the configured allowed peers — without a cluster (SPEC §17,
+/// ADR-0028).
 /// </summary>
 /// <remarks>
 /// Every object carries the same label set, which is what lets a cluster-wide query and a namespace-scoped
@@ -154,9 +155,9 @@ public static class WorkspaceObjectRenderer
     };
 
     /// <summary>
-    /// The allow policy: egress to the proxy and DNS only, each selected by the namespace label every
-    /// namespace carries. There is no CIDR rule, so a workspace cannot reach the internet directly; the proxy
-    /// is the only way out (SPEC §17 SEC-03).
+    /// The allow policy: egress to the configured proxy, LLM Gateway, and DNS only, each selected by the
+    /// namespace label every namespace carries. There is no CIDR rule, so a workspace cannot reach the
+    /// internet directly; the proxy is the only way out (SPEC §17 SEC-03).
     /// </summary>
     public static V1NetworkPolicy AllowPolicy(WorkspaceDesiredState desired)
     {

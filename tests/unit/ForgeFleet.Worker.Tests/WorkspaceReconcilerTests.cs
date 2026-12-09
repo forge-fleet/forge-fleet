@@ -15,6 +15,7 @@ public sealed class WorkspaceReconcilerTests
     {
         Enabled = true,
         StorageClass = "local-path",
+        Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
     };
 
     private static WorkspaceReconciler CreateReconciler(

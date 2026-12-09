@@ -347,7 +347,7 @@ src/ForgeFleet.Workspace.Api   fixed-template workspace operations (stub)
 src/ForgeFleet.Workspace.Cli   agent-facing CLI (stub)
 src/ForgeFleet.Integrations    GitHub App token minting
 images/                        gateway, BuildKit sandbox, and agent (Pi) images
-charts/                        Helm charts: platform foundation, egress proxy
+charts/                        Helm charts: platform foundation, egress proxy, LLM Gateway ingress
 deploy/                        EgressProfile CRD and profile catalogue
 infrastructure/local/          Lima VM config and nftables egress
 docs/                          ADRs, architecture, guides, threat model

@@ -5,8 +5,9 @@ namespace ForgeFleet.Worker.Tests;
 /// <summary>
 /// Asserts the objects the Worker actually sends to Kubernetes, not just the model: the namespace is
 /// <c>restricted</c>, the ServiceAccount has automount off, the default-deny policy carries both types and no
-/// rules, the allow policy reaches only the proxy and DNS, and the PVC and quota exist. Each assertion removes a
-/// property and is meant to fail if the renderer stops setting it (SPEC §17 SEC-02, SEC-03, ADR-0028).
+/// rules, the allow policy reaches only the configured proxy, Gateway, and DNS peers, and the PVC and quota
+/// exist. Each assertion removes a property and is meant to fail if the renderer stops setting it (SPEC §17
+/// SEC-02, SEC-03, ADR-0028).
 /// </summary>
 public sealed class WorkspaceObjectRendererTests
 {
@@ -16,6 +17,7 @@ public sealed class WorkspaceObjectRendererTests
             Enabled = true,
             StorageClass = "local-path",
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
+            Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
         }).Render(1, "attempt-1");
 
@@ -49,22 +51,35 @@ public sealed class WorkspaceObjectRendererTests
     }
 
     [Fact]
-    public void TheAllowPolicy_ReachesOnlyTheProxyAndDns_WithNoCidr()
+    public void TheAllowPolicy_ReachesExactlyTheConfiguredProxyGatewayAndDns_WithNoCidr()
     {
         var policy = WorkspaceObjectRenderer.AllowPolicy(Desired());
 
         Assert.Equal(["Egress"], policy.Spec.PolicyTypes);
-        Assert.Equal(2, policy.Spec.Egress.Count);
+        Assert.Equal(3, policy.Spec.Egress.Count);
 
+        // The peer set is exactly what the operator configured: proxy, Gateway, and DNS. No fourth peer and no
+        // duplicate — an unconfigured namespace would be a rule nobody asked for. SPEC §17 SEC-03.
         var selectedNamespaces = policy.Spec.Egress
             .SelectMany(rule => rule.To)
             .Select(peer => peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"])
             .ToList();
 
-        Assert.Equal(["platform", "kube-system"], selectedNamespaces);
+        Assert.Equal(["platform", "llm-gateway", "kube-system"], selectedNamespaces);
 
-        // No IPBlock anywhere: a CIDR rule is how a workspace would reach the internet without the proxy.
-        Assert.All(policy.Spec.Egress.SelectMany(rule => rule.To), peer => Assert.Null(peer.IpBlock));
+        // No IPBlock anywhere: a CIDR rule is how a workspace would reach the internet without the proxy. An
+        // empty namespace label map would select every namespace, so every peer must carry exactly the one
+        // name label the API server sets. SPEC §17 SEC-03.
+        foreach (var peer in policy.Spec.Egress.SelectMany(rule => rule.To))
+        {
+            Assert.Null(peer.IpBlock);
+            Assert.Null(peer.PodSelector);
+            Assert.NotNull(peer.NamespaceSelector);
+            Assert.Equal(
+                ["kubernetes.io/metadata.name"],
+                peer.NamespaceSelector.MatchLabels.Keys.ToList());
+            Assert.False(string.IsNullOrWhiteSpace(peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]));
+        }
 
         // DNS answers UDP and TCP on 53; admitting only TCP would drop name resolution in the workspace.
         var dnsPorts = policy.Spec.Egress
@@ -76,6 +91,66 @@ public sealed class WorkspaceObjectRendererTests
             .ToList();
 
         Assert.Equal(["TCP/53", "UDP/53"], dnsPorts);
+    }
+
+    [Fact]
+    public void TheAllowPolicy_AdmitsTheConfiguredGatewayPort_OnTcpOnly()
+    {
+        var policy = WorkspaceObjectRenderer.AllowPolicy(Desired());
+
+        var gateway = policy.Spec.Egress
+            .Single(rule => rule.To.Single().NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "llm-gateway");
+
+        var port = Assert.Single(gateway.Ports);
+        Assert.Equal("TCP", port.Protocol);
+        Assert.Equal("8080", port.Port.ToString());
+    }
+
+    [Fact]
+    public void AGatewayInNamespaceA_LeavesNamespaceBWithNoRule()
+    {
+        // The negative control: configure the Gateway in namespace A, then ask whether a request to B has a
+        // rule. It must not, even though B is a real namespace. A policy that admitted every namespace would
+        // pass a positive-only test. SPEC §17 SEC-03.
+        var policy = WorkspaceObjectRenderer.AllowPolicy(Desired());
+
+        static bool Admits(V1NetworkPolicy rendered, string ns) => rendered.Spec.Egress
+            .SelectMany(rule => rule.To)
+            .Any(peer => peer.NamespaceSelector?.MatchLabels is { } labels
+                && labels.TryGetValue("kubernetes.io/metadata.name", out var name)
+                && name == ns);
+
+        Assert.True(Admits(policy, "llm-gateway"));
+        Assert.False(Admits(policy, "some-other-namespace"));
+    }
+
+    [Fact]
+    public void APeerWithoutANamespaceOrPort_IsRefusedBeforeItIsRendered()
+    {
+        // The model's own negative control for an empty selector or a zero port: neither reaches the cluster.
+        // SPEC §17 SEC-03.
+        var state = Desired();
+        var blankNamespace = state with
+        {
+            Network = state.Network with
+            {
+                AllowedPeers =
+                [
+                    .. state.Network.AllowedPeers,
+                    new WorkspacePeerSpec { Namespace = " ", Ports = [new WorkspacePeerPort("TCP", 8080)] },
+                ],
+            },
+        };
+        Assert.Throws<InvalidOperationException>(blankNamespace.Validate);
+
+        var zeroPort = state with
+        {
+            Network = state.Network with
+            {
+                AllowedPeers = [new WorkspacePeerSpec { Namespace = "gateway", Ports = [new WorkspacePeerPort("TCP", 0)] }],
+            },
+        };
+        Assert.Throws<InvalidOperationException>(zeroPort.Validate);
     }
 
     [Fact]

@@ -1,0 +1,27 @@
+# Values for the LLM Gateway's ingress policy.
+#
+# The policy is the Gateway side of the attempt <-> Gateway pair. A workspace's own allow policy names
+# the Gateway namespace and port; this policy admits the attempt namespaces in return. Neither side is
+# opened to the cluster, and a namespace that is not an attempt has no rule here.
+
+namespace: platform
+
+gateway:
+  # Labels that select the Gateway pod(s), not every pod in the namespace. A broad podSelector such as
+  # {} would admit attempt traffic to unrelated workloads that share the namespace.
+  podLabels:
+    app.kubernetes.io/name: forgefleet-gateway
+  # The port the Gateway's Service exposes to attempt namespaces. The image listens on 8080.
+  port: 8080
+
+attemptNamespaces:
+  # Labels the Worker puts on every attempt namespace it creates (WorkspaceLabels). Selecting both the
+  # name and the managed-by label keeps this to attempt namespaces rather than every namespace with a
+  # coincidental name. There are deliberately no explicit namespace names: attempts are created at
+  # runtime, so a static list would be stale before the first run.
+  matchLabels:
+    app.kubernetes.io/name: forgefleet-workspace
+    app.kubernetes.io/managed-by: forgefleet
+
+# Labels merged into every object this chart creates.
+commonLabels: {}

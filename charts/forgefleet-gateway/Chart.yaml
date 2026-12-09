@@ -1,0 +1,21 @@
+apiVersion: v2
+name: forgefleet-gateway
+description: The LLM Gateway's ingress policy for a Forge Fleet execution cluster — attempt namespaces and nothing else.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - forgefleet
+  - kubernetes
+  - gateway
+  - llm
+home: https://github.com/forge-fleet/forge-fleet
+sources:
+  - https://github.com/forge-fleet/forge-fleet
+maintainers:
+  - name: Forge Fleet
+annotations:
+  # P1 of docs/architecture/infrastructure-management.md §14. This chart owns the policy that lets
+  # an attempt call the Gateway. It does not deploy the Gateway itself; the deployment belongs to the
+  # install issue (#76), which adds its own objects to this chart or its sibling.
+  forgefleet.io/phase: P1

@@ -18,6 +18,7 @@ public sealed class WorkerLoopWorkspaceTests
     {
         Enabled = true,
         StorageClass = "local-path",
+        Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
         ReconcileInterval = TimeSpan.FromSeconds(30),
     };
 

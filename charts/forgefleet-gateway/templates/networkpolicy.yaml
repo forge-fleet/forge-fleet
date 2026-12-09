@@ -1,0 +1,46 @@
+{{- /*
+The Gateway's own ingress rule. The platform namespace is default-deny, so the Gateway has no ingress at
+all until the chart that owns it adds one (docs/architecture/infrastructure-management.md §9.1). This rule
+admits exactly the attempt namespaces the Worker creates and the configured Gateway port — not the whole
+cluster, not an ipBlock, and not every pod in the namespace.
+
+The attempt selector is label-based because attempt namespaces are created at runtime (SPEC §7). An empty
+selector would admit every namespace, so an unset one is a render failure rather than a broad default
+(SPEC §17 SEC-03).
+*/ -}}
+{{- $namespace := required "namespace is required" .Values.namespace -}}
+{{- $gateway := .Values.gateway | default dict -}}
+{{- $gatewayLabels := $gateway.podLabels -}}
+{{- if not $gatewayLabels -}}
+{{- fail "gateway.podLabels must name at least one label; an empty pod selector would target every pod in the namespace" -}}
+{{- end -}}
+{{- $attempt := .Values.attemptNamespaces | default dict -}}
+{{- $attemptLabels := $attempt.matchLabels -}}
+{{- if not $attemptLabels -}}
+{{- fail "attemptNamespaces.matchLabels must name at least one label; an empty namespace selector would admit every namespace" -}}
+{{- end -}}
+{{- $port := int $gateway.port -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail "gateway.port must be between 1 and 65535" -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "forgefleet-gateway.fullname" . }}-ingress
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "forgefleet-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $gatewayLabels | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $attemptLabels | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}

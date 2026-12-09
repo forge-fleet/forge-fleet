@@ -49,7 +49,7 @@ public static partial class AttemptWorkspaceNames
     /// <summary>The default-deny NetworkPolicy's name.</summary>
     public static string DefaultDenyPolicy(string attemptId) => Sanitize(attemptId) + DefaultDenySuffix;
 
-    /// <summary>The allow NetworkPolicy's name — proxy and DNS only.</summary>
+    /// <summary>The allow NetworkPolicy's name — configured proxy, Gateway, and DNS peers only.</summary>
     public static string AllowPolicy(string attemptId) => Sanitize(attemptId) + AllowSuffix;
 
     /// <summary>

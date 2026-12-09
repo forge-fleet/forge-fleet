@@ -41,11 +41,36 @@ public sealed class WorkspaceOptions
     /// <summary>Per-container defaults, so a container that forgets a limit still gets a bounded one.</summary>
     public WorkspaceLimitRangeOptions LimitRange { get; set; } = new();
 
-    /// <summary>The one egress peer a workspace may reach besides DNS: the enforcing proxy.</summary>
+    /// <summary>The enforcing proxy a workspace may reach, besides DNS and the Gateway.</summary>
     public WorkspaceEgressProxyOptions EgressProxy { get; set; } = new();
+
+    /// <summary>
+    /// The LLM Gateway, which an attempt reaches directly for model calls. The Gateway's own ingress
+    /// policy admits attempt namespaces in return, so neither side has to be opened to the cluster
+    /// (SPEC §6.2, §15, §17 SEC-03).
+    /// </summary>
+    public WorkspaceGatewayOptions Gateway { get; set; } = new();
 
     /// <summary>Cluster DNS, which the proxy allow rule and name resolution both need.</summary>
     public WorkspaceDnsOptions Dns { get; set; } = new();
+
+    /// <summary>
+    /// The startup rule for an enabled workspace: the storage class, PVC size, Gateway peer, reconcile
+    /// interval, and cleanup bound must all be present. Kept here so the host and a test use one predicate
+    /// rather than two that can drift.
+    /// </summary>
+    public static bool SatisfiesEnabledRequirements(WorkspaceOptions workspace) =>
+        !workspace.Enabled
+        || (!string.IsNullOrWhiteSpace(workspace.StorageClass)
+            && !string.IsNullOrWhiteSpace(workspace.PvcSize)
+            && !string.IsNullOrWhiteSpace(workspace.Gateway.Namespace)
+            && workspace.Gateway.Port is > 0 and <= 65535
+            && workspace.ReconcileInterval > TimeSpan.Zero
+            && workspace.MaxCleanupPerPass > 0);
+
+    /// <summary>The operator-facing refusal used by startup validation.</summary>
+    public const string EnabledRequirementsMessage =
+        "Worker:Workspace with Enabled=true requires StorageClass, PvcSize, Gateway:Namespace, a positive Gateway:Port, a positive ReconcileInterval, and MaxCleanupPerPass.";
 
     /// <summary>How often the reconciler converges a held workspace and drains cleanup work.</summary>
     public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromSeconds(30);
