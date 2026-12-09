@@ -55,6 +55,12 @@ ARG PI_VERSION
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+# Before the install, not after: `npm install` checks for a newer npm as it runs, so an ENV declared
+# further down the file is too late to suppress the notice it prints.
+ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
+    NPM_CONFIG_FUND=false \
+    NPM_CONFIG_AUDIT=false
+
 # One layer for the whole toolchain. The pieces are sequential steps of the same lifecycle — apt
 # installs, gh is fetched and checksummed, Pi is installed and its version asserted, then the
 # non-root user is created — and splitting them would only add layers, since every input is an ARG
@@ -101,7 +107,8 @@ RUN set -eu; \
         echo "pi --version reported '${installed}' but the Dockerfile pins '${PI_VERSION}'" >&2; \
         exit 1; \
     fi; \
-    npm cache clean --force; \
+    # `rm -rf`, not `npm cache clean --force`: the cache is a directory (89 MB here), removing it
+    # needs no npm, and `clean --force` prints a warning about the flag it is being given.
     rm -rf /root/.npm /tmp/*; \
     \
     # Non-root by uid, not by name, so the image does not depend on a base-image user entry. \
@@ -114,8 +121,7 @@ WORKDIR /workspace
 
 ENV HOME=/home/agent \
     PI_OFFLINE=1 \
-    PI_SKIP_VERSION_CHECK=1 \
-    NPM_CONFIG_UPDATE_NOTIFIER=false
+    PI_SKIP_VERSION_CHECK=1
 
 # Owned by root, mode 0755: the agent executes the entrypoint but cannot rewrite it, so a command
 # the model runs cannot make itself run again with a different credential path on the next start.
