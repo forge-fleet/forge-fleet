@@ -64,7 +64,13 @@ fail() { echo "  FAIL  $*"; failures=$((failures + 1)); }
 run_probe() {
     local tag="$1" image="$2"
     shift 2
-    docker run --rm --entrypoint bash -v "$workdir:/probe:ro" \
+    local mounts=(-v "$workdir:/probe:ro")
+    # The chart check verifies real chart rendering, so it needs the charts mounted at the path the
+    # probe names. Other probes do not, and a read-only mount costs nothing.
+    if [[ "$tag" == "helm-chart" ]]; then
+        mounts+=(-v "$repo_root/charts:/charts:ro")
+    fi
+    docker run --rm --entrypoint bash "${mounts[@]}" \
         "$@" "$image" /probe/"$tag".sh 2>&1 || true
 }
 
@@ -209,6 +215,25 @@ echo 'built=yes'
 exit 0
 DOTNETBUILD
 
+cat >"$workdir/helm-chart.sh" <<'HELMCHART'
+# `helm version` only proves the binary starts. `helm lint` and `helm template` against the
+# repository's own chart prove the thing an agent needs it for, on the filesystem it will use.
+# The chart is mounted read-only, the way a workspace checkout is.
+set -u
+if helm lint /charts/forgefleet >/tmp/lint.log 2>&1; then
+    echo "lint=0 chart=/charts/forgefleet"
+else
+    echo "lint=$?"
+    tail -3 /tmp/lint.log
+fi
+if helm template verify /charts/forgefleet >/tmp/render.log 2>&1; then
+    grep -q 'kind: Namespace' /tmp/render.log && echo 'rendered=yes' || echo 'rendered=no'
+else
+    echo 'rendered=failed'
+fi
+exit 0
+HELMCHART
+
 cat >"$workdir/auth-guard.sh" <<'AUTHGUARD'
 # The two variables that decide whether `git` and `gh` can wait for a human. `0`/`1` means the
 # image fails closed; `unset` means AGENT_ALLOW_INTERACTIVE_AUTH=1 re-enabled the prompts.
@@ -342,7 +367,7 @@ else
 fi
 
 echo "== the base carries the scripting runtime an agent reaches for"
-for cmd in "python3 --version" "pip3 --version" "node --version"; do
+for cmd in "python3 --version" "pip3 --version" "node --version" "helm version --short"; do
     out_all="$(docker run --rm --entrypoint bash "$image_pi" -lc "$cmd" 2>&1)"
     out="${out_all%%$'\n'*}"
     if [[ -n "$out" && "$out" != *"not found"* ]]; then
@@ -351,6 +376,17 @@ for cmd in "python3 --version" "pip3 --version" "node --version"; do
         fail "${cmd%% *} is missing from the base: ${out:-<empty>}"
     fi
 done
+
+# A version string proves the binary runs; lint and template prove it can do the job an agent
+# needs it for, against this repository's own chart.
+echo "== helm can lint and render the platform chart"
+helm_probe="$(run_probe helm-chart "$image_pi")"
+echo "$helm_probe" | sed 's/^/    /'
+if grep -qx 'lint=0 chart=/charts/forgefleet' <<<"$helm_probe"; then
+    pass "helm lint and helm template succeed as uid 10001"
+else
+    fail "helm could not lint or render the chart: $(tr '\n' ';' <<<"$helm_probe")"
+fi
 
 echo "== every image runs as a non-root user"
 for image in "$image_pi" "$image_dotnet" "$image_java"; do
