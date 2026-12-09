@@ -38,7 +38,7 @@ spec:
       # A digest you have not pulled yet is fetched regardless of the policy. Do not switch to
       # `:latest`, which can be re-pointed: kubelet would keep the stale local copy under
       # `IfNotPresent`, and the example would stop matching the file it is described by.
-      image: ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:f7956f53b753818d2e37c4a3e10a1fc813ff8248fa37e61647f05a9ae6f4e8e0
+      image: ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:ad42f3a3f7942362e6b3b9672c28926a7d5e0fac71c1e79b6145833972d0ae37
       imagePullPolicy: IfNotPresent
       # Through the entrypoint, so what is exercised is the image's own start-time contract:
       # config resolution, key scrubbing, git identity, and --no-approve.
