@@ -547,7 +547,7 @@ jobs:
           # either marker matched the "running…" status comment itself, so a reviewer that posted
           # nothing left that text in place, it contained no verdict emoji, and the fallback below
           # reported a silent tooling failure as "❌ has findings" — the one outcome a reader must
-          # never be given by accident. A status comment is now recognised as what it is.
+          # never be given by accident. A status comment is now recognized as what it is.
           read_comment() {
             gh pr view "$PR_NUMBER" --json comments \
               --jq "[.comments[] | select(.author.login == \"github-actions\")
