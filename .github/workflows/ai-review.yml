@@ -278,7 +278,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -403,6 +403,14 @@ jobs:
             --model=ollama/deepseek-v4.1-flash \
             > "$REVIEW_MD" 2> "$REVIEW_ERR" || status=$?
           echo "REVIEW_SECONDS=$(( $(date +%s) - review_start ))" >> "$GITHUB_ENV"
+          # A clean exit with nothing on stdout is not a completed review. The agent posts by
+          # editing the status comment, so the capture is only a fallback — but an empty one means
+          # the CLI did no work, and without this the step reported success and the summary then
+          # read the untouched "running…" comment. Treat it as a failure so the fallback runs.
+          if [ "$status" -eq 0 ] && [ ! -s "$REVIEW_MD" ]; then
+            echo "::warning::Copilot CLI exited 0 but produced no output; treating it as a failure."
+            status=1
+          fi
           if [ "$status" -ne 0 ]; then
             echo "::warning::Copilot CLI exited $status; the fallback step will post what it captured."
           fi
@@ -430,6 +438,19 @@ jobs:
           fi
           if [ ! -s "$REVIEW_MD" ]; then
             echo "::warning::Reviewer produced no output and no review was posted. See the log above."
+            if [ -z "${COMMENT_ID:-}" ]; then
+              echo "::warning::No status comment to update, so the pull request keeps whatever it has."
+              exit 0
+            fi
+            # Replace the status comment anyway: leaving "AI review: running…" on the pull request
+            # lets a later reader, or the summary step, mistake it for a finished review.
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+              -f body="$(printf '%s\n' \
+                '<!-- ai-review:findings -->' \
+                '## AI review ❔' \
+                '' \
+                '<sub>The reviewer exited without producing a review. This is a tooling failure, not a verdict;' \
+                "see the [run](${run_link}) logs.</sub>")" >/dev/null
             exit 0
           fi
           # Edit the same comment the review would have edited. A failed run must not add a
@@ -522,15 +543,31 @@ jobs:
               | head -1 | grep -oE '[0-9]+' | head -1 || true
           }
 
-          # The review is the single AI-review comment on the pull request: the status
-          # comment the reviewer replaced. review.md is only a fallback for a failed run.
-          body=$(gh pr view "$PR_NUMBER" --json comments \
-            --jq '[.comments[] | select(.author.login == "github-actions")
-                   | select(.body | contains("<!-- ai-review:"))][0].body // ""' \
-            2>/dev/null || true)
+          # The review body carries the `findings` marker, never the `status` marker. Selecting
+          # either marker matched the "running…" status comment itself, so a reviewer that posted
+          # nothing left that text in place, it contained no verdict emoji, and the fallback below
+          # reported a silent tooling failure as "❌ has findings" — the one outcome a reader must
+          # never be given by accident. A status comment is now recognised as what it is.
+          read_comment() {
+            gh pr view "$PR_NUMBER" --json comments \
+              --jq "[.comments[] | select(.author.login == \"github-actions\")
+                     | select(.body | contains(\"$1\"))][0].body // \"\"" \
+              2>/dev/null || true
+          }
+
+          body=$(read_comment '<!-- ai-review:findings -->')
+          status_body=$(read_comment '<!-- ai-review:status -->')
           if [ -z "$body" ] && [ -s "$REVIEW_MD" ]; then
             body=$(cat "$REVIEW_MD")
           fi
+          # An unfinished comment is not a review: the status text ("AI review: running…") or a
+          # findings body whose heading still says so. Treating either as content is what let a
+          # silent failure be reported as findings.
+          is_unfinished() {
+            printf '%s' "$1" | head -1 | grep -qiE 'ai review: *running|ai-review:status'
+          }
+          if [ -n "$body" ] && is_unfinished "$body"; then body=""; fi
+          if [ -n "$status_body" ] && is_unfinished "$status_body"; then status_body=""; fi
 
           # The prompt requires the verdict emoji in the heading, so read it rather than
           # re-deriving a verdict from prose. Fall back to the finding counts when an older
@@ -543,12 +580,18 @@ jobs:
           esac
           if [ -z "$verdict" ]; then
             if [ -z "$body" ]; then
-              verdict="❔" ; status="no review"
+              # Nothing was posted. Say so: this is a tooling outcome, and reporting it as a
+              # passing or blocking review would be a lie in one direction or the other.
+              verdict="❔" ; status="no review was produced"
             elif printf '%s' "$body" | grep -qiE 'no (P1|findings)'; then
               verdict="✅" ; status="passing"
             else
               verdict="❌" ; status="has findings"
             fi
+          fi
+          # The counts come from a findings body only; a placeholder body has none.
+          if [ -z "$body" ]; then
+            p1="" ; p2="" ; p3=""
           fi
 
           p1=$(count_level "$body" P1)
@@ -561,7 +604,11 @@ jobs:
             echo "| | |"
             echo "| --- | --- |"
             echo "| Verdict | ${status} |"
-            echo "| Findings | P1 ${p1} · P2 ${p2} · P3 ${p3} |"
+            if [ -n "$body" ]; then
+              echo "| Findings | P1 ${p1:-0} · P2 ${p2:-0} · P3 ${p3:-0} |"
+            else
+              echo "| Findings | not reported — the reviewer produced no review |"
+            fi
             echo "| Model | \`deepseek-v4.1-flash\` on Ollama |"
             echo "| Review time | ${REVIEW_SECONDS:-?} s |"
             echo "| Base | \`${BASE_REF}\` |"
