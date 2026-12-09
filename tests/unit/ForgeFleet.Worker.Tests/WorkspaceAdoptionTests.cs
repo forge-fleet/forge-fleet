@@ -13,6 +13,7 @@ public sealed class WorkspaceAdoptionTests
             Enabled = true,
             StorageClass = "local-path",
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
+            Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
         }).Render(1, "attempt-1");
 

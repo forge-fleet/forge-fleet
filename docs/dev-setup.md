@@ -196,12 +196,19 @@ so a Worker pointed only at a Control Plane does not need a cluster. To enable i
       "Enabled": true,
       "StorageClass": "local-path",
       "PvcSize": "10Gi",
+      "Gateway": { "Namespace": "platform", "Port": 8080 },
       "ReconcileInterval": "00:00:30",
       "MaxCleanupPerPass": 10
     }
   }
 }
 ```
+
+`Gateway:Namespace` is required when the workspace is enabled: the attempt reaches the LLM Gateway
+directly, and an enabled Worker with no Gateway peer refuses to start rather than rendering a
+workspace that cannot make its first model call. The Gateway's own ingress policy is
+[charts/forgefleet-gateway](../charts/forgefleet-gateway/README.md), which admits attempt namespaces
+on the same port.
 
 The Worker reads the in-cluster configuration when it runs in a Pod and the kubeconfig otherwise, and
 proves its authority with a `SelfSubjectAccessReview` before registering: it needs `get`, `create`, `update`,

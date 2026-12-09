@@ -38,7 +38,7 @@ limitRange:
   defaultMemory: 1Gi
 
 # Default-deny networking for the platform namespace. Allowed peers are added by the
-# charts that own them (egress proxy, registry, Worker), not here.
+# charts that own them (egress proxy, LLM Gateway, registry, Worker), not here.
 networkPolicy:
   enabled: true
 

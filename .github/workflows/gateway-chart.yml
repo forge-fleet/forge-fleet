@@ -1,0 +1,52 @@
+name: Gateway chart
+
+# Gate for the LLM Gateway ingress chart (charts/forgefleet-gateway, issue #88). It renders the
+# policy, asserts it admits attempt namespaces and nothing else, and proves each assertion rejects
+# a deliberately broken manifest (empty selector, ipBlock, a second namespace, a wrong port). See
+# scripts/gateway/verify-gateway-chart.sh.
+#
+# A separate workflow from ci.yml, and filtered by `paths`, for the reason recorded in
+# images.yml and egress-chart.yml: this check only matters when the chart or its assertions
+# change, and it must NOT be a required check in the main ruleset. A filtered workflow reports no
+# status on an unrelated change, so making it required would leave every other PR pending forever.
+
+on:
+  pull_request:
+    paths:
+      - charts/forgefleet-gateway/**
+      - scripts/gateway/**
+      - .github/workflows/gateway-chart.yml
+  push:
+    branches: [main]
+    paths:
+      - charts/forgefleet-gateway/**
+      - scripts/gateway/**
+      - .github/workflows/gateway-chart.yml
+
+concurrency:
+  group: gateway-chart-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  chart:
+    name: Gateway chart check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # helm, ruby, and python3 are preinstalled on the hosted runner. No cluster and no image pull:
+      # this chart owns the policy only.
+      - name: Verify the tooling the check needs
+        run: |
+          helm version --short
+          ruby --version
+          python3 --version
+
+      - name: Render and verify the gateway chart
+        run: make gateway-chart-check

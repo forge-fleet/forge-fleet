@@ -41,8 +41,10 @@ claim and while it holds the lease, renders `WorkspaceDesiredState` from `Worksp
 through `IWorkspaceCluster`. The template is a pure function of the attempt id and the operator's
 `Worker:Workspace` configuration — a namespace with `restricted` Pod Security labels, a token-less default
 ServiceAccount, a workspace PVC, a `ResourceQuota`, a `LimitRange`, a default-deny NetworkPolicy, and an allow
-policy that reaches only the egress proxy and DNS. There is no arbitrary PodSpec, Secret, or manifest on this
-path, and the model refuses to render if a negative control is missing.
+policy that reaches only the egress proxy, LLM Gateway, and DNS. The Gateway is a direct peer, not a destination
+through the proxy: the attempt token is its credential and its own policy enforces budget and model policy. There
+is no arbitrary PodSpec, Secret, or manifest on this path, and the model refuses to render if a negative control
+is missing.
 
 The Control Plane gains a workspace surface: `PUT …/runs/{runId}/workspace` records the namespace the Worker
 created, `PUT …/runs/{runId}/cleanup` records each reclaim step, and `GET …/cleanup` lists finished provisioned
@@ -118,9 +120,12 @@ namespace yet — the agent Job and Supervisor are the next issue — so the pla
 ## Verification
 
 `WorkspaceTemplateTests` renders the desired state and asserts every negative control — restricted and complete
-Pod Security labels, no automounted token, both policy types, only the proxy and DNS peers, a quota and a limit
-range, and a DNS-valid namespace — and proves a downgraded Pod Security label fails `Validate`. Each assertion
-is written so removing the property fails the test. `WorkspaceObjectRendererTests` asserts the same properties on
+Pod Security labels, no automounted token, both policy types, only the proxy, Gateway, and DNS peers, a quota and
+a limit range, and a DNS-valid namespace — and proves a downgraded Pod Security label fails `Validate`. The
+Gateway peer is itself configuration (`Worker:Workspace:Gateway` `Namespace` and `Port`), never a baked-in
+hostname, and an enabled workspace without it refuses startup rather than rendering a workspace that fails its
+first model call (issue #88, SPEC §6.2, §17 SEC-03). Each assertion is written so removing the property fails
+the test. `WorkspaceObjectRendererTests` asserts the same properties on
 the Kubernetes objects the Worker actually sends. `WorkspaceReconcilerTests` proves a claim provisions once and a
 second pass converges, a re-claim at a higher epoch re-applies the same namespace, a lost lease stops before the
 record, an RBAC denial fails closed, a transient failure retries, and cleanup moves `InProgress → Succeeded` with

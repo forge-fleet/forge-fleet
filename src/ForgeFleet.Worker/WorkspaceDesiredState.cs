@@ -25,7 +25,7 @@ public sealed record WorkspaceDesiredState
     public required WorkspaceLimitRangeSpec LimitRange { get; init; }
     public required WorkspaceServiceAccountSpec ServiceAccount { get; init; }
 
-    /// <summary>Ingress and egress are both denied by default; the allow policy re-opens exactly two peers.</summary>
+    /// <summary>Ingress and egress are both denied by default; the allow policy re-opens only configured peers.</summary>
     public required WorkspaceNetworkSpec Network { get; init; }
 
     private static readonly string[] RequiredPodSecurityLabels =
@@ -79,7 +79,19 @@ public sealed record WorkspaceDesiredState
         if (Network.AllowedPeers.Count == 0)
         {
             throw new InvalidOperationException(
-                "A workspace allow policy must name at least the proxy and DNS peers; an empty allow list would starve the workload. SPEC §17 SEC-03.");
+                "A workspace allow policy must name at least the proxy, Gateway, and DNS peers; an empty allow list would starve the workload. SPEC §17 SEC-03.");
+        }
+
+        // A peer with no namespace would render a selector that admits a namespace nobody configured, and
+        // one with no usable port would render a rule that admits no traffic. Both are negative controls the
+        // template must fail before the cluster sees them (SPEC §17 SEC-03).
+        if (Network.AllowedPeers.Any(peer =>
+                string.IsNullOrWhiteSpace(peer.Namespace)
+                || peer.Ports.Count == 0
+                || peer.Ports.Any(port => string.IsNullOrWhiteSpace(port.Protocol) || port.Port is <= 0 or > 65535)))
+        {
+            throw new InvalidOperationException(
+                "Every workspace peer needs a namespace and at least one valid protocol/port; a blank selector or port would widen the policy or admit nothing. SPEC §17 SEC-03.");
         }
     }
 }

@@ -14,12 +14,12 @@ picture in [SPEC §6](../../SPEC.md#6-system-context) and
 [§7](../../SPEC.md#7-deployment-topology-and-sizing); it does not redefine anything there.
 
 **Read the status caveat first.** [AGENTS.md](../../AGENTS.md) records the P1 foundation as
-built: the Helm chart in `charts/forgefleet`, the EgressProfile CRD and profile manifests in
-`deploy/`, and the Lima VM + nftables egress in `infrastructure/local/` all exist as concrete
-files. The rest of this document — the Worker chart, egress proxy, registry, GitOps controller
-wiring, and every Make target below — is still design. Command names, CRD names, namespaces, and
-Make targets for not built components are proposals, not an installer, and no version or
-checksum below has been tested.
+built: the Helm charts in `charts/forgefleet`, `charts/forgefleet-egress`, and
+`charts/forgefleet-gateway`, the EgressProfile CRD and profile manifests in `deploy/`, and the Lima
+VM + nftables egress in `infrastructure/local/` all exist as concrete files. The rest of this
+document — the Worker chart, registry, GitOps controller wiring, and every Make target below — is
+still design. Command names, CRD names, namespaces, and Make targets for not built components are
+proposals, not an installer, and no version or checksum below has been tested.
 
 The companion guide for a single development machine is
 [local macOS/K3s](../guides/local-macos-k3s.md). Requirements live in
@@ -444,8 +444,8 @@ Two boundaries are deliberate:
   template ([§7](#7-runtime-creating-a-workspace)). A namespace per workspace in Git would turn
   every attempt into a Git change.
 - **The chart does not add allow rules.** The platform namespace is default-deny, so a pod there
-  has no network — including DNS — until the chart that owns a peer (egress proxy, registry,
-  Worker) adds it. That keeps ownership with one chart per object ([§6](#6-ownership-and-source-of-truth)).
+  has no network — including DNS — until the chart that owns a peer (egress proxy, LLM Gateway,
+  registry, Worker) adds it. That keeps ownership with one chart per object ([§6](#6-ownership-and-source-of-truth)).
 
 The Kubernetes layer here complements the node allowlist in
 [the local guide](../guides/local-macos-k3s.md#91-external-isolation); neither replaces the other.
@@ -475,6 +475,25 @@ compiled set leaves the proxy refusing everything (EG-14).
 authenticated short-lived proxy credentials (§8 forbids trusting a header or a claimed workspace
 ID), and that is the reconciler's job ([egress profiles §9.3](../egress-profiles.md#93-reconciliation)).
 It is out of scope for this chart and is not simulated.
+
+### 9.1.2 LLM Gateway chart (P1)
+
+The Gateway side of the attempt ↔ Gateway pair is
+[charts/forgefleet-gateway](../../charts/forgefleet-gateway/README.md). It renders one Ingress
+`NetworkPolicy` in the Gateway namespace: the Gateway's pods, the attempt namespaces the Worker
+creates, and the configured Gateway port. It does not deploy the Gateway image (the install issue
+owns that), add an Egress policy, or admit the whole cluster.
+
+```bash
+helm install forgefleet-gateway charts/forgefleet-gateway --set namespace=platform
+make gateway-chart-check                                  # the gate CI runs
+```
+
+The Worker's allow policy names the same Gateway namespace and port, so the pair is configuration
+on both sides rather than a hostname in code. The chart's negative controls reject an empty
+`namespaceSelector`, an `ipBlock`, a second source, and a wrong port before a cluster sees them
+(SPEC §6.2, §17 SEC-03). The Gateway is reached directly, not through the egress proxy: its ingress
+rule admits attempts and its own outbound path is a separate policy.
 
 ## 10. Worker reconciler design (.NET)
 

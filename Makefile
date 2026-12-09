@@ -11,7 +11,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
 .PHONY: crds vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
-        egress-chart-check crds catalog-check crd-schema crd-schema-check \
+        egress-chart-check gateway-chart-check crds catalog-check crd-schema crd-schema-check \
         frontmatter-check agent-image-check
 
 vm-create:
@@ -52,6 +52,12 @@ egress-check:
 # pass means the egress-chart workflow passes. Needs helm and docker, no cluster.
 egress-chart-check:
 	./scripts/egress/verify-egress-chart.sh
+
+# Render the LLM Gateway ingress chart and assert it admits attempt namespaces and nothing else.
+# The negative controls in the script break each property and require it to fail. Needs helm,
+# ruby, and python3; no cluster. The same command the gateway-chart workflow runs.
+gateway-chart-check:
+	./scripts/gateway/verify-gateway-chart.sh
 
 # Validate the egress profile catalogue against its CRD schema, server-side. The
 # CRD must be installed first: catalog-check installs it, then dry-runs every

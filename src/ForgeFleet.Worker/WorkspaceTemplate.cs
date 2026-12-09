@@ -67,6 +67,15 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options)
                         Namespace = options.EgressProxy.Namespace,
                         Ports = [new WorkspacePeerPort("TCP", options.EgressProxy.Port)],
                     },
+                    // The LLM Gateway is a direct peer, not a destination through the proxy: the attempt token
+                    // is the credential and the Gateway enforces budget and model policy itself (SPEC §6.2,
+                    // §15). Its namespace is required because an omitted peer would let the workspace render
+                    // and then fail its first model request (SPEC §17 SEC-03).
+                    new WorkspacePeerSpec
+                    {
+                        Namespace = Required(options.Gateway.Namespace, $"{nameof(options.Gateway)}:{nameof(options.Gateway.Namespace)}"),
+                        Ports = [new WorkspacePeerPort("TCP", options.Gateway.Port)],
+                    },
                     // DNS answers on UDP 53 and, for truncated responses, TCP 53. Resolvers query UDP first, so
                     // a policy that allowed only TCP would drop name resolution inside the workspace.
                     new WorkspacePeerSpec

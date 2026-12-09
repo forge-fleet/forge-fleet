@@ -39,12 +39,8 @@ builder.Services
     .AddOptions<WorkspaceOptions>()
     .Bind(builder.Configuration.GetSection(WorkspaceOptions.SectionName))
     .Validate(
-        workspace => !workspace.Enabled
-            || (!string.IsNullOrWhiteSpace(workspace.StorageClass)
-                && !string.IsNullOrWhiteSpace(workspace.PvcSize)
-                && workspace.ReconcileInterval > TimeSpan.Zero
-                && workspace.MaxCleanupPerPass > 0),
-        "Worker:Workspace with Enabled=true requires StorageClass, PvcSize, a positive ReconcileInterval, and MaxCleanupPerPass.")
+        WorkspaceOptions.SatisfiesEnabledRequirements,
+        WorkspaceOptions.EnabledRequirementsMessage)
     .ValidateOnStart();
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<WorkspaceOptions>>().Value);
 builder.Services.AddSingleton(sp => new WorkspaceTemplate(sp.GetRequiredService<WorkspaceOptions>()));
