@@ -24,6 +24,7 @@ a reader can see which side a change opens (SPEC §17 SEC-03).
 {{- if not $gatewayLabels -}}
 {{- fail "gateway.podLabels must name at least one label; an empty pod selector would target every pod in the namespace" -}}
 {{- end -}}
+{{- include "forgefleet-gateway.validateLabels" $gatewayLabels -}}
 {{- $egress := .Values.egress | default dict -}}
 {{- $dns := $egress.dns | default dict -}}
 {{- $dnsNamespaceValue := required "egress.dns.namespace is required" $dns.namespace -}}

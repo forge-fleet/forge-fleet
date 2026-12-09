@@ -18,11 +18,13 @@ selector would admit every namespace, so an unset one is a render failure rather
 {{- if not $gatewayLabels -}}
 {{- fail "gateway.podLabels must name at least one label; an empty pod selector would target every pod in the namespace" -}}
 {{- end -}}
+{{- include "forgefleet-gateway.validateLabels" $gatewayLabels -}}
 {{- $attempt := .Values.attemptNamespaces | default dict -}}
 {{- $attemptLabels := $attempt.matchLabels -}}
 {{- if not $attemptLabels -}}
 {{- fail "attemptNamespaces.matchLabels must name at least one label; an empty namespace selector would admit every namespace" -}}
 {{- end -}}
+{{- include "forgefleet-gateway.validateLabels" $attemptLabels -}}
 {{- if ne (include "forgefleet-gateway.validPort" $gateway.port) "true" -}}
 {{- fail (printf "gateway.port must be an integer between 1 and 65535 (got %v)" $gateway.port) -}}
 {{- end -}}

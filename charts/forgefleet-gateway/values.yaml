@@ -14,7 +14,8 @@ namespace: platform
 
 gateway:
   # Labels that select the Gateway pod(s), not every pod in the namespace. A broad podSelector such as
-  # {} would admit attempt traffic to unrelated workloads that share the namespace.
+  # {} would admit attempt traffic to unrelated workloads that share the namespace. Every value must be
+  # a string; quote a numeric-looking value in `--set-json`, or use `--set-string`.
   podLabels:
     app.kubernetes.io/name: forgefleet-gateway
   # The port the Gateway's Service exposes to attempt namespaces. The image listens on 8080. It must
@@ -25,7 +26,7 @@ attemptNamespaces:
   # Labels the Worker puts on every attempt namespace it creates (WorkspaceLabels). Selecting both the
   # name and the managed-by label keeps this to attempt namespaces rather than every namespace with a
   # coincidental name. There are deliberately no explicit namespace names: attempts are created at
-  # runtime, so a static list would be stale before the first run.
+  # runtime, so a static list would be stale before the first run. Every value must be a string.
   matchLabels:
     app.kubernetes.io/name: forgefleet-workspace
     app.kubernetes.io/managed-by: forgefleet
@@ -52,5 +53,5 @@ egress:
   #    except:
   #      - 198.51.100.0/24
 
-# Labels merged into every object this chart creates.
+# Labels merged into every object this chart creates. Every value must be a string.
 commonLabels: {}
