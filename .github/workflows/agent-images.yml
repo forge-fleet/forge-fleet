@@ -89,6 +89,10 @@ jobs:
           filters: |
             base:
               - 'images/agent-pi/**'
+              # The verify script IS the gate for these images. A change to it that is not in this
+              # list runs no verification at all: PR #103 fixed a SIGPIPE that made the gate exit
+              # 141 after every check passed, and the job reported success having run nothing.
+              - 'scripts/m0/verify-agent-image.sh'
             dotnet:
               - 'images/agent-pi-dotnet/**'
             java:
