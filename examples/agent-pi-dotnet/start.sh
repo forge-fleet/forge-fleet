@@ -27,6 +27,34 @@ dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mode="${1:-debug}"
 shift || true
 
+# allocate_instance picks the next free id by looking at what already exists. `chat` and the other
+# interactive modes call this when INSTANCE is unset: sharing one Pod between terminals shares one
+# container, one /workspace, and one Pi session directory, so three terminals became three `pi`
+# processes editing the same checkout. An explicit INSTANCE still wins, for resuming a session.
+allocate_instance() {
+    local used max=0 name n
+    used="$(kubectl --context "$context" get pods -o name 2>/dev/null | sed 's|^pod/||' || true)"
+    for name in $used; do
+        case "$name" in
+            "$base_pod") n=0 ;;
+            "$base_pod"-*) n="${name#"$base_pod"-}"; [[ "$n" =~ ^[0-9]+$ ]] || continue ;;
+            *) continue ;;
+        esac
+        # `if`, not `(( … )) && …`: a false arithmetic test returns 1, and under `set -e` that
+        # can end the script instead of just skipping the assignment.
+        if (( n > max )); then
+            max="$n"
+        fi
+    done
+    echo $(( max + 1 ))
+}
+
+if [[ -z "$instance" ]]; then
+    case "$mode" in
+        debug|chat|rpc) instance="$(allocate_instance)" ;;
+    esac
+fi
+
 if [[ -n "$instance" ]]; then
     # No dot in a Pod name, and DNS-1123 caps it at 63 characters.
     if [[ ! "$instance" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
@@ -161,13 +189,18 @@ case "$mode" in
         if [[ "${1:-}" == "all" ]]; then
             kube delete pods -l "$label" --ignore-not-found
             kube delete secret agent-git agent-github --ignore-not-found
-        else
+        elif [[ -n "${INSTANCE:-}" ]]; then
             kube delete pod "$pod" --ignore-not-found
-            # The Secrets are shared by every instance, so `delete` with no instance removes them
-            # only when nothing else is running; `delete all` is the explicit form.
-            if [[ -z "$instance" && -z "$(kube get pods -l "$label" -o name 2>/dev/null)" ]]; then
+            # The Secrets are shared by every instance, so they go only when nothing is left.
+            if [[ -z "$(kube get pods -l "$label" -o name 2>/dev/null)" ]]; then
                 kube delete secret agent-git agent-github --ignore-not-found
             fi
+        else
+            # Refuse rather than guess. `delete` used to target the base Pod, which is now one of
+            # several, so a bare `delete` could remove the session another terminal is using.
+            echo "which one? pass INSTANCE=<id> or 'delete all'." >&2
+            kube get pods -l "$label" -o custom-columns='NAME:.metadata.name,PHASE:.status.phase' >&2 || true
+            exit 2
         fi
         ;;
     *)

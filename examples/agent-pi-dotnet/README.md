@@ -100,19 +100,39 @@ exec` starts a new process from the pod spec and inherits none of it — which i
 
 ## Several agents at once
 
-`INSTANCE` names a separate Pod. Each gets its own `emptyDir` workspace, its own Pi session
-directory, and its own entrypoint, and they all read the same Secrets:
+`chat`, `debug`, and `rpc` **allocate a new Pod each time they run**. The id is the next free
+number, so three terminals get three Pods without any flag:
 
 ```bash
-INSTANCE=1 ./start.sh chat       # pod agent-pi-dotnet-1, in this terminal
-INSTANCE=2 ./start.sh chat       # pod agent-pi-dotnet-2, in another terminal
+./start.sh chat     # terminal 1 -> agent-pi-dotnet-1
+./start.sh chat     # terminal 2 -> agent-pi-dotnet-2
 ./start.sh list
-./start.sh delete all            # every instance, and both Secrets
+agent-pi-dotnet-1   Running
+agent-pi-dotnet-2   Running
 ```
 
-`delete` with no `INSTANCE` removes one Pod and the Secrets only when no other instance is left;
-`delete all` is the explicit form. Pods are selected by the `app.kubernetes.io/name` label, so
-`delete all` cannot touch anything this example did not create.
+Set `INSTANCE` to reuse a specific one, which is how a session is resumed after a terminal closes:
+
+```bash
+INSTANCE=2 ./start.sh chat
+```
+
+Sharing a Pod was the earlier behaviour and it was wrong: one container means one `/workspace`, one
+Pi session directory, and one clone — three terminals became three `pi` processes editing the same
+checkout. Each Pod now has its own `emptyDir` workspace, its own session directory, and its own
+entrypoint, and they all read the same Secrets.
+
+`delete` refuses to guess when several instances exist:
+
+```console
+$ ./start.sh delete
+which one? pass INSTANCE=<id> or 'delete all'.
+agent-pi-dotnet-1   Running
+agent-pi-dotnet-2   Running
+```
+
+`./start.sh delete all` removes every instance and both Secrets. Pods are selected by the
+`app.kubernetes.io/name` label, so it cannot touch anything this example did not create.
 
 ## Interactive login (local only)
 
