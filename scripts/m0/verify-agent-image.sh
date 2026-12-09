@@ -335,7 +335,8 @@ fi
 
 echo "== the base carries the scripting runtime an agent reaches for"
 for cmd in "python3 --version" "pip3 --version" "node --version"; do
-    out="$(docker run --rm --entrypoint bash "$image_pi" -lc "$cmd" 2>&1 | head -1)"
+    out_all="$(docker run --rm --entrypoint bash "$image_pi" -lc "$cmd" 2>&1)"
+    out="${out_all%%$'\n'*}"
     if [[ -n "$out" && "$out" != *"not found"* ]]; then
         pass "${cmd%% *} answers: ${out}"
     else
@@ -367,7 +368,10 @@ if grep -qx 'built=yes' <<<"$dotnet_probe"; then
 else
     fail "a build as the agent's uid failed: $(tr '\n' ';' <<<"$dotnet_probe")"
 fi
-java_version="$(docker run --rm --entrypoint java "$image_java" --version 2>&1 | head -1)"
+# No `| head -1` here or below: `set -o pipefail` reports the producer's SIGPIPE, not head's
+# success, so the gate failed with exit 141 on a run where every check had already printed PASS.
+java_all="$(docker run --rm --entrypoint java "$image_java" --version 2>&1)"
+java_version="${java_all%%$'\n'*}"
 if grep -q 'openjdk 25\.' <<<"$java_version"; then
     pass "java --version reports ${java_version}"
 else
