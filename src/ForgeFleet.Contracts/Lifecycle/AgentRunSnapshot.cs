@@ -53,4 +53,10 @@ public sealed record AgentRunSnapshot
     /// is never here — only what the platform persists (ADR-0026).
     /// </summary>
     public AttemptCredentialMetadata? Credential { get; init; }
+
+    /// <summary>
+    /// The run's GitHub App installation token in its sealed form, or <see langword="null"/> when none was
+    /// minted — a run with no repository binding, or one created before this surface existed. ADR-0039.
+    /// </summary>
+    public GitHubInstallationCredential? GitHubCredential { get; init; }
 }

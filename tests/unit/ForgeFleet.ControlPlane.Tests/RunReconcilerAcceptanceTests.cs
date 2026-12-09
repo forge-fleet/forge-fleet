@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Reconciliation;
 using Microsoft.EntityFrameworkCore;
@@ -94,6 +95,7 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         var sweep = new PostgresRunReconcilerStore(
             new ControlPlaneDbContext(fixture.BuildOptions()),
             gateway,
+            DisabledGitHubCredentialClient.Instance,
             NullLogger<PostgresRunReconcilerStore>.Instance);
 
         var pass = Task.Run(() => sweep.ReconcileAsync(DateTimeOffset.UtcNow, 100, CancellationToken.None));

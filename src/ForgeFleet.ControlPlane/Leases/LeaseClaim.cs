@@ -13,7 +13,12 @@ public abstract record LeaseClaim
     {
     }
 
-    /// <summary>A lease was inserted and the run moved <c>Pending → Starting</c> in the same transaction.</summary>
+    /// <summary>
+    /// A lease was inserted and the run moved <c>Pending → Starting</c> in the same transaction.
+    /// <paramref name="InstallationToken"/> is the run's GitHub App installation token, present only when the
+    /// run has a repository binding and this host mints: it is handed over once, here, and never stored in
+    /// plaintext. ADR-0039.
+    /// </summary>
     public sealed record Granted(
         Lease Lease,
         string TaskId = "",
@@ -22,9 +27,16 @@ public abstract record LeaseClaim
         int? CredentialRequestLimit = null,
         int? CredentialMaxConcurrentRequests = null,
         long? CredentialInputTokenLimit = null,
-        long? CredentialOutputTokenLimit = null) : LeaseClaim;
+        long? CredentialOutputTokenLimit = null,
+        string? InstallationToken = null,
+        DateTimeOffset? InstallationTokenExpiresAt = null) : LeaseClaim;
 
-    public sealed record GatewayFailure(string Detail) : LeaseClaim;
+    /// <summary>
+    /// The claim was refused because a credential could not be minted. <paramref name="Reason"/> is the
+    /// machine-readable code the endpoint reports, so a caller can tell an LLM credential failure from a
+    /// GitHub one without reading prose. The run was requeued and is claimable again either way.
+    /// </summary>
+    public sealed record CredentialFailure(string Detail, string Reason) : LeaseClaim;
 
     /// <summary>No <c>Pending</c> run was available. Answered as <c>204</c>, not an error.</summary>
     public sealed record NothingAvailable : LeaseClaim;

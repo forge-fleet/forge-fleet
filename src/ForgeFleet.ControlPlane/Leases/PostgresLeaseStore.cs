@@ -1,6 +1,7 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -29,12 +30,13 @@ public sealed class PostgresLeaseStore : ILeaseStore
     private readonly IOptions<LeaseOptions> options;
     private readonly ILogger<PostgresLeaseStore> logger;
     private readonly ILifecycleGatewayClient gateway;
+    private readonly IGitHubCredentialClient github;
 
     public PostgresLeaseStore(
         ControlPlaneDbContext db,
         IOptions<LeaseOptions> options,
         ILogger<PostgresLeaseStore> logger)
-        : this(db, options, logger, new DisabledLifecycleGatewayClient())
+        : this(db, options, logger, new DisabledLifecycleGatewayClient(), DisabledGitHubCredentialClient.Instance)
     {
     }
 
@@ -43,11 +45,22 @@ public sealed class PostgresLeaseStore : ILeaseStore
         IOptions<LeaseOptions> options,
         ILogger<PostgresLeaseStore> logger,
         ILifecycleGatewayClient gateway)
+        : this(db, options, logger, gateway, DisabledGitHubCredentialClient.Instance)
+    {
+    }
+
+    public PostgresLeaseStore(
+        ControlPlaneDbContext db,
+        IOptions<LeaseOptions> options,
+        ILogger<PostgresLeaseStore> logger,
+        ILifecycleGatewayClient gateway,
+        IGitHubCredentialClient github)
     {
         this.db = db;
         this.options = options;
         this.logger = logger;
         this.gateway = gateway;
+        this.github = github;
     }
     public async Task<LeaseClaim> ClaimAsync(
         string workerId,
@@ -119,9 +132,35 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         await SaveLeaseAndAnnounceAsync(candidate, lease, run, workerId, now, transaction, cancellationToken);
 
-        return gateway is DisabledLifecycleGatewayClient
-            ? new LeaseClaim.Granted(lease.ToDomain(), candidate.TaskId)
-            : await GrantCredentialAsync(candidate, lease, cancellationToken);
+        return await GrantCredentialsAsync(candidate, lease, cancellationToken);
+    }
+
+    /// <summary>
+    /// Hands the claimant every credential the run needs, in one order that leaves no partial grant behind:
+    /// the LLM credential first, then the GitHub installation token. A GitHub failure withdraws the LLM
+    /// credential it just minted and requeues the run, because a run that starts with a model credential and
+    /// no repository credential cannot do its work — and the alternative, a lease granted with half a
+    /// credential set, is exactly the silent degradation SPEC §19 rules out. ADR-0026, ADR-0039.
+    /// </summary>
+    private async Task<LeaseClaim> GrantCredentialsAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        CancellationToken cancellationToken)
+    {
+        var granted = new LeaseClaim.Granted(lease.ToDomain(), candidate.TaskId);
+
+        if (gateway is not DisabledLifecycleGatewayClient)
+        {
+            var withModelCredential = await GrantCredentialAsync(candidate, lease, granted, cancellationToken);
+            if (withModelCredential is not LeaseClaim.Granted modelGranted)
+            {
+                return withModelCredential;
+            }
+
+            granted = modelGranted;
+        }
+
+        return await GrantInstallationTokenAsync(candidate, lease, granted, cancellationToken);
     }
 
     /// <summary>
@@ -133,6 +172,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
     private async Task<LeaseClaim> GrantCredentialAsync(
         AgentRunRecord candidate,
         LeaseRecord lease,
+        LeaseClaim.Granted granted,
         CancellationToken cancellationToken)
     {
         if (candidate.CredentialExpiresAt is not null
@@ -162,15 +202,223 @@ public sealed class PostgresLeaseStore : ILeaseStore
             return failure;
         }
 
-        return new LeaseClaim.Granted(
-            lease.ToDomain(),
-            candidate.TaskId,
-            credential.Token,
-            credential.ExpiresAt,
-            credential.RequestLimit,
-            credential.MaxConcurrentRequests,
-            credential.InputTokenLimit,
-            credential.OutputTokenLimit);
+        return granted with
+        {
+            CredentialToken = credential.Token,
+            CredentialExpiresAt = credential.ExpiresAt,
+            CredentialRequestLimit = credential.RequestLimit,
+            CredentialMaxConcurrentRequests = credential.MaxConcurrentRequests,
+            CredentialInputTokenLimit = credential.InputTokenLimit,
+            CredentialOutputTokenLimit = credential.OutputTokenLimit,
+        };
+    }
+
+    /// <summary>
+    /// Mints the run's GitHub App installation token and records its sealed form on the run, then returns the
+    /// lease with the plaintext in it. A run with no repository binding needs no token and is granted as it
+    /// stands; a mint that fails withdraws the model credential this claim just minted and requeues the run,
+    /// so the claimant never holds a run it cannot work on and never holds a token nobody can revoke.
+    /// SPEC §18.1, ADR-0039.
+    /// </summary>
+    private async Task<LeaseClaim> GrantInstallationTokenAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        LeaseClaim.Granted granted,
+        CancellationToken cancellationToken)
+    {
+        if (!github.Enabled)
+        {
+            return granted;
+        }
+
+        // A run can be claimable again while its sealed column is still set: a lapsed lease requeues it through
+        // ExpireLapsedLeasesAsync, which never reaches ReleaseAsync. Minting over that token would leave two live
+        // credentials for one attempt and make the first unrevocable, so it is withdrawn before a new one is
+        // minted — the same revoke-before-mint rule the LLM credential follows (ADR-0026). A failed revoke is a
+        // refusal, not a second token: the run requeues and the next claim tries again. ADR-0039.
+        if (GitHubCredentialService.SealedTokenOf(candidate) is { } previous)
+        {
+            var withdrawal = await github.RevokeAsync(previous, cancellationToken);
+            if (withdrawal is not (GitHubCredentialOutcome.Revoked or GitHubCredentialOutcome.NothingToRevoke or GitHubCredentialOutcome.Unrecoverable))
+            {
+                return await AbandonCredentialsAsync(
+                    candidate,
+                    lease,
+                    "The previous GitHub installation token could not be withdrawn.",
+                    CredentialFailureReasons.GitHubCredentialMintFailed,
+                    cancellationToken);
+            }
+
+            // Cleared whether GitHub revoked it or the envelope could not be opened: in both cases nothing this
+            // platform can still act on is left, and keeping the column would only retry an impossible revoke.
+            // Only the GitHub columns go: the LLM credential this claim minted moments ago is live and must stay
+            // recorded, because its metadata is what inspection reports and what the reconciler reads.
+            await ClearSealedTokenAsync(candidate, cancellationToken);
+        }
+
+        var minted = await github.MintAsync(candidate.TaskId, cancellationToken);
+        switch (minted)
+        {
+            case GitHubCredentialOutcome.NotRequired:
+                return granted;
+
+            case GitHubCredentialOutcome.Failed failed:
+                return await AbandonCredentialsAsync(candidate, lease, failed.Detail, CredentialFailureReasons.GitHubCredentialMintFailed, cancellationToken);
+
+            case GitHubCredentialOutcome.Minted sealedToken:
+                // Persisted in the same transaction that ends any failure, so the sealed token and the run's
+                // requeue cannot disagree: a token recorded without its lease would be unrevocable until its
+                // expiry, and a lease without its recorded token would be unrevocable as well.
+                if (await RecordInstallationTokenAsync(candidate, lease, sealedToken.Sealed, cancellationToken) is { } failure)
+                {
+                    return await AbandonCredentialsAsync(candidate, lease, failure.Detail, CredentialFailureReasons.GitHubCredentialMintFailed, cancellationToken);
+                }
+
+                return granted with
+                {
+                    InstallationToken = sealedToken.Token,
+                    InstallationTokenExpiresAt = sealedToken.Sealed.ExpiresAt,
+                };
+
+            default:
+                throw new InvalidOperationException($"Unhandled GitHub credential outcome {minted.GetType().Name}.");
+        }
+    }
+
+    /// <summary>
+    /// Ends the lease, requeues a run that never left <c>Starting</c>, and withdraws the credentials this claim
+    /// minted before it failed. The withdrawal is best effort and uses <see cref="CancellationToken.None"/>: losing
+    /// a token because a client disconnected is worse than a token that lapses at its own expiry, and the
+    /// sealed column is cleared either way so nothing claims a credential the platform can no longer use.
+    /// </summary>
+    private async Task<LeaseClaim> AbandonCredentialsAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        string detail,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        await RequeueAsync(candidate, lease, cancellationToken);
+
+        // Withdraw every credential this claim minted, then clear both sets of columns in one transaction, so a
+        // run that was never granted work holds nothing a later reader could mistake for a live credential.
+        // GitHub's call uses CancellationToken.None: a disconnected client must not be the reason a token stays
+        // live, and a revoke that fails only leaves a token that lapses at its own expiry.
+        await WithdrawSealedInstallationTokenAsync(candidate, CancellationToken.None);
+        await WithdrawModelCredentialQuietlyAsync(candidate);
+        await ClearCredentialColumnsAsync(candidate, cancellationToken);
+
+        return new LeaseClaim.CredentialFailure(detail, reason);
+    }
+
+    /// <summary>
+    /// Records the sealed token on the run row under the run's lock, so a concurrent writer cannot interleave a
+    /// different value into the same two columns.
+    /// </summary>
+    /// <returns>The refusal to answer with, or <see langword="null"/> when it was recorded.</returns>
+    private async Task<GitHubCredentialOutcome.Failed?> RecordInstallationTokenAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
+        GitHubInstallationCredential sealedToken,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var tokenTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            candidate.GitHubTokenCiphertext = sealedToken.Ciphertext;
+            candidate.GitHubTokenExpiresAt = sealedToken.ExpiresAt;
+            await db.SaveChangesAsync(cancellationToken);
+            await tokenTransaction.CommitAsync(cancellationToken);
+            return null;
+        }
+        catch (DbUpdateException ex)
+        {
+            logger.LogWarning(ex, "Could not persist the sealed GitHub token for run {RunId}; it will be withdrawn.", lease.RunId);
+            return new GitHubCredentialOutcome.Failed("The minted GitHub token could not be recorded.");
+        }
+    }
+
+    /// <summary>
+    /// Withdraws a sealed installation token the claim can no longer use, best effort. The column is cleared
+    /// whether or not GitHub answered, so a run is never left claiming a credential nobody intends to keep.
+    /// </summary>
+    private async Task WithdrawSealedInstallationTokenAsync(AgentRunRecord candidate, CancellationToken cancellationToken)
+    {
+        if (GitHubCredentialService.SealedTokenOf(candidate) is not { } sealedToken)
+        {
+            return;
+        }
+
+        var outcome = await github.RevokeAsync(sealedToken, cancellationToken);
+        if (outcome is GitHubCredentialOutcome.RevokeFailed or GitHubCredentialOutcome.Unrecoverable)
+        {
+            logger.LogWarning(
+                "Could not withdraw the GitHub installation token for run {RunId}; it will lapse at its own expiry.",
+                candidate.RunId);
+        }
+
+        GitHubCredentialService.ClearSealedToken(candidate);
+    }
+
+    /// <summary>
+    /// Clears only the sealed installation-token columns, in their own transaction. Used when a previous token has
+    /// been withdrawn and a new one is about to replace it, where the LLM credential records must survive.
+    /// ADR-0039.
+    /// </summary>
+    private async Task ClearSealedTokenAsync(AgentRunRecord candidate, CancellationToken cancellationToken)
+    {
+        await using var clearTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        candidate.GitHubTokenCiphertext = null;
+        candidate.GitHubTokenExpiresAt = null;
+        await db.SaveChangesAsync(cancellationToken);
+        await clearTransaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Persists the cleared credential columns of a run that was abandoned mid-claim. The revokes already ran;
+    /// this records that the platform holds no credential for the run, so a later reader does not believe one
+    /// is live and the reconciler does not retry a withdraw that already happened.
+    /// </summary>
+    private async Task ClearCredentialColumnsAsync(AgentRunRecord candidate, CancellationToken cancellationToken)
+    {
+        await using var clearTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        candidate.CredentialExpiresAt = null;
+        candidate.CredentialRequestLimit = null;
+        candidate.CredentialMaxConcurrentRequests = null;
+        candidate.CredentialInputTokenLimit = null;
+        candidate.CredentialOutputTokenLimit = null;
+        candidate.GitHubTokenCiphertext = null;
+        candidate.GitHubTokenExpiresAt = null;
+        await db.SaveChangesAsync(cancellationToken);
+        await clearTransaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Withdraws the model credential a failed claim minted, best effort: the caller is about to answer a
+    /// <c>503</c>, and escaping with a second exception would replace the diagnosable refusal with a
+    /// <c>500</c>. SPEC §15.2.
+    /// </summary>
+    private async Task WithdrawModelCredentialQuietlyAsync(AgentRunRecord candidate)
+    {
+        if (gateway is DisabledLifecycleGatewayClient || candidate.CredentialExpiresAt is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await gateway.RevokeAttemptAsync(candidate.AttemptId, null, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
+        {
+            logger.LogWarning(ex, "Could not withdraw the unrecorded LLM credential for attempt {AttemptId}; it will lapse at its TTL.", candidate.AttemptId);
+        }
+
+        candidate.CredentialExpiresAt = null;
+        candidate.CredentialRequestLimit = null;
+        candidate.CredentialMaxConcurrentRequests = null;
+        candidate.CredentialInputTokenLimit = null;
+        candidate.CredentialOutputTokenLimit = null;
     }
 
     /// <summary>
@@ -333,10 +581,24 @@ public sealed class PostgresLeaseStore : ILeaseStore
         }
     }
 
-    private async Task<LeaseClaim.GatewayFailure> GatewayFailureAsync(
+    private async Task<LeaseClaim.CredentialFailure> GatewayFailureAsync(
         AgentRunRecord candidate,
         LeaseRecord lease,
         string detail,
+        CancellationToken cancellationToken)
+    {
+        await RequeueAsync(candidate, lease, cancellationToken);
+        return new LeaseClaim.CredentialFailure(detail, CredentialFailureReasons.CredentialMintFailed);
+    }
+
+    /// <summary>
+    /// Ends the lease this claim just wrote and returns a run that never left <c>Starting</c> to the queue, so
+    /// the next claim can offer it again at a higher epoch. Nothing was handed to a worker, so the run is not
+    /// spent; a run the platform already advanced past <c>Starting</c> is left alone. SPEC §11.3, ADR-0021.
+    /// </summary>
+    private async Task RequeueAsync(
+        AgentRunRecord candidate,
+        LeaseRecord lease,
         CancellationToken cancellationToken)
     {
         await using var failureTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -352,7 +614,6 @@ public sealed class PostgresLeaseStore : ILeaseStore
 
         await db.SaveChangesAsync(cancellationToken);
         await failureTransaction.CommitAsync(cancellationToken);
-        return new LeaseClaim.GatewayFailure(detail);
     }
 
     public async Task<LeaseHeartbeatResult> HeartbeatAsync(
@@ -461,10 +722,43 @@ public sealed class PostgresLeaseStore : ILeaseStore
         leaseRecord.EndedAt = now;
         RequeueIfNeverStarted(run, now);
 
+        // The release ends the attempt's access to the repository even when the run is requeued for another
+        // worker: the token was minted for this holder, and handing the same run to a second worker must mint
+        // it a token of its own rather than inherit one. The sealed column is the record of what was
+        // withdrawn, so it is cleared in the same commit that ends the lease. ADR-0039.
+        var sealedToken = GitHubCredentialService.SealedTokenOf(run);
+        GitHubCredentialService.ClearSealedToken(run);
+
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
+        // The revoke happens after the commit, so a slow GitHub does not hold the run's row lock. A failed
+        // revoke leaves nothing recorded to retry from — the run is claimable again — so it is logged as a
+        // token that lapses at its own expiry rather than turned into a release the worker must repeat.
+        await RevokeInstallationTokenAfterCommitAsync(sealedToken, runId.Value);
+
         return new LeaseReleaseResult(LeaseReleaseOutcome.Released, leaseRecord.ToDomain());
+    }
+
+    /// <summary>
+    /// Withdraws a released run's installation token after its release is committed. Best effort by design:
+    /// the release has already answered, the row no longer claims the token, and a failure only means GitHub
+    /// stops accepting it at its own expiry instead of now. Logged without the token. ADR-0039.
+    /// </summary>
+    private async Task RevokeInstallationTokenAfterCommitAsync(GitHubInstallationCredential? sealedToken, long runId)
+    {
+        if (sealedToken is null || !github.Enabled)
+        {
+            return;
+        }
+
+        var outcome = await github.RevokeAsync(sealedToken, CancellationToken.None);
+        if (outcome is GitHubCredentialOutcome.RevokeFailed or GitHubCredentialOutcome.Unrecoverable)
+        {
+            logger.LogWarning(
+                "Could not revoke the GitHub installation token of released run {RunId}; it will lapse at its own expiry.",
+                runId);
+        }
     }
 
     /// <summary>

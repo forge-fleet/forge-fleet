@@ -67,11 +67,11 @@ public static class LeaseEndpoints
             LeaseClaim.Granted granted => TypedResults.Created(
                 $"/v1/workers/{workerId}/leases/{granted.Lease.LeaseId}",
                 LeaseResponse.FromDomain(granted)),
-            LeaseClaim.GatewayFailure failure => Results.Problem(
+            LeaseClaim.CredentialFailure failure => Results.Problem(
                 title: "Attempt credential unavailable",
                 detail: failure.Detail,
                 statusCode: StatusCodes.Status503ServiceUnavailable,
-                extensions: new Dictionary<string, object?> { ["reason"] = "CredentialMintFailed" }),
+                extensions: new Dictionary<string, object?> { ["reason"] = failure.Reason }),
             LeaseClaim.NothingAvailable => Results.NoContent(),
             _ => throw new InvalidOperationException($"Unhandled claim result {claim.GetType().Name}."),
         };

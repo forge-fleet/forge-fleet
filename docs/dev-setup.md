@@ -388,16 +388,50 @@ install -m 600 ~/secrets/forgefleet-app.pem /run/user/$(id -u)/forgefleet-app.pe
 {
   "Integrations": {
     "GitHub": {
-      "AppId": "<app id>",
-      "InstallationId": "<installation id>",
-      "PrivateKeyPath": "/run/user/1000/forgefleet-app.pem"
+      "App": {
+        "AppId": "<app id>",
+        "InstallationId": "<installation id>",
+        "PrivateKeyPath": "/run/user/1000/forgefleet-app.pem"
+      }
     }
   }
 }
 ```
 
-Put that in `src/ForgeFleet.Integrations/appsettings.local.json`. A key inside the repository or a
-configured workspace root is refused at runtime, as is a group- or world-readable one. Then:
+Put that in `src/ForgeFleet.Integrations/appsettings.local.json`. The App block is nested because that
+is the shape the Control Plane binds too: both hosts share one `GitHubIntegrationOptions`, so the same
+file works in either project ([ADR-0039](adr/0039-installation-token-sealed-at-rest.md)). A key inside
+the repository or a configured workspace root is refused at runtime, as is a group- or world-readable
+one.
+
+The **Control Plane** mints the same kind of token at lease claim, so an agent can clone, branch, and open a PR
+without the App key ([ADR-0039](adr/0039-installation-token-sealed-at-rest.md)). To enable it, give that host the
+App identity plus a 32-byte sealing key, in `src/ForgeFleet.ControlPlane/appsettings.local.json`:
+
+```json
+{
+  "Integrations": {
+    "GitHub": {
+      "Enabled": true,
+      "App": {
+        "AppId": "<app id>",
+        "InstallationId": "<installation id>",
+        "PrivateKeyPath": "/run/user/1000/forgefleet-app.pem"
+      },
+      "TokenSealingKey": "<base64 of 32 random bytes>"
+    }
+  }
+}
+```
+
+`Enabled: true` makes every coordinate required: a host missing one refuses to **start**, naming the
+field, rather than answering every claim with `503`. Generate the sealing key with
+`openssl rand -base64 32` and keep it out of the database — it is what makes the sealed token useless
+to anyone who can read a backup. Losing it means those tokens lapse at their own hour instead of being
+revoked. Leaving `Enabled` false is the default: the Control Plane starts and a claim simply carries no
+`installationToken`.
+
+Then:
 
 ```bash
 cd src/ForgeFleet.Integrations

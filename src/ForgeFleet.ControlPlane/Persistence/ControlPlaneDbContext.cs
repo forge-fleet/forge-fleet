@@ -126,6 +126,14 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             run.Property(r => r.AttemptId).HasMaxLength(MaxIdentifierLength);
             run.Property(r => r.CreateIdempotencyKey).HasMaxLength(MaxIdentifierLength);
 
+            // The sealed installation token is base64 of a 12-byte nonce, a 16-byte tag, and the token, plus
+            // the format prefix. A GitHub installation token is under 100 characters today, but the format is
+            // not ours and its length may change, so the column is generous and bounded rather than exact.
+            // The expiry is indexed because the reconciler selects rows whose token may no longer be used.
+            // ADR-0039.
+            run.Property(r => r.GitHubTokenCiphertext).HasMaxLength(1024);
+            run.HasIndex(r => r.GitHubTokenExpiresAt).HasFilter("\"GitHubTokenExpiresAt\" IS NOT NULL");
+
             // A second create for the same attempt must fail in the database, not race in the
             // endpoint: a run is one attempt's execution, so at most one run exists per attempt.
             run.HasIndex(r => r.AttemptId).IsUnique();

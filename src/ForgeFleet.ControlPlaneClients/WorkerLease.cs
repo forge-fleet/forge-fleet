@@ -12,4 +12,6 @@ public sealed record WorkerLease(
     DateTimeOffset ExpiresAt,
     string? AttemptToken = null,
     string AttemptId = "",
-    string TaskId = "");
+    string TaskId = "",
+    string? InstallationToken = null,
+    DateTimeOffset? InstallationTokenExpiresAt = null);

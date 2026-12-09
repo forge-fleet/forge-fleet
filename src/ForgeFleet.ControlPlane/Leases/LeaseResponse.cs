@@ -20,7 +20,9 @@ public sealed record LeaseResponse(
     int? CredentialRequestLimit,
     int? CredentialMaxConcurrentRequests,
     long? CredentialInputTokenLimit,
-    long? CredentialOutputTokenLimit)
+    long? CredentialOutputTokenLimit,
+    string? InstallationToken,
+    DateTimeOffset? InstallationTokenExpiresAt)
 {
     public static LeaseResponse FromDomain(LeaseClaim.Granted granted) =>
         FromDomain(granted.Lease, granted, granted.TaskId);
@@ -39,5 +41,7 @@ public sealed record LeaseResponse(
         credential?.CredentialRequestLimit,
         credential?.CredentialMaxConcurrentRequests,
         credential?.CredentialInputTokenLimit,
-        credential?.CredentialOutputTokenLimit);
+        credential?.CredentialOutputTokenLimit,
+        credential?.InstallationToken,
+        credential?.InstallationTokenExpiresAt);
 }

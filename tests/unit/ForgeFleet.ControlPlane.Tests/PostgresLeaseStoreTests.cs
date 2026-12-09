@@ -206,7 +206,7 @@ Now,
 
         var claim = await store.ClaimAsync("worker-a", Now, CancellationToken.None);
 
-        Assert.IsType<LeaseClaim.GatewayFailure>(claim);
+        Assert.IsType<LeaseClaim.CredentialFailure>(claim);
         Assert.Equal(["mint:attempt-4127:Ordinary"], gateway.Calls);
         await using var verify = await CreateDbContextAsync();
         Assert.Equal(AgentRunState.Pending, (await verify.AgentRuns.SingleAsync()).State);
@@ -228,7 +228,7 @@ Now,
 
         var failedClaim = await store.ClaimAsync("worker-b", Now.AddSeconds(61), default);
 
-        Assert.IsType<LeaseClaim.GatewayFailure>(failedClaim);
+        Assert.IsType<LeaseClaim.CredentialFailure>(failedClaim);
         Assert.Equal(
             [
                 "mint:attempt-4798:Ordinary",
@@ -256,7 +256,7 @@ Now,
 
         var failedClaim = await store.ClaimAsync("worker-b", Now.AddSeconds(61), default);
 
-        Assert.IsType<LeaseClaim.GatewayFailure>(failedClaim);
+        Assert.IsType<LeaseClaim.CredentialFailure>(failedClaim);
         await using var verify = await CreateDbContextAsync();
         Assert.Equal(
             AgentRunState.Pending,

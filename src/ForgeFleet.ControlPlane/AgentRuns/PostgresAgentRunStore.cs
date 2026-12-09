@@ -3,6 +3,7 @@ using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
 using ForgeFleet.ControlPlane.Audit;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -66,20 +67,40 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         CommandSubmission? Failure,
         BudgetExtension? Enforced = null);
 
+    /// <summary>
+    /// The credential work a command's transition did, and what the caller must still do about it.
+    /// <paramref name="Scope"/> is the LLM scope a real revoke withdrew, or <see langword="null"/>. The GitHub
+    /// fields describe the installation token separately: it is a different credential, and its revoke may
+    /// legitimately succeed where the LLM's fails, or the other way round. ADR-0026, ADR-0039.
+    /// </summary>
     private sealed record CredentialRevocation(
         bool Revoked,
         GrantScope? Scope,
-        CommandSubmission? Failure);
+        CommandSubmission? Failure,
+        InstallationTokenRevocation? Installation = null);
+
+    /// <summary>
+    /// What happened to the run's GitHub installation token, as the command's own transaction needs it.
+    /// <paramref name="Gone"/> is true only when nothing will be left to revoke — GitHub accepted the revoke,
+    /// rejected the token as already invalid, or the run held none — so the sealed columns may be cleared.
+    /// <paramref name="RevokeAfterCommit"/> carries a token whose revoke failed: the transition still commits,
+    /// but the credential is withdrawn afterwards so a GitHub outage does not turn into a run that records a
+    /// live token it no longer has. ADR-0039.
+    /// </summary>
+    private sealed record InstallationTokenRevocation(
+        bool Gone,
+        GitHubInstallationCredential? RevokeAfterCommit = null);
 
     private readonly ControlPlaneDbContext db;
     private readonly ILogger<PostgresAgentRunStore> logger;
     private readonly ILifecycleGatewayClient gateway;
     private readonly LifecycleOptions lifecycle;
+    private readonly IGitHubCredentialClient github;
 
     public PostgresAgentRunStore(
         ControlPlaneDbContext db,
         ILogger<PostgresAgentRunStore> logger)
-        : this(db, logger, new DisabledLifecycleGatewayClient(), new LifecycleOptions())
+        : this(db, logger, new DisabledLifecycleGatewayClient(), new LifecycleOptions(), DisabledGitHubCredentialClient.Instance)
     {
     }
 
@@ -88,11 +109,22 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         ILogger<PostgresAgentRunStore> logger,
         ILifecycleGatewayClient gateway,
         LifecycleOptions lifecycle)
+        : this(db, logger, gateway, lifecycle, DisabledGitHubCredentialClient.Instance)
+    {
+    }
+
+    public PostgresAgentRunStore(
+        ControlPlaneDbContext db,
+        ILogger<PostgresAgentRunStore> logger,
+        ILifecycleGatewayClient gateway,
+        LifecycleOptions lifecycle,
+        IGitHubCredentialClient github)
     {
         this.db = db;
         this.logger = logger;
         this.gateway = gateway;
         this.lifecycle = lifecycle;
+        this.github = github;
     }
     public async Task<CommandSubmission> SubmitAsync(
         AgentCommand command,
@@ -349,11 +381,24 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction,
         CancellationToken cancellationToken)
     {
-        if (result is not CommandApplyResult.Applied applied
-            || gateway is DisabledLifecycleGatewayClient
-            || !TryGetCredentialRevocationScope(applied.NewState, out var scope))
+        if (result is not CommandApplyResult.Applied applied)
         {
             return new CredentialRevocation(false, null, null);
+        }
+
+        // The LLM revoke runs first because it is the one that can abort: a refused Gateway rolls the whole
+        // command back, and an external effect that already happened would then contradict the restored row.
+        // The GitHub revoke is not run here at all — its plaintext is handed back to the caller, which performs
+        // it after this transaction commits. An irreversible call must not precede a commit that can still fail.
+        // ADR-0026, ADR-0039.
+        if (gateway is DisabledLifecycleGatewayClient
+            || !TryGetCredentialRevocationScope(applied.NewState, out var scope))
+        {
+            return new CredentialRevocation(
+                false,
+                null,
+                null,
+                InstallationTokenRevocationFor(run, applied.NewState));
         }
 
         RevocationOutcome outcome;
@@ -379,8 +424,118 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         // Append CredentialRevoked only when a credential was actually withdrawn, so the event never
         // asserts a revoke that did not happen. SPEC §16.2, ADR-0026.
-        return new CredentialRevocation(outcome.RevokedCount > 0, scope, null);
+        return new CredentialRevocation(
+            outcome.RevokedCount > 0,
+            scope,
+            null,
+            InstallationTokenRevocationFor(run, applied.NewState));
     }
+
+    /// <summary>
+    /// What a transition must do about the run's installation token. A state that may no longer use one hands
+    /// the sealed token back so the caller revokes it after the commit and clears the columns only then; every
+    /// other state leaves the credential alone. <c>Finalizing</c> deliberately keeps repository access, because
+    /// the agent still pushes its branch — the one place the two credentials differ. ADR-0039.
+    /// </summary>
+    private static InstallationTokenRevocation InstallationTokenRevocationFor(AgentRun run, AgentRunState target) =>
+        RequiresGitHubRevocation(target) && run.GitHubCredential is { } credential
+            ? new InstallationTokenRevocation(Gone: false, credential)
+            : new InstallationTokenRevocation(Gone: true);
+
+    /// <summary>
+    /// Withdraws the installation token after the command's transaction has committed, so an irreversible call
+    /// to GitHub never precedes a commit that could roll back — the ordering the LLM revoke relies on. Called
+    /// only with a token the committed row no longer claims.
+    /// </summary>
+    /// <returns>
+    /// <see langword="true"/> when GitHub accepted the revoke or already rejected the token, so the sealed
+    /// columns must be cleared; <see langword="false"/> when the revoke failed and the columns stay set for the
+    /// reconciler to retry. A token that cannot be opened is also left set: it lapses at its own expiry, and the
+    /// reconciler clears it when it sees it. ADR-0039.
+    /// </returns>
+    private async Task<bool> RevokeInstallationTokenAsync(GitHubInstallationCredential credential, long runId)
+    {
+        if (!github.Enabled)
+        {
+            return true;
+        }
+
+        GitHubCredentialOutcome outcome;
+        try
+        {
+            // Not cancellable: the command has already committed, so a disconnected caller must not be the
+            // reason a token stays live.
+            outcome = await github.RevokeAsync(credential, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogWarning(ex, "GitHub unreachable while revoking the installation token of run {RunId}; the reconciler retries it.", runId);
+            return false;
+        }
+
+        switch (outcome)
+        {
+            case GitHubCredentialOutcome.Revoked:
+                return true;
+
+            case GitHubCredentialOutcome.Unrecoverable:
+                // Nothing can open it, so a retry can never succeed. The token lapses at its own expiry, and
+                // leaving the columns set would make every future pass retry a revoke that cannot happen.
+                logger.LogWarning("The sealed installation token of run {RunId} cannot be opened; it will lapse at its own expiry.", runId);
+                return true;
+
+            default:
+                logger.LogWarning("GitHub could not revoke the installation token of run {RunId}; the reconciler retries it.", runId);
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Clears the run's sealed installation columns in their own transaction after a revoke succeeded. Kept out
+    /// of the command's transaction so the transition is never held open across a call to GitHub, and so the
+    /// columns change only once GitHub has actually answered. ADR-0039.
+    /// </summary>
+    private async Task ClearInstallationTokenAsync(long runId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var record = await RowLocks.LockRunAsync(db, runId, cancellationToken);
+        if (record is null || record.GitHubTokenCiphertext is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        record.GitHubTokenCiphertext = null;
+        record.GitHubTokenExpiresAt = null;
+
+        // The revoke really happened, so the run's history says so. Written with the clear, in the change's own
+        // transaction, as ADR-0023 requires. The scope names the GitHub credential so a reader can tell it from
+        // the LLM revoke the Gateway performed. ADR-0039.
+        var sequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            runId,
+            sequence,
+            AgentEventNames.CredentialRevoked,
+            AgentEventSource.Observed,
+            now,
+            new
+            {
+                runId,
+                scope = CredentialRevocationScopes.GitHub,
+            });
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether a run in this state may no longer use a repository credential. The terminal states match the
+    /// LLM revoke's all-scope set; <c>Finalizing</c> keeps repository access because the agent's finalization
+    /// still pushes the branch, which is the one place the two credentials deliberately differ. ADR-0039.
+    /// </summary>
+    private static bool RequiresGitHubRevocation(AgentRunState state) =>
+        state is AgentRunState.Terminating or AgentRunState.Checkpointing or AgentRunState.Finished;
 
     private static bool TryGetCredentialRevocationScope(AgentRunState state, out GrantScope? scope)
     {
@@ -426,7 +581,12 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         SubmissionPersistenceContext context,
         CancellationToken cancellationToken)
     {
-        UpdateRunRecord(context.RunRecord, context.Run, context.Result, context.Enforced);
+        UpdateRunRecord(
+            context.RunRecord,
+            context.Run,
+            context.Result,
+            context.Enforced,
+            context.Revocation.Installation ?? new InstallationTokenRevocation(Gone: true));
         var record = CommandRecord.FromDomain(
             context.Command.WithSequence(context.NextSequence),
             context.Result,
@@ -521,16 +681,49 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             throw;
         }
 
+        // The command is committed. Only now is the installation token withdrawn: an irreversible call to
+        // GitHub must never precede a commit that could still roll back, and a failed revoke leaves the sealed
+        // columns set so the reconciler retries it. ADR-0039.
+        if (context.Revocation.Installation?.RevokeAfterCommit is { } installationToken)
+        {
+            await RevokeCommittedInstallationTokenAsync(
+                context.Run.RunId,
+                installationToken,
+                context.Now,
+                cancellationToken);
+        }
+
         return new CommandSubmission(
             CommandSubmissionStatus.Submitted,
             new CommandAcceptance(record.CommandId, record.RunId, context.Result, record.Sequence));
+    }
+
+    /// <summary>
+    /// Withdraws a token whose transition is already committed, then clears the seal only if GitHub answered.
+    /// A failure is logged and leaves the columns for the reconciler: the run is genuinely terminal either way,
+    /// so the command must not be refused for it, and a token that could not be revoked lapses on its own.
+    /// ADR-0039.
+    /// </summary>
+    private async Task RevokeCommittedInstallationTokenAsync(
+        long runId,
+        GitHubInstallationCredential credential,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (!await RevokeInstallationTokenAsync(credential, runId))
+        {
+            return;
+        }
+
+        await ClearInstallationTokenAsync(runId, now, cancellationToken);
     }
 
     private static void UpdateRunRecord(
         AgentRunRecord runRecord,
         AgentRun run,
         CommandApplyResult result,
-        BudgetExtension? enforced)
+        BudgetExtension? enforced,
+        InstallationTokenRevocation? installation)
     {
         runRecord.Version = run.Version;
         runRecord.State = run.State;
@@ -539,6 +732,17 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         runRecord.FinishedAt = run.FinishedAt;
         runRecord.TerminationReason = run.TerminationReason;
         runRecord.GraceExpiresAt = run.GraceExpiresAt;
+
+        // The columns change only once nothing is left to revoke. A transition that still has a token to
+        // withdraw keeps it recorded until the post-commit revoke answers, so a failed revoke leaves the
+        // reconciler something to select — which is exactly what the LLM credential does with its expiry.
+        // ADR-0039.
+        if (installation is { Gone: true })
+        {
+            runRecord.GitHubTokenCiphertext = null;
+            runRecord.GitHubTokenExpiresAt = null;
+            run.ClearGitHubCredential();
+        }
         if (result is CommandApplyResult.Applied
             && enforced is { } appliedBudget)
         {
