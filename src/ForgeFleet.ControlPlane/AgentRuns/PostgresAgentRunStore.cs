@@ -466,16 +466,21 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     /// only with a token the committed row no longer claims.
     /// </summary>
     /// <returns>
-    /// <see langword="true"/> when GitHub accepted the revoke or already rejected the token, so the sealed
-    /// columns must be cleared; <see langword="false"/> when the revoke failed and the columns stay set for the
-    /// reconciler to retry. A token that cannot be opened is also left set: it lapses at its own expiry, and the
-    /// reconciler clears it when it sees it. ADR-0039.
+    /// <see langword="true"/> when the token is gone — GitHub accepted the revoke, rejected it as already invalid,
+    /// or answered that there was nothing to withdraw — so the sealed columns may be cleared. <see langword="false"/>
+    /// when the revoke failed or the host does not mint: the columns stay set, so nothing records a revoke that did
+    /// not happen and the token remains revocable by a host that is enabled. ADR-0039.
     /// </returns>
     private async Task<bool> RevokeInstallationTokenAsync(GitHubInstallationCredential credential, long runId)
     {
         if (!github.Enabled)
         {
-            return true;
+            // This host cannot revoke. Clearing here would append a CredentialRevoked for a token that is still
+            // live, and the seal is the only handle an enabled host would have to withdraw it. ADR-0039.
+            logger.LogWarning(
+                "This host does not mint GitHub tokens, so run {RunId}'s sealed token cannot be revoked here; it lapses at its own expiry.",
+                runId);
+            return false;
         }
 
         GitHubCredentialOutcome outcome;
@@ -496,6 +501,9 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             case GitHubCredentialOutcome.Revoked:
                 return true;
 
+            // "Nothing to withdraw" from a client that was handed a token means it could not tell, not that the
+            // token is dead — the run held one a moment ago. Only a client that answered about *this* token may
+            // clear the seal, so this keeps it, exactly as a failed revoke does. ADR-0039.
             case GitHubCredentialOutcome.Unrecoverable:
                 // Nothing can open it, so a retry can never succeed. The token lapses at its own expiry, and
                 // leaving the columns set would make every future pass retry a revoke that cannot happen.
@@ -747,7 +755,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         // A command never clears the seal itself: only a successful revoke does, after the commit, so a token
         // whose withdrawal failed keeps the columns the reconciler selects on. This write therefore leaves the
-        // installation columns untouched, and UpdateInstallationTokenAsync is the one place they change.
+        // installation columns untouched, and ClearInstallationTokenAsync is the one place they change.
         // ADR-0039.
         if (result is CommandApplyResult.Applied
             && enforced is { } appliedBudget)

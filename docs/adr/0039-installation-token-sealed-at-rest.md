@@ -150,6 +150,14 @@ coordinate. Starting and answering each claim with a `503` is the silent degrada
 - `A_release_whose_revoke_fails_keeps_the_seal_so_a_reclaim_withdraws_it_first` — a release does not clear the
   seal before GitHub answers, so a failed revoke stays recorded and the next claim withdraws it before
   minting another.
+- `A_claim_whose_previous_token_cannot_be_withdrawn_keeps_the_seal_and_requeues` and
+  `A_host_that_cannot_revoke_keeps_the_seal_and_records_nothing` — a withdraw that fails, and a host whose
+  client cannot revoke at all, both keep the seal and append no `CredentialRevoked`. A clear after either would
+  lose the only handle and let the next claim mint over a live token.
+- `CredentialRecordRenderingTests` and `WorkerLeaseRenderingTests` — `LeaseClaim.Granted` and `WorkerLease`
+  render `none`/`present`, never the token, so one debug line or failed assertion cannot publish it.
+- `GitHubTokenBrokerTests.The_one_shot_command_resolves_through_the_shared_registration` — the command is
+  constructible from the shared container, so the CLI cannot quietly go back to its own mint sequence.
 - `A_run_with_no_repository_binding_claims_without_an_installation_token` — a run whose task names no
   repository gets a lease with no token and no mint.
 - `GitHubConfigurationTests` — enabled without an App id or without a sealing key fails host construction and

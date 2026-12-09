@@ -1,0 +1,62 @@
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.Leases;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// Records that carry a plaintext credential must not render it. A generated <c>ToString()</c> includes every
+/// positional property, so a single debug log line or a failed `Assert.Equal` would publish a live token —
+/// which is the same reason <see cref="Integrations.InstallationToken"/> overrides it. ADR-0039.
+/// </summary>
+public sealed class CredentialRecordRenderingTests
+{
+    private const string AttemptToken = "attempt-token-plaintext";
+    private const string InstallationToken = "ghs_installation_token_plaintext";
+
+    [Fact]
+    public void A_granted_lease_claim_does_not_render_either_token()
+    {
+        var granted = new LeaseClaim.Granted(
+            new Lease
+            {
+                LeaseId = 1,
+                RunId = 2,
+                AttemptId = "attempt-1",
+                WorkerId = "worker-1",
+                LeaseEpoch = 3,
+                ExpiresAt = DateTimeOffset.UnixEpoch,
+                HeartbeatAt = DateTimeOffset.UnixEpoch,
+            },
+            TaskId: "1",
+            CredentialToken: AttemptToken,
+            InstallationToken: InstallationToken);
+
+        var rendered = granted.ToString();
+
+        Assert.DoesNotContain(AttemptToken, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(InstallationToken, rendered, StringComparison.Ordinal);
+        Assert.Contains("attemptToken=present", rendered, StringComparison.Ordinal);
+        Assert.Contains("installationToken=present", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_granted_claim_with_no_credentials_says_none_rather_than_omitting_the_field()
+    {
+        var granted = new LeaseClaim.Granted(
+            new Lease
+            {
+                LeaseId = 1,
+                RunId = 2,
+                AttemptId = "attempt-1",
+                WorkerId = "worker-1",
+                LeaseEpoch = 3,
+                ExpiresAt = DateTimeOffset.UnixEpoch,
+                HeartbeatAt = DateTimeOffset.UnixEpoch,
+            });
+
+        var rendered = granted.ToString();
+
+        Assert.Contains("attemptToken=none", rendered, StringComparison.Ordinal);
+        Assert.Contains("installationToken=none", rendered, StringComparison.Ordinal);
+    }
+}

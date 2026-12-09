@@ -82,16 +82,32 @@ public sealed class GitHubTokenBrokerTests
     }
 
     [Fact]
+    public void The_one_shot_command_resolves_through_the_shared_registration()
+    {
+        // The CLI's Program calls AddGitHubIntegration and resolves IssueTokenCommand from that container. Building
+        // the same container here proves the command is constructible from it — if Program went back to
+        // GitHubAppTokenService, this registration would no longer satisfy the command's constructor and the
+        // resolution would throw. ADR-0039.
+        var configuration = Configuration();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<CommandOutput>(new CommandOutput(TextWriter.Null, TextWriter.Null));
+        services.AddGitHubIntegration(configuration);
+        services.AddSingleton<IssueTokenCommand>();
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IssueTokenCommand>());
+        Assert.IsType<GitHubTokenBroker>(scope.ServiceProvider.GetRequiredService<IGitHubTokenBroker>());
+    }
+
+    [Fact]
     public void The_cli_and_the_control_plane_resolve_the_same_broker()
     {
         // Both hosts call this registration: the CLI in Program.cs, the Control Plane in its own. The test asserts
         // the container yields the broker rather than a second composition of the mint sequence. ADR-0039.
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Integrations:GitHub:Enabled"] = "false",
-            })
-            .Build();
+        var configuration = Configuration();
 
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);
@@ -102,6 +118,14 @@ public sealed class GitHubTokenBrokerTests
 
         Assert.IsType<GitHubTokenBroker>(scope.ServiceProvider.GetRequiredService<IGitHubTokenBroker>());
     }
+
+    private static IConfiguration Configuration() =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Integrations:GitHub:Enabled"] = "false",
+            })
+            .Build();
 
     private static GitHubTokenBroker Broker(FakeGitHubHandler handler)
     {

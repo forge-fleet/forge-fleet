@@ -312,8 +312,9 @@ public sealed class PostgresLeaseStore : ILeaseStore
     }
 
     /// <summary>
-    /// Records the sealed token on the run row under the run's lock, so a concurrent writer cannot interleave a
-    /// different value into the same two columns.
+    /// Records the sealed token on the run row. There is no row lock here; the guarantee is the run's
+    /// <c>Version</c> concurrency token, so a concurrent writer surfaces as a <see cref="DbUpdateConcurrencyException"/>
+    /// rather than interleaving a different value into the same two columns.
     /// </summary>
     /// <returns>The refusal to answer with, or <see langword="null"/> when it was recorded.</returns>
     private async Task<GitHubCredentialOutcome.Failed?> RecordInstallationTokenAsync(
@@ -339,8 +340,10 @@ public sealed class PostgresLeaseStore : ILeaseStore
     }
 
     /// <summary>
-    /// Withdraws a sealed installation token the claim can no longer use, best effort. The column is cleared
-    /// whether or not GitHub answered, so a run is never left claiming a credential nobody intends to keep.
+    /// Withdraws a sealed installation token the claim can no longer use. The column is cleared only when GitHub
+    /// answered that the token is gone, because the seal is the only handle to it: clearing after a failed revoke
+    /// would leave a live token the next claim mints over, which is the two-live-credentials bug. A failed revoke
+    /// therefore leaves the seal for the reconciler and for the next claim's revoke-before-mint. ADR-0039.
     /// </summary>
     private async Task WithdrawSealedInstallationTokenAsync(AgentRunRecord candidate, CancellationToken cancellationToken)
     {
@@ -349,15 +352,31 @@ public sealed class PostgresLeaseStore : ILeaseStore
             return;
         }
 
-        var outcome = await github.RevokeAsync(sealedToken, cancellationToken);
-        if (outcome is GitHubCredentialOutcome.RevokeFailed or GitHubCredentialOutcome.Unrecoverable)
+        GitHubCredentialOutcome outcome;
+        try
         {
-            logger.LogWarning(
-                "Could not withdraw the GitHub installation token for run {RunId}; it will lapse at its own expiry.",
-                candidate.RunId);
+            outcome = await github.RevokeAsync(sealedToken, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogWarning(ex, "GitHub unreachable while withdrawing the installation token for run {RunId}; the seal is kept for a retry.", candidate.RunId);
+            return;
         }
 
-        GitHubCredentialService.ClearSealedToken(candidate);
+        switch (outcome)
+        {
+            case GitHubCredentialOutcome.Revoked:
+            case GitHubCredentialOutcome.Unrecoverable:
+                // Withdrawn, or unopenable by anyone: either way nothing this platform can act on is left.
+                GitHubCredentialService.ClearSealedToken(candidate);
+                break;
+
+            default:
+                logger.LogWarning(
+                    "Could not withdraw the GitHub installation token for run {RunId}; the seal is kept for a retry.",
+                    candidate.RunId);
+                break;
+        }
     }
 
     /// <summary>
@@ -375,9 +394,10 @@ public sealed class PostgresLeaseStore : ILeaseStore
     }
 
     /// <summary>
-    /// Persists the cleared credential columns of a run that was abandoned mid-claim. The revokes already ran;
-    /// this records that the platform holds no credential for the run, so a later reader does not believe one
-    /// is live and the reconciler does not retry a withdraw that already happened.
+    /// Persists the cleared <em>LLM</em> credential metadata of a run that was abandoned mid-claim, so a later
+    /// reader does not believe a model credential is live. The installation-token columns are deliberately not
+    /// touched: <see cref="WithdrawSealedInstallationTokenAsync"/> clears them only when GitHub confirmed the
+    /// revoke, and a blanket clear here would destroy the seal a failed revoke needs for its retry. ADR-0039.
     /// </summary>
     private async Task ClearCredentialColumnsAsync(AgentRunRecord candidate, CancellationToken cancellationToken)
     {
@@ -387,8 +407,6 @@ public sealed class PostgresLeaseStore : ILeaseStore
         candidate.CredentialMaxConcurrentRequests = null;
         candidate.CredentialInputTokenLimit = null;
         candidate.CredentialOutputTokenLimit = null;
-        candidate.GitHubTokenCiphertext = null;
-        candidate.GitHubTokenExpiresAt = null;
         await db.SaveChangesAsync(cancellationToken);
         await clearTransaction.CommitAsync(cancellationToken);
     }
@@ -770,7 +788,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
             case GitHubCredentialOutcome.Revoked:
             case GitHubCredentialOutcome.Unrecoverable:
                 // Gone, or unopenable by anyone: nothing is left to revoke, so the seal has done its job.
-                await ClearSealedTokenAfterRevokeAsync(runId);
+                await ClearSealedTokenAfterRevokeAsync(runId, sealedToken);
                 break;
 
             default:
@@ -782,15 +800,19 @@ public sealed class PostgresLeaseStore : ILeaseStore
     }
 
     /// <summary>
-    /// Clears the sealed columns once a revoke has succeeded, in its own transaction and under the run's lock so a
-    /// concurrent claim is not overwritten. ADR-0039.
+    /// Clears the sealed columns once a revoke has succeeded, in its own transaction under the run's lock — and
+    /// only if the row still holds <em>the token that was just revoked</em>. The lock serialises the write but does
+    /// not compare: between the release's commit and this call another instance can claim the run, revoke the old
+    /// token, and record a new one, and clearing blindly would erase the new token's seal. ADR-0039.
     /// </summary>
-    private async Task ClearSealedTokenAfterRevokeAsync(long runId)
+    private async Task ClearSealedTokenAfterRevokeAsync(long runId, GitHubInstallationCredential revoked)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(CancellationToken.None);
         var record = await LockRunAsync(runId, CancellationToken.None);
-        if (record is null || record.GitHubTokenCiphertext is null)
+        if (record is null
+            || !string.Equals(record.GitHubTokenCiphertext, revoked.Ciphertext, StringComparison.Ordinal))
         {
+            // Nothing sealed, or a different token is now recorded and its revoke is somebody else's to make.
             await transaction.CommitAsync(CancellationToken.None);
             return;
         }

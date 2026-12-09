@@ -459,6 +459,15 @@ public sealed class PostgresRunReconcilerStore(
             return;
         }
 
+        if (!github.Enabled)
+        {
+            // A host that cannot mint cannot revoke either. The disabled client answers NothingToRevoke, which
+            // would otherwise be read as success and record a CredentialRevoked for a token that is still live —
+            // and it would clear the one handle an enabled host needs. Leave the seal and record nothing.
+            // ADR-0039.
+            return;
+        }
+
         GitHubCredentialOutcome outcome;
         try
         {
@@ -470,8 +479,10 @@ public sealed class PostgresRunReconcilerStore(
             return;
         }
 
-        if (outcome is GitHubCredentialOutcome.RevokeFailed)
+        if (outcome is GitHubCredentialOutcome.RevokeFailed or GitHubCredentialOutcome.NothingToRevoke)
         {
+            // Nothing was withdrawn, so nothing is cleared and no event is appended: a CredentialRevoked for a
+            // revoke that did not happen is the bug ADR-0023 names. ADR-0039.
             logger.LogWarning("GitHub could not revoke the installation token of run {RunId}; retrying next pass.", runId);
             return;
         }
