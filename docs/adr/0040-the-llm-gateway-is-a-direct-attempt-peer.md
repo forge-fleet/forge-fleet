@@ -63,8 +63,11 @@ to "a separate policy" left it owned by nobody, which is a rule that never exist
 
 An empty `egress.providerDestinations` renders no provider rule rather than a wildcard, and a destination
 without a `cidr`, or whose `cidr` or `except` entry is not a valid IPv4 or IPv6 CIDR of one family, is a render
-failure. The CIDR check covers full, compressed, and IPv4-embedded IPv6 forms with strict IPv4 octets. Whether
-an `except` range lies inside its `cidr` is left to the API server: the chart has no IP-address parser.
+failure. The CIDR check covers full, compressed, and IPv4-embedded IPv6 forms with strict IPv4 octets. Every
+label value in `gateway.podLabels`, `attemptNamespaces.matchLabels`, and `commonLabels` must be a string, because
+Kubernetes decodes label maps as `map[string]string`; a numeric or boolean value is a render failure, not a
+coercion. Whether an `except` range lies inside its `cidr` is left to the API server: the chart has no
+IP-address parser.
 NetworkPolicy cannot express a hostname, so the operator states the provider's addresses; a wrong address is a
 configuration error the chart cannot detect, which is recorded below rather than papered over with `0.0.0.0/0`.
 
@@ -106,9 +109,10 @@ inter-host path is the worker's outbound control connection" does not allow. The
 - The chart script asserts the exact policy set on every render, the ingress source set and port, DNS and
   provider namespaces and ports, the DNS egress rule, and one provider rule per configured destination with its
   `except` list. It exercises full, compressed, and IPv4-embedded IPv6 CIDRs, then breaks each property in turn
-  (empty selector, `ipBlock` on ingress, a second namespace, a malformed or numeric namespace, a boolean or
-  fractional port, a leading-zero IPv4 octet, a wrong port, a provider allow nobody configured, an extra
-  permissive policy) and requires the assertion to reject it.
+  (empty selector, `ipBlock` on ingress, a second namespace, a malformed or numeric namespace, a non-string
+  label value, a boolean or fractional port, a leading-zero IPv4 octet, a wrong port, a provider allow nobody
+  configured, an extra permissive policy, including one conditional on the IPv4-embedded IPv6 render) and
+  requires the assertion to reject it.
 
 What this does not prove: that a real attempt reaches a real Gateway through a real CNI's `NetworkPolicy`
 enforcement, that the Gateway enforces budget, or that the operator named the right provider addresses. Those

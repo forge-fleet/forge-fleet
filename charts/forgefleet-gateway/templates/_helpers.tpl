@@ -25,8 +25,29 @@ app.kubernetes.io/component: llm-gateway
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- with .Values.commonLabels }}
+{{- include "forgefleet-gateway.validateLabels" . -}}
 {{ toYaml . }}
 {{- end }}
+{{- end -}}
+
+{{/*
+Every label map is a map of string values. `toYaml` preserves the value's type, so a numeric or
+boolean label value would render an unquoted YAML scalar that Kubernetes cannot decode into
+`map[string]string`. A numeric namespace is refused for the same reason; a label value is refused
+rather than coerced so a `--set-json` typo does not silently become a different label.
+*/}}
+{{- define "forgefleet-gateway.validateLabels" -}}
+{{- $labels := . -}}
+{{- if $labels -}}
+{{- if not (kindIs "map" $labels) -}}
+{{- fail (printf "labels must be a map of string values (got %s)" (kindOf $labels)) -}}
+{{- end -}}
+{{- range $key, $value := $labels -}}
+{{- if not (kindIs "string" $value) -}}
+{{- fail (printf "label %q must have a string value (got %v); use --set-string, or quote the value in --set-json" $key $value) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*

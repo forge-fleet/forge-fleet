@@ -213,6 +213,45 @@ for rule in rules:
 INNER
 )
 
+# The IPv4-embedded form has its own render, so it also has its own exact-policy check. The default,
+# provider, and configured checks select different manifests; a policy rendered only when a CIDR
+# contains `ffff` would otherwise be invisible to every one of them.
+gateway_ipv6_embedded_check=$(cat <<'INNER'
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+names = {d["metadata"]["name"] for d in docs}
+assert names == {
+    "gateway-check-forgefleet-gateway-ingress",
+    "gateway-check-forgefleet-gateway-egress-dns",
+    "gateway-check-forgefleet-gateway-egress-provider",
+}, names
+
+provider = [d for d in docs if d["metadata"]["name"].endswith("-egress-provider")]
+assert len(provider) == 1, [d["metadata"]["name"] for d in docs]
+d = provider[0]
+assert d["metadata"]["namespace"] == "platform", d["metadata"]["namespace"]
+assert d["spec"]["podSelector"]["matchLabels"] == {"app.kubernetes.io/name": "forgefleet-gateway"}, \
+    d["spec"]["podSelector"]
+assert d["spec"]["policyTypes"] == ["Egress"], d["spec"]["policyTypes"]
+
+expected = [
+    "::FFFF:192.0.2.1/128",
+    "0:0:0:0:0:ffff:192.0.2.1/128",
+    "::ffff:0:0:192.0.2.1/128",
+    "1::ffff:192.0.2.1/128",
+]
+rules = d["spec"]["egress"]
+assert len(rules) == len(expected), rules
+for rule, cidr in zip(rules, expected):
+    peers = rule["to"]
+    assert len(peers) == 1, peers
+    peer = peers[0]
+    assert set(peer) == {"ipBlock"}, peer
+    assert peer["ipBlock"] == {"cidr": cidr}, peer
+    assert rule["ports"] == [{"protocol": "TCP", "port": 443}], rule["ports"]
+INNER
+)
+
 echo "== 2. the Gateway admits attempt namespaces and nothing else"
 assert "one Ingress policy in platform, selecting the Gateway pod, with exactly one attempt-namespace source and one TCP port" "$gateway_policy_check"
 
@@ -244,17 +283,7 @@ else
   fail "helm template failed for IPv4-embedded IPv6 destinations"
 fi
 
-assert "the IPv4-embedded IPv6 CIDRs are preserved exactly, including an uppercase hex group" '
-import json, sys
-docs = [d for d in json.load(open(sys.argv[1])) if d]
-provider = next(d for d in docs if d["metadata"]["name"].endswith("-egress-provider"))
-assert [rule["to"][0]["ipBlock"]["cidr"] for rule in provider["spec"]["egress"]] == [
-    "::FFFF:192.0.2.1/128",
-    "0:0:0:0:0:ffff:192.0.2.1/128",
-    "::ffff:0:0:192.0.2.1/128",
-    "1::ffff:192.0.2.1/128",
-]
-' "$workdir/ipv6-embedded/manifest.json"
+assert "the IPv4-embedded IPv6 render has exactly the expected policies, with each CIDR preserved and one default-port TCP rule per destination" "$gateway_ipv6_embedded_check" "$workdir/ipv6-embedded/manifest.json"
 
 echo "== 4. the namespace and port are configuration"
 if render "$workdir/configured" \
@@ -323,12 +352,16 @@ refuse_render "a provider destination with a boolean port (would coerce to 1)" -
 refuse_render "a provider destination with a fractional port (would truncate)" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":443.5}]'
 refuse_render "an IPv4-mapped IPv6 cidr with a leading-zero octet" --set-json 'egress.providerDestinations=[{"cidr":"::ffff:192.168.01.1/128"}]'
 refuse_render "an IPv4-mapped IPv6 cidr with a leading-zero last octet" --set-json 'egress.providerDestinations=[{"cidr":"::ffff:192.168.1.01/128"}]'
+refuse_render "a numeric Gateway pod label value (would render a YAML integer)" --set-json 'gateway.podLabels={"app.kubernetes.io/name":123}'
+refuse_render "a numeric attempt namespace label value (would render a YAML integer)" --set-json 'attemptNamespaces.matchLabels={"team":123}'
+refuse_render "a numeric common label value (would render a YAML integer)" --set-json 'commonLabels={"team":123}'
+refuse_render "a Gateway pod label map that is not a map" --set-json 'gateway.podLabels=["app.kubernetes.io/name"]'
 
 echo "== 6. the assertions discriminate (negative controls)"
 control() {
-  local description="$1" mutation="$2" snippet="$3"
+  local description="$1" mutation="$2" snippet="$3" base="${4:-$workdir/base/manifest.json}"
   local file="$workdir/control-$RANDOM.json"
-  python3 - "$workdir/base/manifest.json" "$file" <<PY
+  python3 - "$base" "$file" <<PY
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
 p = next(d for d in docs if d["metadata"]["name"].endswith("-ingress"))
@@ -426,6 +459,19 @@ docs.append({
     },
 })
 ' "$gateway_egress_check"
+
+control "an extra permissive policy on the IPv4-embedded IPv6 render" '
+docs.append({
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {"name": "gateway-check-forgefleet-gateway-ffff", "namespace": "platform"},
+    "spec": {
+        "podSelector": {},
+        "policyTypes": ["Ingress"],
+        "ingress": [{"from": [{"namespaceSelector": {}}]}],
+    },
+})
+' "$gateway_ipv6_embedded_check" "$workdir/ipv6-embedded/manifest.json"
 
 echo
 if [ "$failures" -ne 0 ]; then
