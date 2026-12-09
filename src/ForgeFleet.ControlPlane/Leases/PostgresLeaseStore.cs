@@ -800,26 +800,32 @@ public sealed class PostgresLeaseStore : ILeaseStore
     }
 
     /// <summary>
-    /// Clears the sealed columns once a revoke has succeeded, in its own transaction under the run's lock — and
-    /// only if the row still holds <em>the token that was just revoked</em>. The lock serialises the write but does
-    /// not compare: between the release's commit and this call another instance can claim the run, revoke the old
-    /// token, and record a new one, and clearing blindly would erase the new token's seal. ADR-0039.
+    /// Clears the sealed columns once a revoke has succeeded — but only if the row still holds <em>the token that
+    /// was just revoked</em>. The comparison is inside the <c>UPDATE</c> rather than read-then-write, because a
+    /// re-read through this context would return the row it already tracks, with the values it took before the
+    /// release committed; a stale read makes the guard inert and the write then fails the run's concurrency token
+    /// with an exception the release endpoint would answer as a 500. One conditional statement is atomic on the
+    /// row and affects nothing when another instance has already claimed the run and recorded its own token.
+    /// ADR-0039.
     /// </summary>
     private async Task ClearSealedTokenAfterRevokeAsync(long runId, GitHubInstallationCredential revoked)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(CancellationToken.None);
-        var record = await LockRunAsync(runId, CancellationToken.None);
-        if (record is null
-            || !string.Equals(record.GitHubTokenCiphertext, revoked.Ciphertext, StringComparison.Ordinal))
+        // The context may still track this run from the release's own read, so detach it first: EF would
+        // otherwise take the conditional UPDATE's row as a conflict with a stale in-memory copy.
+        var tracked = db.ChangeTracker.Entries<AgentRunRecord>()
+            .FirstOrDefault(entry => entry.Entity.RunId == runId);
+        if (tracked is not null)
         {
-            // Nothing sealed, or a different token is now recorded and its revoke is somebody else's to make.
-            await transaction.CommitAsync(CancellationToken.None);
-            return;
+            tracked.State = EntityState.Detached;
         }
 
-        GitHubCredentialService.ClearSealedToken(record);
-        await db.SaveChangesAsync(CancellationToken.None);
-        await transaction.CommitAsync(CancellationToken.None);
+        await db.AgentRuns
+            .Where(r => r.RunId == runId && r.GitHubTokenCiphertext == revoked.Ciphertext)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(r => r.GitHubTokenCiphertext, (string?)null)
+                    .SetProperty(r => r.GitHubTokenExpiresAt, (DateTimeOffset?)null),
+                CancellationToken.None);
     }
 
     /// <summary>
