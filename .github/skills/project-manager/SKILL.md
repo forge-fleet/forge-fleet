@@ -21,6 +21,33 @@ This skill covers three things and refuses a fourth:
 4. It does not decide *what* to build — that is the SPEC's job. If the spec does not say it, the skill
    proposes a SPEC edit rather than inventing a requirement inside an issue.
 
+## Plan, then file
+
+The two are separate requests, and treating them as one is what produces duplicate issues when a
+field write fails halfway.
+
+1. **Plan.** "Pick the next five issues", "what should we build next", "groom the backlog" produce a
+   ranked draft **in the session**: title, role and outcome, milestone, proposed dependencies, and what
+   you rejected. Nothing is written to GitHub. Confirm the draft before filing it.
+2. **File.** "File it", "create the issues", "open them" — only now does anything reach GitHub. Filing
+   runs in two passes, in this order, because the passes fail differently:
+   - **Pass 1 — create every issue** with `gh issue create`, with the fields it can set. Record the
+     number from the printed URL in a table in the session (draft row → issue number) **before the next
+     command**. The URL is the only evidence the issue exists: if the command failed and printed none,
+     treat it as not created and check `gh issue list` before retrying, rather than creating a second
+     copy.
+   - **Pass 2 — apply what the create could not**: `--project`, `gh project item-edit --field
+     Priority`, and any dependency edge whose blocker number did not exist at create time. Then read
+     every issue back and compare against the draft.
+3. **Resume, do not restart.** If a pass fails — most often `403` on the project scope — the numbered
+   table is the state. Finish the current issue, report the failure with the specific missing scope,
+   and on the retry start from the table: never re-create an issue whose number you already hold. A
+   Projects permission error is not a reason to file the set again.
+
+A create with no `--project` that later cannot be added is still a filed issue with one missing field.
+Say so explicitly in the report; do not silently drop the field and do not delete and re-create the
+issue to "fix" it.
+
 ## Hard rules
 
 1. **A user story, not a rationale.** The body opens with
@@ -64,8 +91,9 @@ Reading is the expensive phase, so read in this order and stop when the design i
 Read those six sources **once each**, and stop. A whole `ADR index` is one read, not four
 `sed` ranges; a SPEC section is one `sed -n` of its range. Do not read a sibling issue to
 "understand the area" — a ticket you are not filing is a different task, and four of them is how a
-planning session spends its context before writing one issue. The eight-file stop condition in
-[AGENTS.md](../../../AGENTS.md) applies here too.
+planning session spends its context before writing one issue. The eight-call checkpoint in
+[AGENTS.md](../../../AGENTS.md#working-rhythm-settle-the-design-then-write) applies here too: at
+eight calls, either draft the issues or name one question and the single read that answers it.
 
 Then answer, in one sentence each, before writing a ticket:
 
@@ -84,12 +112,13 @@ Then answer, in one sentence each, before writing a ticket:
 
 An issue that names several unrelated outcomes produces a pull request nobody can review. Decide the
 size before the issue is filed: if the work might not fit one PR, start the
-[Solution Architect](../../agents/solution-architect.agent.md) as a subagent with the issue draft and
-write **one issue per slice it returns**, with the edges it names. If it returns `ONE PR`, file one
-issue.
+[Solution Architect](../../agents/solution-architect.agent.md) as a subagent with **the issue draft,
+the SPEC sections it cites, and the code paths it touches**. If it returns `ONE PR`, file one issue.
+If it returns `INSUFFICIENT CONTEXT`, supply the input it names and ask again — do not read that as a
+`ONE PR`, and do not file a large issue because an estimate was unavailable.
 
 The architect owns the method — the five counts, the invariant that keeps work whole, the split
-rules. Do not restate them here; pass it the draft and read its answer.
+rules. Do not restate them here; pass it the inputs and read its answer.
 
 A large issue is acceptable when the size was checked and an invariant keeps it whole, not when
 nobody asked.
@@ -144,13 +173,24 @@ blank one is an unfinished job — set it at creation, not "later" ([GitHub issu
 | **Project** | `--project` | Add to the board the team tracks ([Projects](https://docs.github.com/en/issues/planning-and-tracking-with-projects)). Requires the `project` scope — if `gh` refuses, say so rather than silently skipping the field. |
 | **Priority** | `gh project item-edit --field Priority --value P1` | Set on the project item, because GitHub stores priority as a project field, not an issue field. If the board has no `Priority` field, say so and leave it for the board owner rather than inventing a label. Read the option names with `gh project field-list` before writing one — a value the field does not offer is rejected, and a field that does not exist is a silent no-op. |
 | **Parent / sub-issue** | `--parent`, `--add-sub-issue` | Use when the work is a slice of a larger epic. Omit when it stands alone. |
-| **Relationships** | `--blocked-by`, `--blocking` | See [Blocking][blocking]. This replaces any prose "Blocked by" section. |
+| **Relationships** | `--blocked-by`, `--blocking` on create; `--add-blocked-by`, `--add-blocking` on edit | See [Blocking][blocking]. This replaces any prose "Blocked by" section. |
 
-`gh issue create` and `gh issue edit` set type, milestone, label, and project directly
-(`gh issue create --help`); priority and single-select project fields need
-`gh project item-edit --url <issue> --field Priority --value P1`. Read the board's actual field names
-with `gh project field-list <number> --owner <org>` before writing one — a wrong field name is a
-silent no-op.
+The flags differ by subcommand and neither accepts the other's form — `gh issue edit --blocked-by`
+fails with `unknown flag: --blocked-by`, so a script that uses one everywhere stops on the first edge
+it tries to add. `gh issue create` takes `--blocked-by` / `--blocking`, while `gh issue edit` takes
+`--add-blocked-by` / `--add-blocking` (with `--remove-blocked-by` / `--remove-blocking` to undo).
+Check with `gh issue edit --help` before scripting a pass that mixes both.
+
+`gh issue create` sets type, milestone, label, and project directly with `--type`, `--milestone`,
+`--label`, `--project`. `gh issue edit` uses the additive forms `--type`, `--milestone`, `--add-label`,
+and `--add-project`, because `--project` there means something else. Priority and any other
+single-select project field need `gh project item-edit --url <issue> --field Priority --value P1`.
+Read the board's actual field names with `gh project field-list <number> --owner <org>` before writing
+one — a wrong field name is a silent no-op.
+
+Adding to a project needs the `project` scope (`gh auth refresh -s project`). When it is missing, `gh`
+exits non-zero **after** the issue exists, so pass 1 must read the printed URL and keep the number
+before it retries anything.
 
 Delete the `/tmp/issue-*.md` files afterwards; the issue body is the artefact, not the file.
 
@@ -186,8 +226,8 @@ will accept the second edge and leave both stuck.
 
 ### The API
 
-`gh issue create` and `gh issue edit` take the relationship directly — `--blocked-by` / `--blocking`,
-which accept a number or a URL. Use those first; they are the whole job.
+`gh issue create` takes `--blocked-by` / `--blocking`; `gh issue edit` takes `--add-blocked-by` /
+`--add-blocking`. Both accept a number or a URL. Use those first; they are the whole job.
 
 Behind them GitHub exposes issue dependencies as REST resources under the issue
 ([docs](https://docs.github.com/en/rest/issues/issue-dependencies)). The relationship is one
@@ -317,10 +357,16 @@ eventual path, not this story.
 
 ## Reporting back
 
-Give the ordered set, one line each: the story's role and outcome, its milestone, and its blockers.
-Keep the detail in the issues. Say explicitly which candidates were rejected and why — a plan that
-lists five items without saying what it left out cannot be reviewed — and confirm that each filed
-issue has its type, milestone, labels, and at least one edge or a stated "none".
+A **plan** ends with the ranked draft and what you rejected; nothing was filed. A **filing** ends with
+the issue numbers, one line each: the story's role and outcome, its milestone, and its blockers.
+
+Keep the detail in the issues. For a filing, also say:
+
+- which candidates were rejected and why — a plan that lists five items without saying what it left out
+  cannot be reviewed;
+- that each filed issue has its type, milestone, labels, and at least one edge or a stated "none";
+- any field that could not be set, and the scope or permission that blocked it, rather than implying it
+  succeeded.
 
 <!--
   Reference-style definitions. VS Code's prompt-file validator resolves an inline

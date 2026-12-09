@@ -1,6 +1,9 @@
 ---
 name: pr-review
-description: Review a GitHub pull request in this repository and report findings. Use when asked to review a PR, re-review after fixes, or audit a branch against the spec and the accepted ADRs. Read-only: produces findings, never edits, commits, or pushes.
+description: >-
+  Review a GitHub pull request in this repository and report findings. Use when asked to review
+  a PR, re-review after fixes, or audit a branch against the spec and the accepted ADRs.
+  Read-only — produces findings and never edits, commits, or pushes.
 metadata:
   short-description: Read-only PR review that reports findings
 ---
@@ -12,8 +15,9 @@ anything, never commits, and never pushes. The person who wrote the code, or a s
 task, applies the changes. A reviewer that edits its own findings destroys the evidence the review is
 supposed to produce and makes "reviewed" and "changed" impossible to tell apart.
 
-The deliverable is a review on the pull request: one summary body plus inline threads anchored to the
-line each finding is about.
+The deliverable is a review on the pull request: one summary body plus, in local mode, inline threads
+anchored to the line each finding is about. [Posting][posting] says which shape each mode uses — the
+procedure and the evidence rules are the same in both.
 
 ## Hard rules
 
@@ -23,11 +27,12 @@ These are not style preferences. Breaking one turns a review into a silent edit.
    formatter or codemod that rewrites the working tree. The review reads the code; it does not change it.
 2. **Do not commit, stage, amend, rebase, or push.** Not the fix, not "just the test", not a typo in the
    doc under review. The repository stays exactly as the PR head left it.
-3. **Do not fix the finding, even in a scratch branch.** If you want to prove a test is weak, do it with a
-   throwaway probe and revert it, or better, prove it without touching tracked files at all (see
-   [Proving a finding][proving-a-finding]).
+3. **Do not fix the finding, even in a scratch branch.** If you want to prove a test is weak, do it in
+   a throwaway worktree (see [Proving a finding][proving-a-finding]). If you work in the reviewed
+   checkout at all, remove every probe and revert every mutation before you post.
 4. **Do not post anything except the review.** No issue, no PR comment outside the review, no label, no
-   approval or request-changes as a proxy for "I fixed it".
+   approval or request-changes as a proxy for "I fixed it". [Posting][posting] defines the one artefact
+   per mode.
 5. **Do not claim a fix.** A reviewer reports. "I changed X so Y now passes" is out of scope; the output is
    a finding that says what is wrong and, briefly, what would make it right.
 
@@ -39,6 +44,23 @@ The default here is findings only.
 - "Review PR #N", "review this branch", "re-review after the fixes".
 - A PR needs checking against [SPEC.md](../../../SPEC.md) and the [ADRs](../../../docs/adr/README.md).
 - A PR was updated after review and the earlier findings need re-checking.
+
+## Local mode and CI mode
+
+One procedure, two ways to post it. Decide which mode you are in before step 1 — it changes what
+counts as the gate and how the review leaves your hands.
+
+| | Local mode | CI mode |
+| --- | --- | --- |
+| Started by | A person in a session | The [AI review prompt](../../prompts/ai-review.prompt.md), non-interactively |
+| Reviewed SHA | `gh pr view --json headRefOid` | The checked-out head the workflow resolved |
+| Gate | Run it yourself | Reuse the CI result when its SHA matches; otherwise run it and say which |
+| Deliverable | One PR review with inline threads | One edited comment, no inline threads |
+| Evidence rules | Identical | Identical |
+
+You are in CI mode when `COMMENT_ID` and `REVIEW_MARKER` are set in the environment, or when the
+run is non-interactive with `BASE_REF` and `PR_NUMBER` and no one to ask. Otherwise you are in local
+mode. Everything below is mode-independent unless it says otherwise.
 
 ## When not to use
 
@@ -72,11 +94,23 @@ Follow the order. Each step exists because skipping it produced a wrong review s
    [the pull request template](../../pull_request_template.md); a missing acceptance-criteria mapping or a
    missing gate result is itself a finding — the template asks for both, so an absent section is not a
    stylistic gap.
-2. **Check the branch out and build it.** The review runs the same gate CI does:
+2. **Establish the gate.** CI mode: read the deterministic result for the reviewed head instead of
+   re-deriving it. `gh pr checks` names the check but not the SHA it ran on, so ask the API — every run
+   it returns belongs to the SHA you queried:
+
    ```bash
-   dotnet build ForgeFleet.sln -warnaserror
-   dotnet test ForgeFleet.sln
-   dotnet format ForgeFleet.sln --verify-no-changes
+   head=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+   gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?per_page=100" \
+     --jq '.check_runs[] | "\(.name)\t\(.conclusion // .status)\t\(.head_sha)"'
+   ```
+
+   Reuse "Build, test, format" when it is present and `success`; the review records which run it used.
+   A `failure`, `cancelled`, or `timed_out` is the first finding. A check you cannot read, one on
+   another SHA, and a run you did not do are **not verified**: say so in the final section. Never report
+   an unreadable check as green, and never report an environment denial as a defect in the PR.
+   Local mode: run it yourself, and chain the commands so a stale binary cannot read as green:
+   ```bash
+   dotnet build ForgeFleet.sln -warnaserror && dotnet test ForgeFleet.sln && dotnet format ForgeFleet.sln --verify-no-changes
    ```
    If any is red, that is the first finding and the rest is secondary. If they are green, say so — a green
    build means the findings are about behaviour, not compilation, and the review should say which.
@@ -90,23 +124,35 @@ Follow the order. Each step exists because skipping it produced a wrong review s
 5. **Check the documentation against the code.** Comments and ADRs cite SPEC sections and describe
    behaviour. A comment that still states an old reason, or a spec line the code now contradicts, is a
    finding — the repository treats stale claims as bugs.
-6. **Post the review.** One body summarising severity and the fixed/not-fixed picture, plus one inline
-   thread per finding anchored to the line that is actually wrong.
+6. **Post the review** in the mode's shape from [Posting][posting]: local posts one review with inline
+   threads; CI edits the one status comment. Summary body either way — severity order, the
+   fixed/not-fixed picture, and what you could not verify.
 
 ## Proving a finding
 
 A finding is only worth posting if it is demonstrated, not guessed. Prefer, in order:
 
 1. **Read the code path and show it.** Quote the lines that make the bug reachable. Often enough.
-2. **A throwaway test in the test project**, run it, record the observed status code or output, then delete
-   it *before* posting. This leaves the working tree exactly as the PR left it. Delete the probe even if
-   the probe passes — the tree must end clean.
-3. **A temporary mutation to confirm a test is weak**, reverted immediately, with `git status --porcelain`
-   checked empty afterwards. This is how you prove a regression test does not pin its bug: re-introduce
-   the old line, watch the "regression" test stay green, put it back.
+2. **A throwaway worktree.** Add one at the reviewed SHA and work there, so the reviewed checkout is
+   never touched:
+   ```bash
+   probe="$(mktemp -d)/probe"
+   git worktree add --detach "$probe" <reviewed-sha>
+   ```
+   Write the probe test in that worktree, run it, record the observed status code or output — then
+   `git worktree remove --force "$probe"`. Nothing was ever written to the tree under review, which is
+   stronger than cleanup afterwards and is the only option that respects rule 1 when a test needs a
+   source edit.
+3. **A temporary mutation in that worktree**, to confirm a test is weak: re-introduce the old line,
+   watch the "regression" test stay green, `git -C "$probe" checkout -- .`. This is how you prove a
+   regression test does not pin its bug.
 
-Never leave a probe, a scratch file, or a reverted mutation behind. End every review with
-`git status --porcelain` empty. If it is not empty, you are about to break rule 1.
+A probe that needs no edit (a `curl`, a `dotnet test` of an existing test, a read) can run in the
+reviewed checkout. Anything that writes a tracked file goes in the worktree.
+
+Never leave a probe, a scratch file, a worktree, or a reverted mutation behind. End every review with
+`git status --porcelain` empty and `git worktree list` free of the probe. If the tree is dirty, you are
+about to break rule 1.
 
 ## What to look for
 
@@ -164,12 +210,16 @@ branch look unexercised.
 
 Prove it the only way that counts: **remove the behaviour, run the test, observe, restore.** If it
 still passes, the finding is real and you can quote the run. If it fails, the test is good and
-there is no finding. Either way the working tree ends clean.
+there is no finding. Do it in the probe worktree so the reviewed tree never changes.
 
 The same rule applies to "nothing tests this". Absence is only demonstrable by searching for the
 test and finding none, not by not having found it.
 
 ## Posting
+
+Post in the shape your mode defines. The text guidelines below apply to both.
+
+### Local mode — one review with inline threads
 
 Use `gh` against the PR. The review is one call carrying the body and the inline threads; each thread is
 anchored with `path`, `line`, and `side: "RIGHT"` for a line in the PR diff:
@@ -190,7 +240,22 @@ gh api repos/<owner>/<repo>/pulls/<n>/reviews --input review.json
 }
 ```
 
-Guidelines for the text:
+Then verify what you posted: `gh api repos/<owner>/<repo>/pulls/<n>/comments` and count the inline
+threads. A review that silently lost a comment looks complete and is not.
+
+### CI mode — one edited status comment
+
+CI cannot anchor inline threads: the workflow hands the reviewer one comment to own. Do not run
+`gh pr comment` and do not create a review — the [AI review prompt](../../prompts/ai-review.prompt.md)
+defines the exact body, including `$REVIEW_MARKER`, the verdict line, and the trailing run link. This
+skill only supplies the findings; the prompt supplies the packaging.
+
+- Edit the comment by `$COMMENT_ID`: `gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" --method PATCH -F body=@<file>`.
+- Write the body to a scratch file outside the checkout (CI sets `$REVIEW_MD`), never into the tree.
+- Anchor each finding in prose — file and line in the text — because there is no diff thread to hang it on.
+- Verify the PATCH response: it echoes the body you sent. A 200 with a truncated body is a lost finding.
+
+### Text guidelines (both modes)
 
 - **Lead with the evidence.** The observed status code, the test that stays green, the line number. A
   finding without evidence is an opinion. Keep the prose short ([Output][output-rule]): one claim per
@@ -202,21 +267,22 @@ Guidelines for the text:
   file is not this skill's job.
 - **Anchor to the right line.** A finding on the line that needs to change, not on the nearest
   convenient line; an anchor on the wrong line reads as a different complaint.
-
-Then verify what you posted: `gh api repos/<owner>/<repo>/pulls/<n>/comments` and count the inline
-threads. A review that silently lost a comment looks complete and is not.
+- **Separate what you could not verify from what passed.** A sandbox denial, a missing runner tool, or a
+  check on another SHA is "not verified", never "green".
 
 ## Cleanup
 
-- Delete every probe and scratch file; revert every temporary mutation.
-- `git status --porcelain` must be empty. If it is not, fix that before finishing — the reviewer left the
-  tree dirty, which violates the first hard rule.
+- Delete every probe and scratch file; remove the probe worktree (`git worktree remove --force`) and
+  revert every temporary mutation.
+- `git status --porcelain` must be empty and `git worktree list` must not name the probe. If either is
+  wrong, fix it before finishing — the reviewer left the tree dirty, which violates the first hard rule.
 - Leave the branch at the PR head, unstaged and uncommitted.
 
 ## Reporting back
 
-Summarise in the session: the PR, the head SHA reviewed, what passed the gate, the findings by severity,
-and what was verified fixed since the last review. Keep it short; the detail lives in the posted review.
+Summarise in the session: the PR, the head SHA reviewed, the mode, what the gate showed and where that
+result came from, the findings by severity, and what was verified fixed since the last review. Keep it
+short; the detail lives in the posted review.
 
 <!--
   Reference-style definitions. VS Code's prompt-file validator resolves an inline
@@ -226,6 +292,7 @@ and what was verified fixed since the last review. Keep it short; the detail liv
 -->
 
 [proving-a-finding]: #proving-a-finding
+[posting]: #posting
 [when-to-write-one]: ../../../docs/adr/README.md#when-to-write-one
 [when-a-decision-contradicts-spec]: ../../../docs/adr/README.md#when-a-decision-contradicts-spec
 [123-control-plane-api-agent-runs]: ../../../SPEC.md#123-control-plane-api--agent-runs

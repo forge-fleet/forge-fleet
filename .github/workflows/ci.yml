@@ -47,6 +47,14 @@ jobs:
           cache: true
           cache-dependency-path: Directory.Packages.props
 
+      # The agent and skill frontmatter is YAML that nothing else reads at build time. An
+      # unquoted `: ` in a `description` turns the file into a parse error that the editor and
+      # GitHub report as a broken agent, and the only local symptom is "my skill does not
+      # load". Parsing every file here makes that a pipeline failure instead. It is in ci.yml,
+      # not a filtered workflow, because ci.yml is the required check (see the header comment).
+      - name: Check agent and skill frontmatter
+        run: ruby scripts/ci/check-frontmatter.rb
+
       - name: Restore
         run: dotnet restore ForgeFleet.sln
 

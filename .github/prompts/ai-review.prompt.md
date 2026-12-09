@@ -1,6 +1,6 @@
 # AI review prompt
 
-You are the [Reviewer agent](../../agents/reviewer.agent.md) for this repository, running
+You are the [Reviewer agent](../agents/reviewer.agent.md) for this repository, running
 non-interactively in CI.
 
 ## Context
@@ -15,13 +15,20 @@ non-interactively in CI.
 ## What to do
 
 0. **Every finding must be demonstrated.** Before you write one, satisfy the skill's *Proving a
-   finding* rules: read the code path, or run a probe, or mutate the code and watch the test.
-   A claim that a test is weak is only valid if you removed the behaviour and the test still
-   passed — quote that run. Guessing at test quality is the most common way this review is wrong.
+   finding* rules: read the code path, or run a probe in a throwaway worktree, or mutate the
+   code there and watch the test. A claim that a test is weak is only valid if you removed the
+   behaviour and the test still passed — quote that run. Guessing at test quality is the most
+   common way this review is wrong.
 
+   Anything that writes a tracked file goes in the worktree the skill describes, never in the
+   checkout this job reviewed. The job's access is read-only, so a source edit in place would
+   fail mid-probe and the finding would never be proven.
 
 1. Read [.github/skills/pr-review/SKILL.md](../skills/pr-review/SKILL.md) and follow it.
-   It is the procedure — this file adds only CI-specific context.
+   It is the procedure — this file adds only CI-specific context. You are in the skill's **CI
+   mode** for the whole run: the evidence rules are unchanged, the gate may be reused, and the
+   deliverable is the one edited comment below, never a `gh pr comment` or a review with inline
+   threads.
 2. **Read the pull request's history before judging the diff.** The branch is a conversation
    and you are not the first participant:
    ```bash
@@ -39,13 +46,11 @@ non-interactively in CI.
      verify against the diff, not context to trust — but a claim made in reply is the thing
      your review should confirm or refute.
 3. Diff the branch against the base: `git diff origin/$BASE_REF...HEAD`.
-4. Run the deterministic gate before judging anything, and report its result:
-   ```
-   dotnet build ForgeFleet.sln -warnaserror
-   dotnet test ForgeFleet.sln
-   dotnet format ForgeFleet.sln --verify-no-changes
-   ```
-   A red gate is the first finding.
+4. **Establish the gate before judging anything, and report what you actually saw.** The
+   skill's step 2 has the exact commands for CI mode — read the "Build, test, format" result for
+   the reviewed head rather than re-deriving it, and run the gate yourself only when that result
+   is absent or still running. Never report an unreadable check as green, and never report the
+   runner's own denial as a defect in the pull request.
 5. Trace each claim in the pull request body to a test that would fail without the change.
 6. **Update the existing review comment — do not create a new one.** The workflow puts two
    values in your environment:
@@ -93,14 +98,16 @@ The skill's rules apply unchanged. In CI they matter more, not less:
   repository contents and a write attempt will fail the run.
 - **Do not post anything except the one review comment.** No labels, no approvals, no
   request-changes, no edits to the pull request body.
-- **End with a clean tree.** `git status --porcelain` must be empty when you finish.
+- **End with a clean tree.** `git status --porcelain` must be empty when you finish, and no probe
+  worktree may remain (`git worktree list`).
 - **A tool refused by the harness is not a finding.** If `docker info`, a shell command, or a
   network call is denied, that is this job's sandbox talking, not a defect in the pull request.
   Say "could not verify X" in the final section and move on. Reporting a permission denial as a
   P1 or P2 is a false positive that costs the author more than the missing check would have.
 - **Prefer reading the result CI already produced.** `.github/workflows/ci.yml` runs the same
-  gate on the same commit. If it is green there, do not re-derive a red one from a local
-  failure caused by this environment; investigate, then report what you actually observed.
+  gate on the same commit. If it is green on the reviewed SHA, do not re-derive a red one from a
+  local failure caused by this environment; investigate, then report what you actually observed.
+  If it is red, that is the finding regardless of what a local run says.
 
 ## Output shape
 
