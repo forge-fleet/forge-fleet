@@ -98,8 +98,9 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
     }
 
     /// <summary>
-    /// A run already past every transition, with nothing else pending: no credential expiry, no cleanup. The only
-    /// reason the reconciler selects it is a seal a failed revoke left behind. ADR-0039.
+    /// A run already past every transition, with no credential expiry. Its pending cleanup also makes it a
+    /// candidate, which is fine: the test's subject is what the credential revoke does, not why the run was
+    /// selected. ADR-0039.
     /// </summary>
     private static AgentRun FinishedRun(long runId)
     {
@@ -121,8 +122,9 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
 
     /// <summary>
     /// A host that cannot revoke must not clear the seal or record a revoke it did not make. The disabled client
-    /// answers "nothing to withdraw", which a naive reading takes as success; reverting either guard here leaves
-    /// the assertions below failing, which is the only thing that pins them. ADR-0039.
+    /// answers "nothing to withdraw", which a naive reading takes as success. Both guards are needed and removing
+    /// them together fails this test: the enabled check returns before the call, and the outcome check catches the
+    /// client that answered without being able to. ADR-0039.
     /// </summary>
     [Fact]
     public async Task ADisabledGitHubClient_LeavesTheSealAndRecordsNoCredentialRevoked()
@@ -130,8 +132,9 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         await using var seed = await CreateDbContextAsync();
         await SeedAsync(seed, FinishedRun(1));
 
-        // The seal a failed revoke left behind. No credential expiry and no pending cleanup, so the only reason
-        // this run is a candidate at all is the GitHub retry clause.
+        // The seal a failed revoke left behind. The run is also a cleanup candidate (Finished, no workspace,
+        // Pending cleanup), so the pass takes the changed path; what this test pins is that whichever path leads
+        // to RevokeInstallationTokenAsync, a host that cannot revoke leaves the seal and writes no event.
         var record = await seed.AgentRuns.SingleAsync();
         record.GitHubTokenCiphertext = "sealed::still-live";
         record.GitHubTokenExpiresAt = Now.AddHours(1);
