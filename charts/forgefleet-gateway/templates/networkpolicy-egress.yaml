@@ -69,7 +69,10 @@ spec:
     {{- /* One rule per destination, in one policy: a policy per destination would share a name and
            the last one rendered would win. */ -}}
     {{- range $destination := $egress.providerDestinations }}
-    {{- $cidr := required "egress.providerDestinations[].cidr is required" $destination.cidr -}}
+    {{- $cidr := toString (required "egress.providerDestinations[].cidr is required" $destination.cidr) -}}
+    {{- if ne (include "forgefleet-gateway.validCidr" $cidr) "true" -}}
+    {{- fail (printf "egress.providerDestinations[].cidr must be a valid IPv4 or IPv6 CIDR (got %q)" $cidr) -}}
+    {{- end -}}
     {{- /* `default` treats an explicit 0 as unset, so spell the omission out: a stated port is
            validated, an omitted one is 443, and a typo cannot become the default. */ -}}
     {{- $port := 443 -}}
@@ -78,6 +81,16 @@ spec:
     {{- end -}}
     {{- if or (lt $port 1) (gt $port 65535) -}}
     {{- fail (printf "egress.providerDestinations[].port must be between 1 and 65535 (got %d)" $port) -}}
+    {{- end -}}
+    {{- $cidrIsIpv6 := contains ":" $cidr -}}
+    {{- range $except := $destination.except }}
+    {{- $exceptCidr := toString $except -}}
+    {{- if ne (include "forgefleet-gateway.validCidr" $exceptCidr) "true" -}}
+    {{- fail (printf "egress.providerDestinations[].except must be a valid IPv4 or IPv6 CIDR (got %q)" $exceptCidr) -}}
+    {{- end -}}
+    {{- if ne (contains ":" $exceptCidr) $cidrIsIpv6 -}}
+    {{- fail (printf "egress.providerDestinations[].except must be the same address family as its cidr (got %q for %q)" $exceptCidr $cidr) -}}
+    {{- end -}}
     {{- end }}
     - to:
         - ipBlock:

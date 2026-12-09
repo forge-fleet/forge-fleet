@@ -482,13 +482,14 @@ It is out of scope for this chart and is not simulated.
 ### 9.1.2 LLM Gateway chart (P1)
 
 The Gateway side of the attempt ↔ Gateway pair is
-[charts/forgefleet-gateway](../../charts/forgefleet-gateway/README.md). It renders three
-`NetworkPolicy` documents in the Gateway namespace:
+[charts/forgefleet-gateway](../../charts/forgefleet-gateway/README.md). It renders two
+`NetworkPolicy` documents in the Gateway namespace — three when provider destinations are configured:
 
 - `…-ingress`: the Gateway's pods, the attempt namespaces the Worker creates, and the configured
   Gateway port.
 - `…-egress-dns`: the same pods, the cluster resolver, and the resolver port for UDP and TCP.
-- `…-egress-provider`: one per operator-stated provider destination, on that destination's port.
+- `…-egress-provider`: one policy with one rule per operator-stated provider destination, on that
+  destination's port.
 
 It does not deploy the Gateway image (the install issue owns that) or admit the whole cluster, and
 an empty `egress.providerDestinations` renders no provider rule rather than a `0.0.0.0/0` allow.

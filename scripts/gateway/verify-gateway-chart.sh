@@ -74,6 +74,15 @@ gateway_policy_check=$(cat <<'INNER'
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
 assert {d["kind"] for d in docs} == {"NetworkPolicy"}, sorted({d["kind"] for d in docs})
+
+# The exact set, not just the policy we selected. A check that found the ingress document and
+# stopped would pass a second, permissive policy rendered beside it.
+names = {d["metadata"]["name"] for d in docs}
+assert names == {
+    "gateway-check-forgefleet-gateway-ingress",
+    "gateway-check-forgefleet-gateway-egress-dns",
+}, names
+
 ingress = [d for d in docs if d["metadata"]["name"].endswith("-ingress")]
 assert len(ingress) == 1, [d["metadata"]["name"] for d in docs]
 p = ingress[0]
@@ -123,6 +132,15 @@ docs = [d for d in json.load(open(sys.argv[1])) if d]
 assert {d["kind"] for d in docs} == {"NetworkPolicy"}, sorted({d["kind"] for d in docs})
 policies = docs
 
+# The default render is exactly the ingress and DNS policies. An extra policy — a future
+# -monitoring allow, for example — would widen the Gateway's network without changing either
+# document this check selected.
+names = {d["metadata"]["name"] for d in policies}
+assert names == {
+    "gateway-check-forgefleet-gateway-ingress",
+    "gateway-check-forgefleet-gateway-egress-dns",
+}, names
+
 assert not [d for d in policies if d["metadata"]["name"].endswith("-egress-provider")], \
     "the default values must render no provider rule"
 
@@ -155,6 +173,13 @@ INNER
 gateway_provider_check=$(cat <<'INNER'
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
+names = {d["metadata"]["name"] for d in docs}
+assert names == {
+    "gateway-check-forgefleet-gateway-ingress",
+    "gateway-check-forgefleet-gateway-egress-dns",
+    "gateway-check-forgefleet-gateway-egress-provider",
+}, names
+
 provider = [d for d in docs if d["metadata"]["name"].endswith("-egress-provider")]
 assert len(provider) == 1, [d["metadata"]["name"] for d in docs]
 d = provider[0]
@@ -166,7 +191,7 @@ assert d["spec"]["policyTypes"] == ["Egress"], d["spec"]["policyTypes"]
 # One rule per destination in one policy: a policy per destination would share a name and the last
 # one rendered would silently replace the others.
 rules = d["spec"]["egress"]
-assert len(rules) == 2, rules
+assert len(rules) == 3, rules
 for rule in rules:
     peers = rule["to"]
     assert len(peers) == 1, peers
@@ -180,6 +205,9 @@ for rule in rules:
     elif block["cidr"] == "198.18.0.0/15":
         assert "except" not in block, block
         assert rule["ports"] == [{"protocol": "TCP", "port": 8443}], rule["ports"]
+    elif block["cidr"] == "2001:db8::/32":
+        assert block.get("except") == ["2001:db8:1::/48"], block
+        assert rule["ports"] == [{"protocol": "TCP", "port": 9443}], rule["ports"]
     else:
         raise AssertionError(block)
 INNER
@@ -198,13 +226,13 @@ echo "== 3. the Gateway's own egress is DNS plus the provider the operator names
 assert "a DNS egress policy selecting the Gateway pod, in the Gateway namespace, on the configured port" "$gateway_egress_check"
 
 if render "$workdir/provider" \
-  --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":443,"except":["198.51.100.0/24"]},{"cidr":"198.18.0.0/15","port":8443}]'; then
+  --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":443,"except":["198.51.100.0/24"]},{"cidr":"198.18.0.0/15","port":8443},{"cidr":"2001:db8::/32","port":9443,"except":["2001:db8:1::/48"]}]'; then
   pass "helm template renders operator-stated provider destinations"
 else
   fail "helm template failed for operator-stated provider destinations"
 fi
 
-assert "each provider destination is one TCP ipBlock rule on that destination's port, with its except list intact" "$gateway_provider_check" "$workdir/provider/manifest.json"
+assert "each provider destination — IPv4 or IPv6 — is one TCP ipBlock rule on that destination's port, with its except list intact" "$gateway_provider_check" "$workdir/provider/manifest.json"
 
 echo "== 4. the namespace and port are configuration"
 if render "$workdir/configured" \
@@ -219,6 +247,11 @@ fi
 assert "a moved Gateway changes the rendered namespace, port, and attempt selector together" '
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
+names = {d["metadata"]["name"] for d in docs}
+assert names == {
+    "gateway-check-forgefleet-gateway-ingress",
+    "gateway-check-forgefleet-gateway-egress-dns",
+}, names
 p = next(d for d in docs if d["metadata"]["name"].endswith("-ingress"))
 assert p["metadata"]["namespace"] == "gateway-b", p["metadata"]["namespace"]
 assert all(d["metadata"]["namespace"] == "gateway-b" for d in docs), [d["metadata"]["namespace"] for d in docs]
@@ -251,6 +284,10 @@ refuse_render "a blank DNS namespace (would render a selector nobody named)" --s
 refuse_render "a zero DNS port (would leave the Gateway unable to resolve its provider)" --set egress.dns.port=0
 refuse_render "a DNS port above 65535" --set egress.dns.port=70000
 refuse_render "a provider destination with no cidr (would render an ipBlock nobody stated)" --set-json 'egress.providerDestinations=[{"port":443}]'
+refuse_render "a provider destination with a malformed cidr (would render an ipBlock the API server rejects)" --set-json 'egress.providerDestinations=[{"cidr":"not-a-cidr","port":443}]'
+refuse_render "a provider destination with an out-of-range prefix (would render an invalid cidr)" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/33","port":443}]'
+refuse_render "a provider destination whose except is not a cidr" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","except":["not-a-cidr"]}]'
+refuse_render "a provider destination whose except is a different address family" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","except":["2001:db8::/32"]}]'
 refuse_render "a provider destination with a zero port" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":0}]'
 
 echo "== 6. the assertions discriminate (negative controls)"
@@ -328,6 +365,19 @@ next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["
 control "an egress policy that also claims Ingress (would admit attempts to the DNS policy)" '
 next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["policyTypes"].append("Ingress")
 ' "$gateway_egress_check"
+
+control "an extra permissive policy nobody asked for (would widen the Gateway's network)" '
+docs.append({
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {"name": "gateway-check-forgefleet-gateway-monitoring", "namespace": "platform"},
+    "spec": {
+        "podSelector": {},
+        "policyTypes": ["Ingress"],
+        "ingress": [{"from": [{"namespaceSelector": {}}]}],
+    },
+})
+' "$gateway_policy_check"
 
 control "a provider allow the default install never configured (would open 0.0.0.0/0)" '
 docs.append({
