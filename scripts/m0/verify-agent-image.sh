@@ -46,7 +46,13 @@ if [[ "${1:-}" == "--with-completion" ]]; then
     with_completion=true
 fi
 
+# A bind mount preserves the host's permission bits on Linux, and `mktemp -d` creates 0700 owned by the
+# runner user. The probes run as uid 10001 inside the container, so it could not even traverse the
+# directory: "/probe/scan.sh: Permission denied". macOS masks this — its file sharing does not apply
+# the host mode to the container — which is why it only failed in CI. 0755 with readable scripts lets
+# the agent's uid read them and nothing more.
 workdir="$(mktemp -d)"
+chmod 0755 "$workdir"
 trap 'rm -rf "$workdir"' EXIT
 
 failures=0
@@ -279,6 +285,10 @@ REPOSITORY_URL=/tmp/origin.git WORKSPACE_DIR=/tmp/ws1 \
 [ -f /tmp/ws1/local.txt ] && echo 'preserved=yes'
 exit 0
 CLONE
+
+# The probe scripts are read by uid 10001 inside the container, so a restrictive umask on the runner
+# must not leave them 0600.
+chmod 0644 "$workdir"/*.sh
 
 # --- build -----------------------------------------------------------------------------------
 
