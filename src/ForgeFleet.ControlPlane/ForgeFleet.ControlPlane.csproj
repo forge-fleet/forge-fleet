@@ -1,11 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
-    <ItemGroup>
-    <Compile Include="$(RepositoryRoot)src/Shared/LocalSettingsFileExtensions.cs" Link="Shared/LocalSettingsFileExtensions.cs" />
+  <!--
+    The two src/Shared sources are compiled into every host, and the Integrations reference below brings a
+    second compiled copy of them into this assembly's closure. Two public types with one name would make
+    AddLocalSettingsFile ambiguous at every call site, so this host takes them from the referenced assembly
+    instead of compiling its own. They are still source, not a package: src/Shared remains the one file each.
+  -->
+  <ItemGroup>
+    <Compile Remove="$(RepositoryRoot)src/Shared/LocalSettingsFileExtensions.cs" />
+    <Compile Remove="$(RepositoryRoot)src/Shared/EndpointUrl.cs" />
   </ItemGroup>
 
-<ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../ForgeFleet.Contracts/ForgeFleet.Contracts.csproj" />
+    <!-- Minting an installation token is a library call, not a spawned CLI (issue #75). The Integrations
+         assembly is an executable because it is also the one-shot `issue` tool; referencing it gives this
+         host the same broker the CLI resolves, so there is one implementation of the mint sequence. -->
+    <ProjectReference Include="../ForgeFleet.Integrations/ForgeFleet.Integrations.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -6,7 +6,7 @@ namespace ForgeFleet.Integrations;
 /// tested without a process.
 /// </summary>
 public sealed class IssueTokenCommand(
-    GitHubAppTokenService tokenService,
+    IGitHubTokenBroker broker,
     CommandOutput output)
 {
     /// <summary>Exit codes, so a caller and a test agree on what happened.</summary>
@@ -40,8 +40,10 @@ public sealed class IssueTokenCommand(
 
         try
         {
-            var token = await tokenService
-                .IssueAsync(request.Repositories, request.Permissions, cancellationToken)
+            // The CLI is not a second implementation: it asks the broker the Control Plane also uses, so a
+            // change to the mint sequence reaches both or neither. SPEC §18.1, ADR-0039.
+            var token = await broker
+                .MintAsync(request.Repositories, request.Permissions, cancellationToken)
                 .ConfigureAwait(false);
 
             await output.Out

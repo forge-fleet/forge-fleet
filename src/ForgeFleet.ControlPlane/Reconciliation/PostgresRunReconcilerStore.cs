@@ -1,5 +1,6 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,6 +21,7 @@ namespace ForgeFleet.ControlPlane.Reconciliation;
 public sealed class PostgresRunReconcilerStore(
     ControlPlaneDbContext db,
     ILifecycleGatewayClient gateway,
+    IGitHubCredentialClient github,
     ILogger<PostgresRunReconcilerStore> logger) : IRunReconcilerStore
 {
     /// <summary>
@@ -81,6 +83,15 @@ public sealed class PostgresRunReconcilerStore(
                 || (r.CredentialExpiresAt != null
                     && (r.State == AgentRunState.Terminating
                         || r.State == AgentRunState.Checkpointing
+                        || r.State == AgentRunState.Finished))
+                // A run that still holds a sealed installation token in a state that forbids one is the GitHub
+                // retry, symmetric with the LLM credential above: the columns survive exactly the revokes that
+                // failed, so this clause is the only way such a token is ever withdrawn. The states are spelled
+                // out because the shared predicate is a method EF cannot translate; this mirrors it exactly.
+                // ADR-0039.
+                || (r.GitHubTokenExpiresAt != null
+                    && (r.State == AgentRunState.Terminating
+                        || r.State == AgentRunState.Checkpointing
                         || r.State == AgentRunState.Finished)))
             // 0 = its deadline or finalization grace is due; 1 = it only needs a revoke retried. Within a
             // class the oldest goes first so a long backlog still drains in a stable order.
@@ -133,6 +144,11 @@ public sealed class PostgresRunReconcilerStore(
             await RevokeAsync(runId, pass.AttemptId, now, cancellationToken);
         }
 
+        if (pass.HasLiveInstallationToken)
+        {
+            await RevokeInstallationTokenAsync(runId, now, cancellationToken);
+        }
+
         return pass.Changed;
     }
 
@@ -140,7 +156,11 @@ public sealed class PostgresRunReconcilerStore(
     /// What one run's transaction produced: whether it changed the run, and whether a credential is still
     /// recorded for an attempt that may no longer use one — the info the revoke after the commit needs.
     /// </summary>
-    private sealed record RunPass(bool Changed, string AttemptId, bool HasLiveCredential);
+    private sealed record RunPass(
+        bool Changed,
+        string AttemptId,
+        bool HasLiveCredential,
+        bool HasLiveInstallationToken = false);
 
     /// <summary>
     /// Runs the state changes for one run inside one transaction and commits them. Returns the attempt id
@@ -187,12 +207,15 @@ public sealed class PostgresRunReconcilerStore(
             // retried. Report it without writing, so a Gateway outage costs one revoke attempt per pass.
             var pendingRevocation = run.State.RequiresImmediateAccessRevocation()
                 && record.CredentialExpiresAt is not null;
+            var pendingInstallationRevocation = run.State.RequiresImmediateAccessRevocation()
+                && record.GitHubTokenCiphertext is not null;
 
             await transaction.CommitAsync(cancellationToken);
             return new RunPass(
                 Changed: false,
                 pendingRevocation ? run.AttemptId : string.Empty,
-                pendingRevocation);
+                pendingRevocation,
+                pendingInstallationRevocation);
         }
 
         Save(record, run);
@@ -211,8 +234,10 @@ public sealed class PostgresRunReconcilerStore(
 
         var needsRevocation = run.State.RequiresImmediateAccessRevocation()
             && record.CredentialExpiresAt is not null;
+        var needsInstallationRevocation = run.State.RequiresImmediateAccessRevocation()
+            && record.GitHubTokenCiphertext is not null;
 
-        return new RunPass(Changed: true, run.AttemptId, needsRevocation);
+        return new RunPass(Changed: true, run.AttemptId, needsRevocation, needsInstallationRevocation);
     }
 
     /// <summary>
@@ -409,6 +434,81 @@ public sealed class PostgresRunReconcilerStore(
                     revokedCount = outcome.RevokedCount,
                 });
         }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Withdraws the sealed installation token a terminal run still holds, then clears the columns in a locked
+    /// transaction that re-reads the row — the same shape the LLM revoke uses, so a concurrent writer's columns
+    /// are not overwritten. A revoke GitHub cannot complete leaves the token to lapse; the columns are cleared
+    /// with it, so the pass does not retry a token nobody can withdraw. ADR-0039.
+    /// </summary>
+    private async Task RevokeInstallationTokenAsync(long runId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ForgeFleet.Contracts.Lifecycle.GitHubInstallationCredential? credential;
+
+        await using (var read = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            var record = await RowLocks.LockRunAsync(db, runId, cancellationToken);
+            credential = record is null ? null : GitHubCredentialService.SealedTokenOf(record);
+            await read.CommitAsync(cancellationToken);
+        }
+
+        if (credential is null)
+        {
+            return;
+        }
+
+        GitHubCredentialOutcome outcome;
+        try
+        {
+            outcome = await github.RevokeAsync(credential, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogWarning(ex, "GitHub unreachable while revoking the installation token of run {RunId}; retrying next pass.", runId);
+            return;
+        }
+
+        if (outcome is GitHubCredentialOutcome.RevokeFailed)
+        {
+            logger.LogWarning("GitHub could not revoke the installation token of run {RunId}; retrying next pass.", runId);
+            return;
+        }
+
+        if (outcome is GitHubCredentialOutcome.Unrecoverable)
+        {
+            // Nobody can withdraw it, so the column is still cleared: retrying can never succeed, and the token
+            // lapses at its own expiry. ADR-0039.
+            logger.LogWarning("The sealed installation token of run {RunId} cannot be opened; it will lapse at its own expiry.", runId);
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var locked = await RowLocks.LockRunAsync(db, runId, cancellationToken);
+        if (locked is null || locked.GitHubTokenCiphertext is null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
+        locked.GitHubTokenCiphertext = null;
+        locked.GitHubTokenExpiresAt = null;
+
+        var sequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
+        AgentEventLog.Append(
+            db,
+            runId,
+            sequence,
+            AgentEventNames.CredentialRevoked,
+            AgentEventSource.Observed,
+            now,
+            new
+            {
+                runId,
+                scope = CredentialRevocationScopes.GitHub,
+            });
 
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

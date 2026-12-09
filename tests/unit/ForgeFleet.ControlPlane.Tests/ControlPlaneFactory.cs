@@ -1,4 +1,5 @@
 using System.Globalization;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace ForgeFleet.ControlPlane.Tests;
 
@@ -23,7 +25,9 @@ public sealed class ControlPlaneFactory(
     ProjectScopingOptions? scoping = null,
     IReadOnlyList<string>? capabilities = null,
     Authorization.ICommandCapabilityPolicy? commandPolicy = null,
-    string environment = "Development")
+    string environment = "Development",
+    IGitHubCredentialClient? gitHubCredentials = null,
+    IList<string>? logs = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -82,6 +86,22 @@ public sealed class ControlPlaneFactory(
             // Replace the host's TimeProvider.System singleton so a test can advance time.
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Clock);
+
+            if (logs is not null)
+            {
+                // Captures every formatted log line the host writes, so a test can assert a credential never
+                // reached one. The provider is additive, so the real logging stays in place. ADR-0039.
+                services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(line => logs.Add(line)));
+            }
+
+            if (gitHubCredentials is not null)
+            {
+                // A host whose GitHub surface is a substitute: the claim's mint, the release's revoke, and the
+                // reconciler's retry all go to it, so a test asserts what the Control Plane asked for without
+                // a network. ADR-0039.
+                services.RemoveAll<IGitHubCredentialClient>();
+                services.AddSingleton(gitHubCredentials);
+            }
 
             if (commandPolicy is not null)
             {

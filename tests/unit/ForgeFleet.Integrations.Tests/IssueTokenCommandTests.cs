@@ -17,6 +17,13 @@ public sealed class IssueTokenCommandTests
         public CommandOutput ToOutput() => new(Out, Error);
     }
 
+    /// <summary>
+    /// The CLI reaches GitHub through the same broker the Control Plane resolves, so a test builds one around
+    /// the service it configured. Revocation is not exercised here; this is the mint path. ADR-0039.
+    /// </summary>
+    private static GitHubTokenBroker Broker(GitHubAppTokenService service) =>
+        new GitHubTokenBroker(service, new FakeTokenRevoker());
+
     private static (IssueTokenCommand Command, CapturedOutput Output, FakeInstallationTokenClient Client)
         CreateCommand()
     {
@@ -30,7 +37,7 @@ public sealed class IssueTokenCommandTests
             options,
             new FixedClock());
 
-        return (new IssueTokenCommand(service, output.ToOutput()), output, client);
+        return (new IssueTokenCommand(Broker(service), output.ToOutput()), output, client);
     }
 
     [Fact]
@@ -119,7 +126,7 @@ public sealed class IssueTokenCommandTests
             new FakeInstallationTokenClient(),
             options,
             new FixedClock());
-        var command = new IssueTokenCommand(service, output.ToOutput());
+        var command = new IssueTokenCommand(Broker(service), output.ToOutput());
 
         var exitCode = await command.RunAsync(
             ["issue", "--repo", "owner/alpha"],
@@ -141,7 +148,7 @@ public sealed class IssueTokenCommandTests
             client,
             options,
             new FixedClock());
-        var command = new IssueTokenCommand(service, output.ToOutput());
+        var command = new IssueTokenCommand(Broker(service), output.ToOutput());
 
         var exitCode = await command.RunAsync(
             ["issue", "--repo", "owner/alpha"],

@@ -5,6 +5,7 @@ using ForgeFleet.ControlPlane.Audit;
 using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Persistence;
@@ -13,6 +14,7 @@ using ForgeFleet.ControlPlane.Reconciliation;
 using ForgeFleet.ControlPlane.Tasks;
 using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.ControlPlane.Workspaces;
+using ForgeFleet.Integrations;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -64,6 +66,18 @@ builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, CapabilityA
 builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
 
 builder.Services.AddSingleton(TimeProvider.System);
+
+// Minting a GitHub App installation token is a library call, not a spawned CLI (ADR-0039). Enabled means
+// every coordinate is required and is validated at startup, so a host that cannot mint refuses to start
+// rather than answering every claim with a 503; disabled means a claim simply carries no installation token.
+// The client is chosen once from configuration, which cannot change after startup, so a scoped factory is
+// enough — and the disabled branch is a singleton that never touches the database context.
+builder.Services.AddGitHubIntegration(builder.Configuration);
+builder.Services.AddScoped<GitHubCredentialService>();
+builder.Services.AddScoped<IGitHubCredentialClient>(sp =>
+    sp.GetRequiredService<GitHubCredentialService>().Enabled
+        ? new GitHubCredentialClient(sp.GetRequiredService<GitHubCredentialService>())
+        : DisabledGitHubCredentialClient.Instance);
 
 // Bind and validate at startup rather than reading configuration at the top level: a Control Plane
 // configured to mint must refuse to start when its Gateway coordinates are absent or unusable, instead
@@ -122,7 +136,8 @@ builder.Services.AddScoped<IAgentRunStore>(sp => new PostgresAgentRunStore(
     sp.GetRequiredService<ControlPlaneDbContext>(),
     sp.GetRequiredService<ILogger<PostgresAgentRunStore>>(),
     sp.GetRequiredService<ILifecycleGatewayClient>(),
-    sp.GetRequiredService<IOptions<LifecycleOptions>>().Value));
+    sp.GetRequiredService<IOptions<LifecycleOptions>>().Value,
+    sp.GetRequiredService<IGitHubCredentialClient>()));
 
 // The services one command submission needs, grouped so the endpoint signature stays within the
 // analyzer's parameter budget. The container builds it from the record's constructor, so no factory
@@ -137,7 +152,12 @@ builder.Services
     .Validate(
         options => options.LeaseDuration > TimeSpan.Zero,
         "ControlPlane:Lease:LeaseDuration must be positive, or every granted lease would be born lapsed.");
-builder.Services.AddScoped<ILeaseStore, PostgresLeaseStore>();
+builder.Services.AddScoped<ILeaseStore>(sp => new PostgresLeaseStore(
+    sp.GetRequiredService<ControlPlaneDbContext>(),
+    sp.GetRequiredService<IOptions<LeaseOptions>>(),
+    sp.GetRequiredService<ILogger<PostgresLeaseStore>>(),
+    sp.GetRequiredService<ILifecycleGatewayClient>(),
+    sp.GetRequiredService<IGitHubCredentialClient>()));
 
 // The Supervisor reports that the runtime is up, which is the only caller of Starting -> Running. It writes no
 // event: the per-run vocabulary has no name for "the runtime started" (ADR-0029). SPEC §11.2, §11.3.
@@ -173,7 +193,11 @@ builder.Services
         "ControlPlane:Reconciler needs a positive Interval and MaxRunsPerPass, or the deadline would never be enforced.")
     .ValidateOnStart();
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<ReconcilerOptions>>().Value);
-builder.Services.AddScoped<IRunReconcilerStore, PostgresRunReconcilerStore>();
+builder.Services.AddScoped<IRunReconcilerStore>(sp => new PostgresRunReconcilerStore(
+    sp.GetRequiredService<ControlPlaneDbContext>(),
+    sp.GetRequiredService<ILifecycleGatewayClient>(),
+    sp.GetRequiredService<IGitHubCredentialClient>(),
+    sp.GetRequiredService<ILogger<PostgresRunReconcilerStore>>()));
 if (builder.Configuration.GetValue($"{ReconcilerOptions.SectionName}:Enabled", true))
 {
     builder.Services.AddHostedService<RunReconcilerService>();

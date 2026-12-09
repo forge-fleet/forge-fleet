@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261208075441_AddTasks";
+    public override string LastMigrationId => "20261208171245_AddGitHubInstallationCredential";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -120,6 +120,13 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset?>("FinishedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<string>("GitHubTokenCiphertext")
+                    .HasMaxLength(1024)
+                    .HasColumnType("character varying(1024)");
+
+                b.Property<DateTimeOffset?>("GitHubTokenExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<DateTimeOffset?>("GraceExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
@@ -167,6 +174,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("CreatedAt")
                     .HasFilter("\"State\" = 'Pending'");
+
+                b.HasIndex("GitHubTokenExpiresAt")
+                    .HasFilter("\"GitHubTokenExpiresAt\" IS NOT NULL");
 
                 b.HasIndex("FinishedAt", "CleanupCompletedAt")
                     .HasFilter("\"CleanupCompletedAt\" IS NOT NULL");

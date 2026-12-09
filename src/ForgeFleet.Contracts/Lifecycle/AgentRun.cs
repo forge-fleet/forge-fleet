@@ -76,6 +76,20 @@ public sealed class AgentRun
     /// </summary>
     public AttemptCredentialMetadata? Credential { get; init; }
 
+    /// <summary>
+    /// The run's GitHub App installation token, sealed, and its expiry; <see langword="null"/> when no token
+    /// was minted. The raw token never lives here — only what survives a restart so any instance can revoke
+    /// it. ADR-0039.
+    /// </summary>
+    public GitHubInstallationCredential? GitHubCredential { get; private set; }
+
+    /// <summary>
+    /// Drops the sealed installation token after the access it authorized has ended. Only a transition that
+    /// withdraws the token calls this, so a run cannot report holding a credential the platform already
+    /// revoked — or failed to revoke and left to lapse. ADR-0039.
+    /// </summary>
+    public void ClearGitHubCredential() => GitHubCredential = null;
+
     public RunBudget Budget { get; init; } = RunBudget.Unlimited;
 
     /// <summary>
@@ -160,6 +174,7 @@ public sealed class AgentRun
             TerminationReason = snapshot.TerminationReason,
             GraceExpiresAt = snapshot.GraceExpiresAt,
             Credential = snapshot.Credential,
+            GitHubCredential = snapshot.GitHubCredential,
             Budget = budget ?? RunBudget.Unlimited,
         };
     }

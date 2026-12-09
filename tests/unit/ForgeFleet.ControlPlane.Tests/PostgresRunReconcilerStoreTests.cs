@@ -3,6 +3,7 @@ using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
+using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Reconciliation;
 using Microsoft.EntityFrameworkCore;
@@ -42,6 +43,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         new(
             db,
             gateway ?? new DisabledLifecycleGatewayClient(),
+            DisabledGitHubCredentialClient.Instance,
             NullLogger<PostgresRunReconcilerStore>.Instance);
 
     private static async Task SeedAsync(ControlPlaneDbContext db, AgentRun run, DateTimeOffset? credentialExpiresAt = null)
@@ -245,6 +247,7 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var second = new PostgresRunReconcilerStore(
             new ControlPlaneDbContext(fixture.BuildOptions()),
             new DisabledLifecycleGatewayClient(),
+            DisabledGitHubCredentialClient.Instance,
             NullLogger<PostgresRunReconcilerStore>.Instance);
 
         Assert.Equal(0, await second.ReconcileAsync(Now, 100, default));
@@ -316,10 +319,12 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         var first = new PostgresRunReconcilerStore(
             new ControlPlaneDbContext(fixture.BuildOptions()),
             new DisabledLifecycleGatewayClient(),
+            DisabledGitHubCredentialClient.Instance,
             NullLogger<PostgresRunReconcilerStore>.Instance);
         var second = new PostgresRunReconcilerStore(
             new ControlPlaneDbContext(fixture.BuildOptions()),
             new DisabledLifecycleGatewayClient(),
+            DisabledGitHubCredentialClient.Instance,
             NullLogger<PostgresRunReconcilerStore>.Instance);
 
         // A direct two-transaction race: both sweeps start together, and the row lock serializes them.

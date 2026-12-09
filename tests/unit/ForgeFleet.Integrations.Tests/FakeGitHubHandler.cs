@@ -16,6 +16,12 @@ public sealed class FakeGitHubHandler : HttpMessageHandler
 
     public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.Created;
 
+    /// <summary>
+    /// The status a revoke gets. Kept apart from <see cref="StatusCode"/> because a mint answers 201 and a revoke
+    /// answers 204, and setting one must not silently change the other.
+    /// </summary>
+    public HttpStatusCode RevokeStatusCode { get; set; } = HttpStatusCode.NoContent;
+
     public DateTimeOffset ExpiresAt { get; set; } = DateTimeOffset.UnixEpoch.AddHours(1);
 
     public string TokenValue { get; set; } = "ghs_fake_installation_token";
@@ -29,6 +35,11 @@ public sealed class FakeGitHubHandler : HttpMessageHandler
         if (request.Content is not null)
         {
             RequestBodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
+        }
+
+        if (request.Method == HttpMethod.Delete)
+        {
+            return new HttpResponseMessage(RevokeStatusCode);
         }
 
         if (StatusCode != HttpStatusCode.Created)

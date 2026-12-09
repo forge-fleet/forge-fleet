@@ -69,6 +69,17 @@ public sealed class AgentRunRecord
     public long? CredentialOutputTokenLimit { get; set; }
 
     /// <summary>
+    /// The run's GitHub App installation token, sealed under a key the database does not hold, and the
+    /// instant GitHub stops accepting it. Both null when no installation token was minted, and both cleared
+    /// by the revoke that withdraws it. The plaintext is never here: a reader of this table, a backup, or a
+    /// replica sees ciphertext only, and whoever can open it is the only party that can revoke the token,
+    /// which is why it is kept at all (ADR-0039).
+    /// </summary>
+    public string? GitHubTokenCiphertext { get; set; }
+
+    public DateTimeOffset? GitHubTokenExpiresAt { get; set; }
+
+    /// <summary>
     /// The idempotency key of the request that created this row. Stored on the run rather than in a
     /// separate table because the unique index on <see cref="AttemptId"/> already makes "at most one
     /// run per attempt" a database guarantee, and the key is what distinguishes a retry from a
@@ -99,6 +110,7 @@ public sealed class AgentRunRecord
         TerminationReason = TerminationReason,
         GraceExpiresAt = GraceExpiresAt,
         Credential = ToCredential(),
+        GitHubCredential = ToGitHubCredential(),
     });
 
     /// <summary>
@@ -119,6 +131,16 @@ public sealed class AgentRunRecord
                 CredentialMaxConcurrentRequests,
                 CredentialInputTokenLimit,
                 CredentialOutputTokenLimit);
+
+    /// <summary>
+    /// The GitHub installation credential as one domain value, or <see langword="null"/> when the run holds
+    /// no token. Like <see cref="ToCredential"/> it bundles the columns so a service reads one property.
+    /// ADR-0039.
+    /// </summary>
+    public GitHubInstallationCredential? ToGitHubCredential() =>
+        GitHubTokenCiphertext is null || GitHubTokenExpiresAt is not { } expiresAt
+            ? null
+            : new GitHubInstallationCredential(GitHubTokenCiphertext, expiresAt);
 
     public static AgentRunRecord FromDomain(AgentRun run) => FromDomain(run, createIdempotencyKey: null);
 
@@ -147,6 +169,8 @@ public sealed class AgentRunRecord
         FinishedAt = run.FinishedAt,
         TerminationReason = run.TerminationReason,
         GraceExpiresAt = run.GraceExpiresAt,
+        GitHubTokenCiphertext = run.GitHubCredential?.Ciphertext,
+        GitHubTokenExpiresAt = run.GitHubCredential?.ExpiresAt,
         CreateIdempotencyKey = createIdempotencyKey,
     };
 }
