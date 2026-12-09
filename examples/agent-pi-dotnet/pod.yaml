@@ -1,0 +1,72 @@
+# Run the published agent image in a real Pod, for the debugging a `docker run` cannot do:
+# the Pod security context, the non-root uid, a mounted workspace, and reaching the host model
+# provider. SPEC §22 reserves `examples/` for exactly this.
+#
+# This is not part of the platform. Attempt namespaces are created by the Worker from a fixed
+# template ([ADR-0028](../../docs/adr/0028-worker-workspace-reconciler.md)), so a Pod in the chart
+# would make every attempt a Git change; a Pod in `examples/` is a recipe a human runs by hand.
+#
+# `start.sh` applies this file and enters one of four modes. Adjust the context and the provider
+# below for your machine; nothing here is a default the platform depends on.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: agent-pi-dotnet
+  labels:
+    app.kubernetes.io/name: agent-pi-dotnet-example
+spec:
+  restartPolicy: Never
+  # The agent needs no API access. Mounting a token it cannot use widens the blast radius of a
+  # command the model runs, for nothing. SPEC §17 minimum security from day one.
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: agent
+      # Pinned by digest, not by tag: a tag can be re-pointed, and this example is meant to
+      # reproduce the same image tomorrow. `docker manifest inspect <tag>` prints the index digest;
+      # `scripts/m0/check-base-images.sh` reports when a pin has moved.
+      image: ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:f7956f53b753818d2e37c4a3e10a1fc813ff8248fa37e61647f05a9ae6f4e8e0
+      imagePullPolicy: IfNotPresent
+      # Through the entrypoint, so what is exercised is the image's own start-time contract:
+      # config resolution, key scrubbing, git identity, and --no-approve.
+      command: ["/usr/local/bin/forge-fleet-entrypoint"]
+      # Replaced by `start.sh once`; `sleep infinity` keeps the container alive so a shell or
+      # Pi's TUI can be attached with `kubectl exec`.
+      args: ["sleep", "infinity"]
+      env:
+        - { name: PI_API_KEY,  value: ollama }
+        # Docker Desktop only. On Lima/K3s this is the VM's host gateway instead; see the README.
+        - { name: PI_BASE_URL, value: "http://host.docker.internal:11434/v1" }
+        - { name: PI_MODEL,    value: "deepseek-v4.1-flash:cloud" }
+      # Both identities come from Secrets, never from this file, so the example carries no
+      # personal data. Create them from your own git config and gh token:
+      #
+      #   kubectl --context docker-desktop create secret generic agent-git \
+      #     --from-env-file=<(printf 'GIT_AUTHOR_NAME=%s\nGIT_AUTHOR_EMAIL=%s\n' \
+      #         "$(git config --global user.name)" "$(git config --global user.email)")
+      #   kubectl --context docker-desktop create secret generic agent-github \
+      #     --from-env-file=<(printf 'GITHUB_TOKEN=%s\n' "$(gh auth token)")
+      #
+      # `optional: true` keeps the example runnable before either Secret exists; the entrypoint
+      # then logs which capability is missing.
+      envFrom:
+        - secretRef: { name: agent-git, optional: true }     # GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL
+        - secretRef: { name: agent-github, optional: true }  # GITHUB_TOKEN
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
+      # Storage is bounded with the workspace in mind: a .NET restore plus a build writes to the
+      # emptyDir, so an unbounded one lets a runaway build fill the node.
+      resources:
+        requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 1Gi }
+        limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 8Gi }
+      volumeMounts:
+        - { name: workspace, mountPath: /workspace }
+  volumes:
+    - name: workspace
+      emptyDir: {}

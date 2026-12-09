@@ -333,6 +333,16 @@ else
     fail "pi --version reports '${installed}', the Dockerfile pins '${pin}'"
 fi
 
+echo "== the base carries the scripting runtime an agent reaches for"
+for cmd in "python3 --version" "pip3 --version" "node --version"; do
+    out="$(docker run --rm --entrypoint bash "$image_pi" -lc "$cmd" 2>&1 | head -1)"
+    if [[ -n "$out" && "$out" != *"not found"* ]]; then
+        pass "${cmd%% *} answers: ${out}"
+    else
+        fail "${cmd%% *} is missing from the base: ${out:-<empty>}"
+    fi
+done
+
 echo "== every image runs as a non-root user"
 for image in "$image_pi" "$image_dotnet" "$image_java"; do
     uid="$(docker run --rm --entrypoint id "$image" -u)"

@@ -73,6 +73,14 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
 # architecture: this is the one place where "both architectures are equal targets" is asserted by
 # the build itself (SPEC §3).
 #
+# python3 is here because an agent writes a program when a shell one-liner will not do, and the
+# language it reaches for most often is Python. `node` is present as Pi's own runtime, so Python is
+# the only common scripting runtime the base would otherwise lack. It is also the interpreter SPEC
+# §20.1 AC-02 names when it tests that an agent's socket client cannot reach a forbidden domain —
+# that test needs the interpreter to exist. python3-pip comes with it so a script's dependency can
+# be installed rather than guessed. A Python *project* still gets its own flavour image, the way
+# .NET and Java do; this is the scripting baseline, not a toolchain.
+#
 # --ignore-scripts: a package postinstall hook is remote code execution at build time with no
 # review, and Pi ships its built bundle, so it has nothing to install. The version assertion is the
 # acceptance criterion of issue #95 — it fails the build, not a later test run, if the pin drifts.
@@ -86,6 +94,8 @@ RUN set -eu; \
         jq \
         less \
         openssh-client \
+        python3 \
+        python3-pip \
         ripgrep \
         tini \
         unzip; \
