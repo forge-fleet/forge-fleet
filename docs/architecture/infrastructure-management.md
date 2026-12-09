@@ -492,7 +492,9 @@ The Gateway side of the attempt ↔ Gateway pair is
   destination's port.
 
 It does not deploy the Gateway image (the install issue owns that) or admit the whole cluster, and
-an empty `egress.providerDestinations` renders no provider rule rather than a `0.0.0.0/0` allow.
+an empty `egress.providerDestinations` renders no provider rule rather than a `0.0.0.0/0` allow. The
+template refuses a namespace that is not a DNS-1123 label, a port that is not an integer in 1..65535,
+and a malformed CIDR, including an IPv4-embedded IPv6 address with a leading-zero octet.
 
 ```bash
 helm install forgefleet-gateway charts/forgefleet-gateway --set namespace=platform \

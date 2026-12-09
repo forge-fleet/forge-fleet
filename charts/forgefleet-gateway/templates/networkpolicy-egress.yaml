@@ -14,7 +14,11 @@ owns a peer adds the rules for that peer (docs/architecture/infrastructure-manag
 ADR-0040). The ingress half is networkpolicy.yaml; keeping the two halves in separate documents means
 a reader can see which side a change opens (SPEC §17 SEC-03).
 */ -}}
-{{- $namespace := required "namespace is required" .Values.namespace -}}
+{{- $namespaceValue := required "namespace is required" .Values.namespace -}}
+{{- if ne (include "forgefleet-gateway.validNamespace" $namespaceValue) "true" -}}
+{{- fail (printf "namespace must be a DNS-1123 label (got %v)" $namespaceValue) -}}
+{{- end -}}
+{{- $namespace := toString $namespaceValue -}}
 {{- $gateway := .Values.gateway | default dict -}}
 {{- $gatewayLabels := $gateway.podLabels -}}
 {{- if not $gatewayLabels -}}
@@ -22,16 +26,20 @@ a reader can see which side a change opens (SPEC §17 SEC-03).
 {{- end -}}
 {{- $egress := .Values.egress | default dict -}}
 {{- $dns := $egress.dns | default dict -}}
-{{- $dnsNamespace := required "egress.dns.namespace is required" $dns.namespace -}}
-{{- $dnsPort := int $dns.port -}}
-{{- if or (lt $dnsPort 1) (gt $dnsPort 65535) -}}
-{{- fail "egress.dns.port must be between 1 and 65535" -}}
+{{- $dnsNamespaceValue := required "egress.dns.namespace is required" $dns.namespace -}}
+{{- if ne (include "forgefleet-gateway.validNamespace" $dnsNamespaceValue) "true" -}}
+{{- fail (printf "egress.dns.namespace must be a DNS-1123 label (got %v)" $dnsNamespaceValue) -}}
 {{- end -}}
+{{- $dnsNamespace := toString $dnsNamespaceValue -}}
+{{- if ne (include "forgefleet-gateway.validPort" $dns.port) "true" -}}
+{{- fail (printf "egress.dns.port must be an integer between 1 and 65535 (got %v)" $dns.port) -}}
+{{- end -}}
+{{- $dnsPort := int $dns.port -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "forgefleet-gateway.fullname" . }}-egress-dns
-  namespace: {{ $namespace }}
+  namespace: {{ $namespace | quote }}
   labels:
     {{- include "forgefleet-gateway.labels" . | nindent 4 }}
 spec:
@@ -44,7 +52,7 @@ spec:
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $dnsNamespace }}
+              kubernetes.io/metadata.name: {{ $dnsNamespace | quote }}
       ports:
         - protocol: UDP
           port: {{ $dnsPort }}
@@ -56,7 +64,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "forgefleet-gateway.fullname" . }}-egress-provider
-  namespace: {{ $namespace }}
+  namespace: {{ $namespace | quote }}
   labels:
     {{- include "forgefleet-gateway.labels" . | nindent 4 }}
 spec:
@@ -77,10 +85,10 @@ spec:
            validated, an omitted one is 443, and a typo cannot become the default. */ -}}
     {{- $port := 443 -}}
     {{- if hasKey $destination "port" -}}
-    {{- $port = int $destination.port -}}
+    {{- if ne (include "forgefleet-gateway.validPort" $destination.port) "true" -}}
+    {{- fail (printf "egress.providerDestinations[].port must be an integer between 1 and 65535 (got %v)" $destination.port) -}}
     {{- end -}}
-    {{- if or (lt $port 1) (gt $port 65535) -}}
-    {{- fail (printf "egress.providerDestinations[].port must be between 1 and 65535 (got %d)" $port) -}}
+    {{- $port = int $destination.port -}}
     {{- end -}}
     {{- $cidrIsIpv6 := contains ":" $cidr -}}
     {{- range $except := $destination.except }}
@@ -94,7 +102,7 @@ spec:
     {{- end }}
     - to:
         - ipBlock:
-            cidr: {{ $cidr }}
+            cidr: {{ $cidr | quote }}
             {{- with $destination.except }}
             except:
               {{- toYaml . | nindent 14 }}

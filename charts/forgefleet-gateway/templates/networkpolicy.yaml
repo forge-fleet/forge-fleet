@@ -8,7 +8,11 @@ The attempt selector is label-based because attempt namespaces are created at ru
 selector would admit every namespace, so an unset one is a render failure rather than a broad default
 (SPEC §17 SEC-03).
 */ -}}
-{{- $namespace := required "namespace is required" .Values.namespace -}}
+{{- $namespaceValue := required "namespace is required" .Values.namespace -}}
+{{- if ne (include "forgefleet-gateway.validNamespace" $namespaceValue) "true" -}}
+{{- fail (printf "namespace must be a DNS-1123 label (got %v)" $namespaceValue) -}}
+{{- end -}}
+{{- $namespace := toString $namespaceValue -}}
 {{- $gateway := .Values.gateway | default dict -}}
 {{- $gatewayLabels := $gateway.podLabels -}}
 {{- if not $gatewayLabels -}}
@@ -19,15 +23,15 @@ selector would admit every namespace, so an unset one is a render failure rather
 {{- if not $attemptLabels -}}
 {{- fail "attemptNamespaces.matchLabels must name at least one label; an empty namespace selector would admit every namespace" -}}
 {{- end -}}
-{{- $port := int $gateway.port -}}
-{{- if or (lt $port 1) (gt $port 65535) -}}
-{{- fail "gateway.port must be between 1 and 65535" -}}
+{{- if ne (include "forgefleet-gateway.validPort" $gateway.port) "true" -}}
+{{- fail (printf "gateway.port must be an integer between 1 and 65535 (got %v)" $gateway.port) -}}
 {{- end -}}
+{{- $port := int $gateway.port -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "forgefleet-gateway.fullname" . }}-ingress
-  namespace: {{ $namespace }}
+  namespace: {{ $namespace | quote }}
   labels:
     {{- include "forgefleet-gateway.labels" . | nindent 4 }}
 spec:

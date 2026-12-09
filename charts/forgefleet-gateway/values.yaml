@@ -8,6 +8,8 @@
 # default-deny, so a Gateway pod with no egress rule here has no DNS and no path to its provider
 # (docs/architecture/infrastructure-management.md §9.1).
 
+# The Gateway namespace. Must be a DNS-1123 label; a numeric name needs `--set-string namespace=123`,
+# not `--set`, which would render a YAML integer.
 namespace: platform
 
 gateway:
@@ -15,7 +17,8 @@ gateway:
   # {} would admit attempt traffic to unrelated workloads that share the namespace.
   podLabels:
     app.kubernetes.io/name: forgefleet-gateway
-  # The port the Gateway's Service exposes to attempt namespaces. The image listens on 8080.
+  # The port the Gateway's Service exposes to attempt namespaces. The image listens on 8080. It must
+  # be an integer in 1..65535; a boolean or fractional value is a render failure, not a coercion.
   port: 8080
 
 attemptNamespaces:
@@ -37,7 +40,9 @@ egress:
   # Cluster DNS. Without it the Gateway cannot resolve its provider, and default-deny leaves it with no
   # network at all — not even DNS.
   dns:
+    # Must be a DNS-1123 label; a numeric name needs `--set-string egress.dns.namespace=123`.
     namespace: kube-system
+    # Integer in 1..65535.
     port: 53
   # The provider the Gateway calls upstream. NetworkPolicy cannot express a hostname, so the operator
   # states the provider's addresses explicitly; each entry is one TCP destination on one port.

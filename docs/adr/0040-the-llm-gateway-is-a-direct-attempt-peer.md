@@ -63,10 +63,10 @@ to "a separate policy" left it owned by nobody, which is a rule that never exist
 
 An empty `egress.providerDestinations` renders no provider rule rather than a wildcard, and a destination
 without a `cidr`, or whose `cidr` or `except` entry is not a valid IPv4 or IPv6 CIDR of one family, is a render
-failure. Whether an `except` range lies inside its `cidr` is left to the API server: the chart has no
-IP-address parser. NetworkPolicy cannot express a hostname, so the operator states the provider's addresses; a
-wrong address is a configuration error the chart cannot detect, which is recorded below rather than papered over
-with `0.0.0.0/0`.
+failure. The CIDR check covers full, compressed, and IPv4-embedded IPv6 forms with strict IPv4 octets. Whether
+an `except` range lies inside its `cidr` is left to the API server: the chart has no IP-address parser.
+NetworkPolicy cannot express a hostname, so the operator states the provider's addresses; a wrong address is a
+configuration error the chart cannot detect, which is recorded below rather than papered over with `0.0.0.0/0`.
 
 **Process placement is left as it is, and recorded as open.** The policies assume a Gateway in a cluster
 namespace; [§6.1](../../SPEC.md#61-what-runs-where)/[§6.3](../../SPEC.md#63-components) place the process on the
@@ -103,10 +103,12 @@ inter-host path is the worker's outbound control connection" does not allow. The
   accepted cannot throw from inside the loop.
 - `WorkspaceObjectRendererTests` — the rendered `NetworkPolicy` reaches the Gateway's namespace and port, and
   only that.
-- The chart script asserts the exact policy set on every render, the ingress source set and port, the DNS
-  egress rule, and one provider rule per configured destination with its `except` list, then breaks each in turn
-  (empty selector, `ipBlock` on ingress, a second namespace, a wrong port, a provider allow nobody configured,
-  an extra permissive policy) and requires the assertion to reject it.
+- The chart script asserts the exact policy set on every render, the ingress source set and port, DNS and
+  provider namespaces and ports, the DNS egress rule, and one provider rule per configured destination with its
+  `except` list. It exercises full, compressed, and IPv4-embedded IPv6 CIDRs, then breaks each property in turn
+  (empty selector, `ipBlock` on ingress, a second namespace, a malformed or numeric namespace, a boolean or
+  fractional port, a leading-zero IPv4 octet, a wrong port, a provider allow nobody configured, an extra
+  permissive policy) and requires the assertion to reject it.
 
 What this does not prove: that a real attempt reaches a real Gateway through a real CNI's `NetworkPolicy`
 enforcement, that the Gateway enforces budget, or that the operator named the right provider addresses. Those

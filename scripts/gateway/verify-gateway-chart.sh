@@ -234,6 +234,28 @@ fi
 
 assert "each provider destination — IPv4 or IPv6 — is one TCP ipBlock rule on that destination's port, with its except list intact" "$gateway_provider_check" "$workdir/provider/manifest.json"
 
+# The full, compressed, and IPv4-embedded IPv6 forms all have to render. The IPv4 tail is where a
+# loose regex would accept a leading-zero octet, so the valid forms are asserted beside the refusals
+# below rather than assumed from the `2001:db8::/32` case.
+if render "$workdir/ipv6-embedded" \
+  --set-json 'egress.providerDestinations=[{"cidr":"::FFFF:192.0.2.1/128"},{"cidr":"0:0:0:0:0:ffff:192.0.2.1/128"},{"cidr":"::ffff:0:0:192.0.2.1/128"},{"cidr":"1::ffff:192.0.2.1/128"}]'; then
+  pass "helm template renders full, compressed, and IPv4-embedded IPv6 destinations"
+else
+  fail "helm template failed for IPv4-embedded IPv6 destinations"
+fi
+
+assert "the IPv4-embedded IPv6 CIDRs are preserved exactly, including an uppercase hex group" '
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+provider = next(d for d in docs if d["metadata"]["name"].endswith("-egress-provider"))
+assert [rule["to"][0]["ipBlock"]["cidr"] for rule in provider["spec"]["egress"]] == [
+    "::FFFF:192.0.2.1/128",
+    "0:0:0:0:0:ffff:192.0.2.1/128",
+    "::ffff:0:0:192.0.2.1/128",
+    "1::ffff:192.0.2.1/128",
+]
+' "$workdir/ipv6-embedded/manifest.json"
+
 echo "== 4. the namespace and port are configuration"
 if render "$workdir/configured" \
   --set namespace=gateway-b \
@@ -280,8 +302,16 @@ refuse_render "a missing Gateway pod selector (would target every pod in the nam
 refuse_render "a zero Gateway port (would render a rule that admits nothing)" --set gateway.port=0
 refuse_render "a Gateway port above 65535" --set gateway.port=70000
 refuse_render "a blank Gateway namespace" --set namespace=
+refuse_render "a malformed Gateway namespace (would render an invalid namespace)" --set 'namespace=Bad Namespace!'
+refuse_render "a numeric Gateway namespace (would render a YAML integer)" --set namespace=123
 refuse_render "a blank DNS namespace (would render a selector nobody named)" --set egress.dns.namespace=
+refuse_render "a malformed DNS namespace (would render an invalid label value)" --set 'egress.dns.namespace=Bad Namespace!'
+refuse_render "a numeric DNS namespace (would render a YAML integer)" --set egress.dns.namespace=123
+refuse_render "a boolean Gateway port (would coerce to 1)" --set gateway.port=true
+refuse_render "a fractional Gateway port (would truncate)" --set-json gateway.port=443.5
 refuse_render "a zero DNS port (would leave the Gateway unable to resolve its provider)" --set egress.dns.port=0
+refuse_render "a boolean DNS port (would coerce to 1)" --set egress.dns.port=true
+refuse_render "a fractional DNS port (would truncate)" --set-json egress.dns.port=53.5
 refuse_render "a DNS port above 65535" --set egress.dns.port=70000
 refuse_render "a provider destination with no cidr (would render an ipBlock nobody stated)" --set-json 'egress.providerDestinations=[{"port":443}]'
 refuse_render "a provider destination with a malformed cidr (would render an ipBlock the API server rejects)" --set-json 'egress.providerDestinations=[{"cidr":"not-a-cidr","port":443}]'
@@ -289,6 +319,10 @@ refuse_render "a provider destination with an out-of-range prefix (would render 
 refuse_render "a provider destination whose except is not a cidr" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","except":["not-a-cidr"]}]'
 refuse_render "a provider destination whose except is a different address family" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","except":["2001:db8::/32"]}]'
 refuse_render "a provider destination with a zero port" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":0}]'
+refuse_render "a provider destination with a boolean port (would coerce to 1)" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":true}]'
+refuse_render "a provider destination with a fractional port (would truncate)" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":443.5}]'
+refuse_render "an IPv4-mapped IPv6 cidr with a leading-zero octet" --set-json 'egress.providerDestinations=[{"cidr":"::ffff:192.168.01.1/128"}]'
+refuse_render "an IPv4-mapped IPv6 cidr with a leading-zero last octet" --set-json 'egress.providerDestinations=[{"cidr":"::ffff:192.168.1.01/128"}]'
 
 echo "== 6. the assertions discriminate (negative controls)"
 control() {
