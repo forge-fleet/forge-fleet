@@ -1,39 +1,37 @@
-# Forge Fleet agent image: Pi.
+# Forge Fleet agent image: the shared base.
 #
-# One Dockerfile, two published tags, so the pins and the toolchain are written once:
+# Every agent image starts here: Pi at a pinned version, gh, git, a shell, Node (Pi's own runtime),
+# the non-root user, and the entrypoint. A flavour — images/agent-pi-dotnet, images/agent-pi-java,
+# or anything later — is `FROM` this image plus one language runtime, so the Pi pin, the gh
+# checksums, and the entrypoint exist exactly once.
 #
-#   docker build -t agent-pi        --target pi      images/agent-pi
-#   docker build -t agent-pi-dotnet --target dotnet  images/agent-pi
+# Build order: this image must be built and tagged before a flavour, because a flavour names it.
+# scripts/m0/verify-agent-image.sh does that, and .github/workflows/agent-images.yml does it in a
+# first job. A flavour never copies from this file.
 #
-# `pi` is the minimum an agent needs (Pi, git, gh, a shell). `dotnet` adds the .NET SDK on top of
-# the same base — a separate stage, not a separate file, because a second copy of the Pi install
-# and the gh checksums is exactly the drift this repository's DRY rule forbids.
+#   docker build --tag forgefleet/agent-pi-base:latest images/agent-pi
 #
 # Multi-architecture by construction: TARGETARCH selects the runtime artifacts, so
-# `docker buildx build --platform linux/amd64,linux/arm64` yields one image per architecture.
-# Both architectures are supported or the build fails; see the `case` on GH checksums below.
+# `docker buildx build --platform linux/amd64,linux/arm64` yields one image per architecture. Both
+# architectures are supported or the build fails; see the `case` on GH checksums below.
 #
-# Pinned by digest: SEC-08 asks for pinned image digests so a tag re-point cannot change what
-# runs. `scripts/m0/check-base-images.sh` reports whether a tag has moved since the pin.
+# Pinned by digest: SEC-08 asks for pinned image digests so a tag re-point cannot change what runs.
+# `scripts/m0/check-base-images.sh` reports whether a tag has moved since the pin.
 #
-# No credential is baked in. A provider key arrives as an environment variable at run time and is
-# written by the entrypoint into a 0600 file under a 0700 directory, then removed from the
-# process environment (SPEC §17 SEC-06, §15 LLM-01). `scripts/m0/verify-agent-image.sh` scans the
-# built filesystem for key material and `auth.json`, and proves the scan can find something by
-# planting a canary in a throwaway container first.
+# Nothing about a model provider is baked in — no key, no endpoint, no model id, no vendor name. The
+# operator supplies the configuration at start, through a mounted directory or an environment key
+# (SPEC §17 SEC-06, §15 LLM-01), so the same image runs against any OpenAI-compatible endpoint.
+#
+# The entrypoint and lib.sh are owned by root with mode 0755, so the agent can execute them but
+# cannot rewrite them; a command the model runs cannot change how the next start behaves.
 
 # syntax=docker/dockerfile:1
 
-# Node 24 (linux/amd64 + linux/arm64 index), pinned by digest only. Docker resolves only the
-# digest when a tag is also present, so a tag adds no safety and carrying both is reported as
-# redundant; the comment states the release. Debian bookworm, which is also what the .NET 11
-# images are built on — the dotnet stage copies the SDK into this base, so the libc must match.
+# Node 24 (linux/amd64 + linux/arm64 index), pinned by digest only. Docker resolves only the digest
+# when a tag is also present, so a tag adds no safety and carrying both is reported as redundant; the
+# comment states the release. Debian bookworm, which is what the flavours' runtimes must also target
+# — a runtime built against a newer glibc links here and dies on first exec.
 ARG NODE_IMAGE=node@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
-# .NET SDK 11.0 (linux/amd64 + linux/arm64 index), pinned to what the tag resolves to today.
-# images/gateway carries an older digest for the same tag; that bump is its own change, and this
-# file does not copy a stale pin just to look consistent.
-ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d
-
 # Exact version, never a range: issue #95 requires `pi --version` to equal the version named here,
 # so a floating dependency cannot ship silently. Pi is MIT (@earendil-works/pi-coding-agent).
 ARG PI_VERSION=1.8.0
@@ -58,9 +56,9 @@ ARG PI_VERSION
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # One layer for the whole toolchain. The pieces are sequential steps of the same lifecycle — apt
-# installs, then gh is fetched and checksummed, then Pi is installed and its version asserted — and
-# splitting them would only add layers, since every input is an ARG that invalidates all of them
-# together anyway.
+# installs, gh is fetched and checksummed, Pi is installed and its version asserted, then the
+# non-root user is created — and splitting them would only add layers, since every input is an ARG
+# that invalidates all of them together anyway.
 #
 # tini reaps the children a coding agent leaves behind and forwards signals, so `docker stop` ends
 # the agent instead of orphaning its build processes.
@@ -104,10 +102,10 @@ RUN set -eu; \
         exit 1; \
     fi; \
     npm cache clean --force; \
-    rm -rf /root/.npm /tmp/*
-
-# Non-root by uid, not by name, so the image does not depend on a base-image user entry.
-RUN groupadd --gid 10001 agent; \
+    rm -rf /root/.npm /tmp/*; \
+    \
+    # Non-root by uid, not by name, so the image does not depend on a base-image user entry. \
+    groupadd --gid 10001 agent; \
     useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash agent; \
     mkdir -p /workspace; \
     chown -R 10001:10001 /workspace /home/agent
@@ -124,35 +122,43 @@ ENV HOME=/home/agent \
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/forge-fleet-entrypoint
 COPY --chmod=0755 lib.sh /usr/local/bin/forge-fleet-lib.sh
 
+# verify-runtime LAUNCHER EXPECTED_PREFIX: the one runtime check every flavour shares.
+#
+# It rejects a launcher whose shared libraries do not resolve — the failure that otherwise appears at
+# run time when a runtime is copied from an image built against a newer glibc — and a version that
+# does not begin with the expected prefix. Living in the base means a flavour cannot forget it.
+#
+# The body is a heredoc rather than an inline string because a nested `RUN bash -c '...'` would need
+# three levels of quoting, which is a trap that silently produces a half-parsed script.
+COPY --chmod=0755 <<'EOF' /usr/local/bin/verify-runtime
+#!/usr/bin/env bash
+set -euo pipefail
+launcher="$1"
+expected="$2"
+
+if [ ! -x "$launcher" ]; then
+    echo "runtime launcher $launcher is missing or not executable" >&2
+    exit 1
+fi
+
+resolved="$(readlink -f "$launcher")"
+if ldd "$resolved" 2>&1 | grep -q "not found"; then
+    echo "runtime $launcher has unresolved libraries:" >&2
+    ldd "$resolved" >&2
+    exit 1
+fi
+
+actual="$("$launcher" --version 2>&1 | head -1)"
+case "$actual" in
+    "$expected"*) printf 'runtime ok: %s\n' "$actual" ;;
+    *)
+        echo "runtime $launcher reported '$actual', expected a value starting with '$expected'" >&2
+        exit 1
+        ;;
+esac
+EOF
+
 USER 10001:10001
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/forge-fleet-entrypoint"]
 CMD ["pi"]
-
-# ---------------------------------------------------------------------------------------------
-# dotnet: the same base plus the .NET SDK. `--target dotnet` publishes tag `agent-pi-dotnet`.
-# ---------------------------------------------------------------------------------------------
-FROM ${DOTNET_SDK_IMAGE} AS dotnet-sdk
-
-FROM base AS dotnet
-
-USER root
-COPY --from=dotnet-sdk /usr/share/dotnet /usr/share/dotnet
-# ICU is a hard dependency of .NET's globalization: without it `dotnet` fails fast at startup. It
-# is installed here rather than in `base` so the image that does not need it does not carry it.
-RUN set -eu; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends libicu-dev; \
-    rm -rf /var/lib/apt/lists/*; \
-    ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet
-USER 10001:10001
-
-ENV DOTNET_ROOT=/usr/share/dotnet \
-    DOTNET_NOLOGO=1 \
-    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
-    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
-
-# ---------------------------------------------------------------------------------------------
-# pi: the default (last) stage, so a plain `docker build` produces the small image.
-# ---------------------------------------------------------------------------------------------
-FROM base AS pi

@@ -228,17 +228,66 @@ Docker only; no cluster and no credentials:
 
 ### Agent image
 
-[images/agent-pi](images/agent-pi) builds the agent container: Pi, `gh`, `git`, and a shell, on a
-non-root user, for amd64 and arm64. One Dockerfile publishes two tags — `agent-pi` and
-`agent-pi-dotnet`, which adds the .NET SDK.
+[images/agent-pi](images/agent-pi) is the base: Pi, `gh`, `git`, a shell, and
+Node, on a non-root user, for amd64 and arm64. [images/agent-pi-dotnet](images/agent-pi-dotnet) and
+[images/agent-pi-java](images/agent-pi-java) add the .NET SDK and a Temurin 25 JDK. The flavours build
+`FROM` the base, so the Pi pin and the entrypoint exist once.
 
 ```bash
-# Build locally (arm64 host shown; add --platform linux/amd64,linux/arm64 for both)
-docker build --target pi     -t agent-pi        images/agent-pi
-docker build --target dotnet -t agent-pi-dotnet images/agent-pi
+# The base must exist first: every flavour names it.
+docker build -t forgefleet/agent-pi-base:latest images/agent-pi
 
-# Run against an OpenAI-compatible endpoint. Ollama, LM Studio, vLLM, or a hosted API all work;
-# this does not go through the LLM Gateway.
+# Pick a flavour.
+docker build --build-arg BASE_IMAGE=forgefleet/agent-pi-base:latest \
+  -t agent-pi-java images/agent-pi-java
+```
+
+The image ships **no provider configuration** — no key, endpoint, model id, or vendor name. Supply it
+at start, either as a mounted directory or through environment variables:
+
+```bash
+# Your own config, mounted read-only. models.json is Pi's own format; a provider Pi knows by name
+# works too, but the entry below declares any OpenAI-compatible endpoint instead.
+mkdir -p pi-config && chmod 700 pi-config
+cat > pi-config/models.json <<'JSON'
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "local": {
+      "baseUrl": "http://host.docker.internal:11434/v1",
+      "api": "openai-completions",
+      "apiKey": "ollama",
+      "models": [{ "id": "qwen2.5-coder:7b" }]
+    }
+  }
+}
+JSON
+
+docker run --rm -it --network host \
+  -v "$PWD/pi-config:/home/agent/.pi/agent:ro" \
+  -v "$PWD/project:/workspace" \
+  agent-pi-java
+```
+
+`PI_CODING_AGENT_DIR` names a different config directory. A supplied directory is never written to
+and never deleted; `--no-approve` is still added, so a cloned repository cannot load `.pi/extensions`
+from it either.
+
+Without a mounted directory, the configuration is generated from the environment, and then all three
+of these are required — there is no default endpoint or model:
+
+| Variable                              | Meaning                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| `PI_API_KEY`                          | Provider key. Required only when generating.                                       |
+| `PI_BASE_URL`                         | OpenAI-compatible base URL. Required only when generating.                         |
+| `PI_MODEL`                            | Model id. Required only when generating.                                           |
+| `PI_PROVIDER_ID`                      | Provider id written into the generated `models.json`. Defaults to `forge-fleet`.   |
+| `PI_CODING_AGENT_DIR`                 | Use this config directory instead of generating one.                               |
+| `REPOSITORY_URL`, `REPOSITORY_BRANCH` | Clone into the workspace on first start; a second start reuses it.                 |
+| `GITHUB_TOKEN`                        | Installation token for `git` and `gh`. Never passed to Pi as its model credential. |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | Commit identity.                                                                   |
+
+```bash
 docker run --rm -it --network host \
   -e PI_API_KEY=ollama \
   -e PI_BASE_URL=http://localhost:11434/v1 \
@@ -247,20 +296,12 @@ docker run --rm -it --network host \
   agent-pi
 ```
 
-| Variable                              | Meaning                                                                            |
-| ------------------------------------- | ---------------------------------------------------------------------------------- |
-| `PI_API_KEY`                          | Provider key; required. Use any value for an unauthenticated local server.         |
-| `PI_BASE_URL`                         | OpenAI-compatible base URL. Defaults to `https://api.ollama.com/v1`.               |
-| `PI_MODEL`                            | Model id. Defaults to `gpt-oss:20b`.                                               |
-| `PI_PROVIDER_ID`                      | Provider id Pi uses in `models.json`. Defaults to `forge-fleet`.                   |
-| `REPOSITORY_URL`, `REPOSITORY_BRANCH` | Clone into the workspace on first start; a second start reuses it.                 |
-| `GITHUB_TOKEN`                        | Installation token for `git` and `gh`. Never passed to Pi as its model credential. |
-| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | Commit identity.                                                                   |
+A generated `models.json` and `settings.json` live in a `0700` directory as `0600` files, the provider
+key is removed from the environment before Pi starts, and the directory is deleted when the process
+exits. Both `pi`'s own flags and the container arguments pass through: `docker run … agent-pi pi --print "…"`.
 
-The entrypoint writes `models.json` and `settings.json` into a `0700` directory, strips the provider
-key from the environment, and starts Pi with `--no-approve` so a cloned repository cannot load its
-own `.pi/extensions`. Published builds are `ghcr.io/forge-fleet/forge-fleet/agent-pi[:<sha>|:latest]`
-and `…/agent-pi-dotnet`, from `main` only.
+Published builds are `ghcr.io/forge-fleet/forge-fleet/agent-pi[-dotnet|-java][:<sha>|:latest]`, from
+`main` only, and only the images a merge actually affects are rebuilt.
 
 ### Local cluster
 

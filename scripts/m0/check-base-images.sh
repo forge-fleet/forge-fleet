@@ -28,7 +28,8 @@ images=(
   "images/gateway/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
   "images/gateway/Dockerfile|mcr.microsoft.com/dotnet/aspnet|11.0"
   "images/agent-pi/Dockerfile|node|24-bookworm-slim"
-  "images/agent-pi/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
+  "images/agent-pi-dotnet/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
+  "images/agent-pi-java/Dockerfile|docker.io/library/eclipse-temurin|25-jdk-jammy"
 )
 
 stale=0
@@ -37,15 +38,22 @@ for entry in "${images[@]}"; do
   IFS='|' read -r dockerfile_rel repository tag <<<"$entry"
   dockerfile="$repo_root/$dockerfile_rel"
 
-  pinned="$(grep -oE "${repository}@sha256:[a-f0-9]+" "$dockerfile" | head -1 | cut -d@ -f2 || true)"
+  # Match the name as the Dockerfile writes it, with or without an intervening tag: a pin may be
+  # `name@sha256:...` or `name:tag@sha256:...`, and both name the same digest.
+  bare="${repository##*/}"
+  pinned="$(grep -oE "${bare}(:[^@[:space:]]+)?@sha256:[a-f0-9]+" "$dockerfile" | head -1 | sed 's/.*@//' || true)"
 
   if [[ -z "$pinned" ]]; then
-    echo "FAIL  ${repository}: no digest pin found in ${dockerfile_rel}"
+    echo "FAIL  ${bare}: no digest pin found in ${dockerfile_rel}"
     stale=$((stale + 1))
     continue
   fi
 
-  current="$(docker buildx imagetools inspect "${repository}:${tag}" --format '{{json .Manifest}}' 2>/dev/null \
+  # The Dockerfile writes a bare name (`eclipse-temurin@sha256:...`); the tag lookup needs a
+  # resolvable reference, so a bare name is qualified with the default registry.
+  lookup="${repository}"
+  [[ "$lookup" == */* ]] || lookup="docker.io/library/${lookup}"
+  current="$(docker buildx imagetools inspect "${lookup}:${tag}" --format '{{json .Manifest}}' 2>/dev/null \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])' 2>/dev/null || true)"
 
   if [[ -z "$current" ]]; then

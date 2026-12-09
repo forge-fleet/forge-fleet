@@ -1,0 +1,4 @@
+# The flavour's context is this directory only. Nothing else may travel, so a stray file from a
+# local run can never be copied into a layer.
+*
+!Dockerfile

@@ -70,9 +70,9 @@ crd-schema:
 crd-schema-check:
 	./scripts/local/render-crd-schema.py --check
 
-# Build both agent image targets and assert their claims: pinned Pi version, non-root, no
-# credential in the filesystem (with a negative control), private generated config, and a workspace
-# reused rather than re-cloned. Docker only; no registry and no credential.
+# Build the agent base and both flavours, then assert their claims: pinned Pi version, non-root, no
+# credential or provider reference (with a negative control), private or supplied config, an
+# unwritable entrypoint, and a workspace reused rather than re-cloned. Docker only; no registry.
 agent-image-check:
 	./scripts/m0/verify-agent-image.sh
 
