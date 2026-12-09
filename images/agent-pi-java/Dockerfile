@@ -6,7 +6,7 @@
 #
 # Build the base first, because this file names it:
 #
-#   docker build --tag forgefleet/agent-pi-base:latest images/agent-pi
+#   docker build --tag forgefleet/agent-pi-base:local images/agent-pi
 #   docker build --tag agent-pi-java images/agent-pi-java
 #
 # --build-arg BASE_IMAGE=... names a different base, which is how CI passes a base it just built for
@@ -16,11 +16,16 @@
 
 # Every ARG a FROM line needs must be declared before the first FROM: an ARG inside a stage is not
 # visible to a later FROM, and the build fails with "base name should not be blank".
-ARG BASE_IMAGE=forgefleet/agent-pi-base:latest
-# Temurin 25 JDK (linux/amd64 + linux/arm64 index). Ubuntu jammy is the closest Debian-family variant
-# Temurin publishes; its glibc is older than this base's, which is the safe direction for a copied
-# runtime. An Alpine or newer-Debian JDK links and then fails at run time.
-ARG TEMURIN_JDK_IMAGE=eclipse-temurin:25-jdk-jammy@sha256:43d6f1775a0660b561c1c42edfdf8538a89672a040961acb3730c3ccc53c53de
+# The default names a local build tag, never `latest`: a floating tag makes a rebuild silently pick
+# up a different base, and a Dockerfile that resolves differently on two days is not reproducible.
+# CI always passes an explicit digest through --build-arg.
+ARG BASE_IMAGE=forgefleet/agent-pi-base:local
+# Temurin 25 JDK (linux/amd64 + linux/arm64 index), pinned by digest only. Docker resolves only the
+# digest when a tag is also present, so carrying both adds no safety and is reported as redundant;
+# the comment states the release. Ubuntu jammy is the closest Debian-family variant Temurin
+# publishes, and its glibc is older than this base's, which is the safe direction for a copied
+# runtime — an Alpine or newer-Debian JDK links here and then fails at run time.
+ARG TEMURIN_JDK_IMAGE=eclipse-temurin@sha256:43d6f1775a0660b561c1c42edfdf8538a89672a040961acb3730c3ccc53c53de
 
 FROM ${TEMURIN_JDK_IMAGE} AS java-sdk
 FROM ${BASE_IMAGE}
