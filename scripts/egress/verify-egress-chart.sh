@@ -445,26 +445,40 @@ PY
   # (-z, -q, -w), and the GitHub runner's default is not the macOS one.
   probe() {
     exec 3<>"/dev/tcp/127.0.0.1/$port" || return 1
-    printf '%s
-Host: %s
-Connection: close
-
-' "$1" "$(awk '{print $2}' <<<"$1")" >&3
-    head -1 <&3
+    # The write can lose a race with Squid closing the socket (see wait_ready), and bash then
+    # prints "printf: write error: Broken pipe" and skips the rest of the function. Swallow
+    # both that error and a read on a reset socket, so a probe reports "no response" instead
+    # of aborting the check.
+    printf '%s\r\nHost: %s\r\nConnection: close\r\n\r\n' \
+      "$1" "$(awk '{print $2}' <<<"$1")" >&3 2>/dev/null || true
+    head -1 <&3 2>/dev/null || true
     exec 3<&- 3>&-
   }
 
-  ready=false
-  for _ in $(seq 1 30); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then ready=true; break; fi
-    sleep 1
-  done
+  # wait_ready waits until the proxy answers a request, not merely until the published port
+  # accepts a connection. docker-proxy starts listening on the host as soon as the container
+  # starts, so a bare TCP connect succeeds while Squid inside is still initialising; whatever
+  # is sent next is written to a closed socket and lost. That race made the control run fail
+  # with "printf: write error: Broken pipe" while every static assertion had already passed.
+  wait_ready() {
+    port="$1"
+    local line
+    for _ in $(seq 1 30); do
+      # Any HTTP status line means Squid is parsing requests. A plain-HTTP request is used so
+      # this needs no upstream: the base config refuses it without resolving or connecting.
+      line="$(probe 'GET http://forgefleet.invalid/ HTTP/1.1' || true)"
+      if [[ -n "$line" ]]; then return 0; fi
+      sleep 1
+    done
+    return 1
+  }
 
   if ! docker ps --filter "name=$container" --format '{{.Status}}' | grep -q '^Up'; then
     fail "the rendered base config failed to start"
     docker logs "$container" 2>&1 | tail -5 | sed 's/^/        /'
-  elif [[ "$ready" != true ]]; then
-    fail "the proxy never accepted a connection"
+  elif ! wait_ready "$port"; then
+    fail "the proxy never answered a request"
+    docker logs "$container" 2>&1 | tail -5 | sed 's/^/        /'
   else
     pass "the rendered base config starts unprivileged, read-only, with the placeholder ACL"
 
@@ -512,11 +526,22 @@ PY2
     -v "$workdir/acl.d:/etc/squid/acl.d:ro" \
     --entrypoint /usr/sbin/squid-gnutls "$image" -N -f /etc/squid/squid.conf -d1 >/dev/null
   port="$(docker port "$container" 3128/tcp 2>/dev/null | sed 's/.*://' || true)"
-  for _ in $(seq 1 30); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then break; fi
-    sleep 1
-  done
-  if probe 'CONNECT github.com:443 HTTP/1.1' | grep -q ' 200 '; then
+  response=""
+  control_ok=false
+  if wait_ready "$port"; then
+    # Retried: the tunnel needs an outbound connection to github.com:443, which can be slow on
+    # a cold runner even though it has egress. The last response is printed on failure so a
+    # network outage is distinguishable from a policy change.
+    for _ in $(seq 1 5); do
+      response="$(probe 'CONNECT github.com:443 HTTP/1.1' || true)"
+      if grep -q ' 200 ' <<<"$response"; then control_ok=true; break; fi
+      sleep 1
+    done
+    if [[ "$control_ok" != true ]]; then
+      printf '        last response: %s\n' "${response:-<none>}"
+    fi
+  fi
+  if [[ "$control_ok" == true ]]; then
     pass "control run: the same CONNECT succeeds when the terminal deny is relaxed"
   else
     fail "control run did not succeed; the deny assertions prove nothing"
