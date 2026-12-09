@@ -296,22 +296,23 @@ run.
 
 **Demonstrated.** `./scripts/m0/verify-agent-image.sh` builds the base and both flavours and asserts:
 
-| Property | Check |
-| --- | --- |
-| `pi --version` equals `ARG PI_VERSION` | prints `1.8.0` |
-| Every image runs as non-root | `id -u` is `10001` in all three |
-| Every flavour carries its runtime | `dotnet --version` is `11.0.x`; `java --version` starts `openjdk 25.` |
-| The .NET agent can actually build | `dotnet new console` + `dotnet build` as uid 10001 — `dotnet --version` alone passes on an image whose `/home/agent/.dotnet` is root-owned, which fails the agent's first real build |
-| The Java caches are usable | `/home/agent/.m2` and `.gradle` exist and are writable as uid 10001 |
-| No credential, no provider | a scan finds no key material, no `auth.json`, no agent state directory, and **no provider hostname or model id** — and the same scan finds a canary planted in a container, so an empty result means something |
-| Generated config is private | `models.json` and `settings.json` are `0600` in a `0700` directory, and the directory is gone after the process exits |
-| A supplied config is honoured | a non-empty `~/.pi/agent` or `PI_CODING_AGENT_DIR` is used as given, never rewritten, never deleted, and needs no `PI_API_KEY` |
-| The provider key is not inherited | `PI_API_KEY` is unset for the agent command, and the key is present in the generated `models.json` |
-| Project resources are not trusted | `--no-approve` is in the argument vector the entrypoint builds |
-| The agent cannot rewrite the entrypoint | both scripts are root-owned `0755` and not writable as uid 10001 |
-| A missing key fails closed | the container exits non-zero when it must generate and `PI_API_KEY` is absent |
-| The checkout is reused | a second start over an existing checkout keeps a file written after the first |
-| The GitHub token is not the model credential | `git` and `gh` receive it; `models.json` never contains it |
+| Property                                     | Check                                                                                                                                                                                                          |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pi --version` equals `ARG PI_VERSION`       | prints `1.8.0`                                                                                                                                                                                                 |
+| Every image runs as non-root                 | `id -u` is `10001` in all three                                                                                                                                                                                |
+| Every flavour carries its runtime            | `dotnet --version` is `11.0.x`; `java --version` starts `openjdk 25.`                                                                                                                                          |
+| The scripting runtime is present             | `python3`, `pip3`, and `node` each answer `--version` in the base — the interpreter SPEC [AC-02](../SPEC.md#201-platform-ac) names, and the one an agent reaches for when a shell one-liner will not do        |
+| The .NET agent can actually build            | `dotnet new console` + `dotnet build` as uid 10001 — `dotnet --version` alone passes on an image whose `/home/agent/.dotnet` is root-owned, which fails the agent's first real build                           |
+| The Java caches are usable                   | `/home/agent/.m2` and `.gradle` exist and are writable as uid 10001                                                                                                                                            |
+| No credential, no provider                   | a scan finds no key material, no `auth.json`, no agent state directory, and **no provider hostname or model id** — and the same scan finds a canary planted in a container, so an empty result means something |
+| Generated config is private                  | `models.json` and `settings.json` are `0600` in a `0700` directory, and the directory is gone after the process exits                                                                                          |
+| A supplied config is honoured                | a non-empty `~/.pi/agent` or `PI_CODING_AGENT_DIR` is used as given, never rewritten, never deleted, and needs no `PI_API_KEY`                                                                                 |
+| The provider key is not inherited            | `PI_API_KEY` is unset for the agent command, and the key is present in the generated `models.json`                                                                                                             |
+| Project resources are not trusted            | `--no-approve` is in the argument vector the entrypoint builds                                                                                                                                                 |
+| The agent cannot rewrite the entrypoint      | both scripts are root-owned `0755` and not writable as uid 10001                                                                                                                                               |
+| A missing key fails closed                   | the container exits non-zero when it must generate and `PI_API_KEY` is absent                                                                                                                                  |
+| The checkout is reused                       | a second start over an existing checkout keeps a file written after the first                                                                                                                                  |
+| The GitHub token is not the model credential | `git` and `gh` receive it; `models.json` never contains it                                                                                                                                                     |
 
 `--with-completion` additionally calls a real OpenAI-compatible endpoint. On this machine it ran
 against a local Ollama server with `gemma4:12b`, and Pi answered through it — so the entrypoint, the

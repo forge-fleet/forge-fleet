@@ -139,15 +139,15 @@ no kubeconfig, and no provider key — and every external request it makes is fi
 
 ## Core components
 
-| Component                  | Where          | Responsibility                                                                                    |
-| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------- |
-| `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                               |
-| `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.      |
+| Component                  | Where          | Responsibility                                                                                       |
+| -------------------------- | -------------- | ---------------------------------------------------------------------------------------------------- |
+| `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                                  |
+| `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.         |
 | `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, provisions the attempt namespace, pulls commands, drains and deregisters. |
-| `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                              |
-| `ForgeFleet.Workspace.Cli` | Cluster        | Agent-facing CLI. *(stub)*                                                                        |
-| `ForgeFleet.Integrations`  | Cloud          | GitHub App JWT → short-lived, allowlisted installation tokens.                                    |
-| `ForgeFleet.Contracts`     | Shared library | Domain model, state machine, budget arithmetic, adapter interface. No I/O, no package references. |
+| `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                                 |
+| `ForgeFleet.Workspace.Cli` | Cluster        | Agent-facing CLI. *(stub)*                                                                           |
+| `ForgeFleet.Integrations`  | Cloud          | GitHub App JWT → short-lived, allowlisted installation tokens.                                       |
+| `ForgeFleet.Contracts`     | Shared library | Domain model, state machine, budget arithmetic, adapter interface. No I/O, no package references.    |
 
 ## What runs today
 
@@ -155,16 +155,16 @@ This repository is a **skeleton plus the M0 proof of concept**. The specificatio
 platform; the table below is the honest snapshot, kept in sync with
 [SPEC §27](SPEC.md#27-contract-status) and [M0 evidence](docs/m0-poc.md).
 
-| Area                | State                                                                                                                                                               |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                            |
-| Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed. |
+| Area                | State                                                                                                                                                                                                      |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                                                                   |
+| Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed.                                        |
 | LLM Gateway         | **PoC** — `POST /v1/chat/completions` proxy serving JSON and `stream: true` event streams, reservations, finalization credential, usage records. Tool-call fidelity against a real provider is unverified. |
-| Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command. |
-| GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                    |
-| Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                              |
-| Deployment          | **P1 foundation only** — Helm namespaces, Pod Security, quotas, default-deny networking, and an asserted egress chart. Nothing is deployed or verified.             |
-| Workspace API / CLI | Stub.                                                                                                                                                               |
+| Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command.                             |
+| GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                           |
+| Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                                                                     |
+| Deployment          | **P1 foundation only** — Helm namespaces, Pod Security, quotas, default-deny networking, and an asserted egress chart. Nothing is deployed or verified.                                                    |
+| Workspace API / CLI | Stub.                                                                                                                                                                                                      |
 
 What the M0 gates did and did not demonstrate is recorded in [docs/m0-poc.md](docs/m0-poc.md) — read it
 before assuming a real provider or a real GitHub installation was exercised.
@@ -228,10 +228,13 @@ Docker only; no cluster and no credentials:
 
 ### Agent image
 
-[images/agent-pi](images/agent-pi) is the base: Pi, `gh`, `git`, a shell, and
-Node, on a non-root user, for amd64 and arm64. [images/agent-pi-dotnet](images/agent-pi-dotnet) and
+[images/agent-pi](images/agent-pi) is the base: Pi, `gh`, `git`, a shell, Node, and Python 3,
+on a non-root user, for amd64 and arm64. [images/agent-pi-dotnet](images/agent-pi-dotnet) and
 [images/agent-pi-java](images/agent-pi-java) add the .NET SDK and a Temurin 25 JDK. The flavours build
 `FROM` the base, so the Pi pin and the entrypoint exist once.
+
+Python is the scripting baseline, not a toolchain: an agent writes a program when a shell one-liner
+will not do, and a Python *project* still gets its own flavour image the way .NET and Java do.
 
 ```bash
 # The base must exist first: every flavour names it.
