@@ -228,13 +228,17 @@ Docker only; no cluster and no credentials:
 
 ### Agent image
 
-[images/agent-pi](images/agent-pi) is the base: Pi, `gh`, `git`, a shell, Node, and Python 3,
-on a non-root user, for amd64 and arm64. [images/agent-pi-dotnet](images/agent-pi-dotnet) and
+[images/agent-pi](images/agent-pi) is the base: Pi, `gh`, `helm`, `git`, a shell, Node, and
+Python 3, on a non-root user, for amd64 and arm64. [images/agent-pi-dotnet](images/agent-pi-dotnet) and
 [images/agent-pi-java](images/agent-pi-java) add the .NET SDK and a Temurin 25 JDK. The flavours build
 `FROM` the base, so the Pi pin and the entrypoint exist once.
 
 Python is the scripting baseline, not a toolchain: an agent writes a program when a shell one-liner
 will not do, and a Python *project* still gets its own flavour image the way .NET and Java do.
+
+`helm` is there so an agent editing [charts/](charts) can run `helm lint` and `helm template` on its
+own work — both are offline and need no cluster. It is pinned by version and per-architecture
+checksum, like `gh`, and the build fails if the resolved version drifts.
 
 ```bash
 # The base must exist first: every flavour names it.

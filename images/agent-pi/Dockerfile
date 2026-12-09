@@ -42,6 +42,15 @@ ARG GH_VERSION=2.106.1
 ARG GH_SHA256_AMD64=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 ARG GH_SHA256_ARM64=b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
 
+# Helm, pinned release with per-architecture checksums for the same reason as gh. An agent that
+# edits charts/forgefleet must be able to run `helm lint` and `helm template` on its own work: both
+# are offline, fast, and need no cluster, which is exactly the loop a chart change wants. The
+# checksum is fetched over TLS from the vendor host and verified against this pin, so a re-pointed
+# release fails the build rather than shipping.
+ARG HELM_VERSION=4.3.3
+ARG HELM_SHA256_AMD64=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+ARG HELM_SHA256_ARM64=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
+
 # ---------------------------------------------------------------------------------------------
 # Base: the toolchain every Pi image shares.
 # ---------------------------------------------------------------------------------------------
@@ -51,6 +60,9 @@ ARG TARGETARCH
 ARG GH_VERSION
 ARG GH_SHA256_AMD64
 ARG GH_SHA256_ARM64
+ARG HELM_VERSION
+ARG HELM_SHA256_AMD64
+ARG HELM_SHA256_ARM64
 ARG PI_VERSION
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -101,8 +113,8 @@ RUN set -eu; \
         unzip; \
     rm -rf /var/lib/apt/lists/*; \
     case "${TARGETARCH}" in \
-        amd64) gh_sha="${GH_SHA256_AMD64}" ;; \
-        arm64) gh_sha="${GH_SHA256_ARM64}" ;; \
+        amd64) gh_sha="${GH_SHA256_AMD64}"; helm_sha="${HELM_SHA256_AMD64}" ;; \
+        arm64) gh_sha="${GH_SHA256_ARM64}"; helm_sha="${HELM_SHA256_ARM64}" ;; \
         *) echo "unsupported TARGETARCH '${TARGETARCH}': this image builds for amd64 and arm64 only" >&2; exit 1 ;; \
     esac; \
     gh_archive="gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz"; \
@@ -111,6 +123,24 @@ RUN set -eu; \
     tar -xzf "/tmp/${gh_archive}" -C /tmp; \
     install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" /usr/local/bin/gh; \
     rm -rf /tmp/gh_*; \
+    helm_archive="helm-v${HELM_VERSION}-linux-${TARGETARCH}.tar.gz"; \
+    curl -fsSL -o "/tmp/${helm_archive}" "https://get.helm.sh/${helm_archive}"; \
+    echo "${helm_sha}  /tmp/${helm_archive}" | sha256sum -c -; \
+    tar -xzf "/tmp/${helm_archive}" -C /tmp; \
+    install -m 0755 "/tmp/linux-${TARGETARCH}/helm" /usr/local/bin/helm; \
+    rm -rf /tmp/helm-* /tmp/linux-${TARGETARCH}; \
+    # The pin is asserted, like Pi's: a release that silently resolved to another version fails
+    # here rather than at the first `helm lint` inside an agent. A prefix match, because helm
+    # appends the VCS revision (`v4.3.3+gcd79a89`), which is the same release.
+    installed_helm="$(helm version --short)"; \
+    case "${installed_helm}" in \
+        "v${HELM_VERSION}"|"v${HELM_VERSION}+"*) : ;; \
+        *) \
+            echo "helm version --short reported '${installed_helm}'" >&2; \
+            echo "but the Dockerfile pins v${HELM_VERSION}" >&2; \
+            exit 1 \
+            ;; \
+    esac; \
     npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
     installed="$(pi --version)"; \
     if [ "${installed}" != "${PI_VERSION}" ]; then \
