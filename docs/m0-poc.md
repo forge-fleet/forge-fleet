@@ -201,8 +201,9 @@ broad personal access token.
 
 **Not run here.** App registration and a real token exchange. To run it, register a GitHub App
 with the permissions in `GitHubPermission.AttemptDefaults`, put the `.pem` outside the checkout at
-mode `0600`, and set `Integrations:GitHub:AppId`, `InstallationId`, and `PrivateKeyPath` in
-`src/ForgeFleet.Integrations/appsettings.local.json`. Then:
+mode `0600`, and set `Integrations:GitHub:App:AppId`, `InstallationId`, and `PrivateKeyPath` in
+`src/ForgeFleet.Integrations/appsettings.local.json` — nested under `App`, the shape the Control Plane
+binds too ([dev setup](dev-setup.md#github-app), [ADR-0039](adr/0039-installation-token-sealed-at-rest.md)). Then:
 
 ```bash
 cd src/ForgeFleet.Integrations

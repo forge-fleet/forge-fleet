@@ -64,7 +64,7 @@ attempt's permissions are fixed in the broker — `metadata:read`, `contents:wri
 **A failed mint refuses the claim and leaves the run claimable.** The claim commits the lease first, as
 [ADR-0026](0026-control-plane-attempt-credential-lifecycle.md) established, then mints. A GitHub failure ends
 the lease it just wrote, requeues a run that never left `Starting`, withdraws any credential already minted on
-this claim (the LLM one included), and answers `503` with `reason: GitHubCredentialMintFailed`. The alternative
+this claim (the LLM one included), and answers `503` with `reason: CredentialMintFailed`. The alternative
 — grant the lease with the model credential and no repository credential — is a run that cannot do its work
 and cannot say why.
 
@@ -134,14 +134,22 @@ coordinate. Starting and answering each claim with a `503` is the silent degrada
   (`agent_runs`, `agent_events`, `audit_events`, `commands`, `leases`, `task_revisions`) and every captured log
   line is searched for the token substring; only its sealed form is in `agent_runs`.
 - `A_failed_mint_refuses_the_claim_with_503_and_leaves_the_run_claimable` — `503` with
-  `reason: GitHubCredentialMintFailed`, the run back in `Pending` with no sealed token, and the next claim
+  `reason: CredentialMintFailed`, the run back in `Pending` with no sealed token, and the next claim
   serves it.
 - `Releasing_the_lease_revokes_the_installation_token_once` — exactly one revoke.
 - `A_terminal_transition_revokes_the_installation_token` — a `Kill` revokes once and clears the column.
 - `A_failed_revoke_keeps_the_seal_so_the_reconciler_can_retry_it` and
   `A_revoke_that_succeeds_after_a_failure_clears_the_seal_and_records_the_event` — a GitHub outage does not
   fail the terminal transition, the sealed columns survive it, and the next reconciler pass withdraws the
-  token and appends `CredentialRevoked` with the GitHub scope. Clearing on failure would make both unreachable.
+  token and appends `CredentialRevoked` with the GitHub scope.
+- `A_finalize_keeps_the_seal_so_the_later_kill_can_still_revoke` and `A_rejected_command_leaves_the_seal_alone`
+  — a transition that does not end repository access, and a command the applier refuses, both leave the seal
+  untouched. Clearing on either would delete the only handle to a live token before any revoke ran.
+- `A_failed_github_revoke_is_retried_on_a_run_already_past_its_terminal_transition` — the retry works on a
+  `Finished` run whose LLM revoke already succeeded, so the pass has nothing to do but the GitHub withdraw.
+- `A_release_whose_revoke_fails_keeps_the_seal_so_a_reclaim_withdraws_it_first` — a release does not clear the
+  seal before GitHub answers, so a failed revoke stays recorded and the next claim withdraws it before
+  minting another.
 - `A_run_with_no_repository_binding_claims_without_an_installation_token` — a run whose task names no
   repository gets a lease with no token and no mint.
 - `GitHubConfigurationTests` — enabled without an App id or without a sealing key fails host construction and
