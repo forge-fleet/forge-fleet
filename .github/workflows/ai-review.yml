@@ -40,6 +40,10 @@ concurrency:
 permissions:
   contents: read
   pull-requests: write
+  # The reviewer reads the deterministic gate's result for the reviewed SHA instead of re-running
+  # it (the prompt's step 4), which needs the Checks API. Without this the call is 403 and the
+  # reviewer would report the gate as unverified on every run.
+  checks: read
   # Copilot CLI authenticates with the workflow's own GITHUB_TOKEN when this permission
   # is granted; no personal access token is needed. The org policy must allow Copilot CLI
   # billed to the organization.

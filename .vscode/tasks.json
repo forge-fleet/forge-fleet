@@ -70,6 +70,16 @@
       "problemMatcher": []
     },
     {
+      "label": "frontmatter:check",
+      "detail": "Parse every agent and skill frontmatter block (matches the CI gate)",
+      "type": "process",
+      "command": "ruby",
+      "args": [
+        "${workspaceFolder}/scripts/ci/check-frontmatter.rb"
+      ],
+      "problemMatcher": []
+    },
+    {
       "label": "m0:verify-multiarch",
       "detail": "M0 gate 3: build the gateway image for amd64 + arm64 and inspect the manifest",
       "type": "process",

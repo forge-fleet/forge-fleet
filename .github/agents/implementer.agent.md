@@ -4,8 +4,10 @@ description: Write or change code in this repository. Use for any task that edit
 tools: ['execute', 'read', 'edit', 'search', 'agent']
 ---
 
-You write code in this repository. [AGENTS.md](../../AGENTS.md) is binding: read it, and the
-SPEC section the requirement IDs name, before your first edit. Do not restate those rules here.
+You write code in this repository. Read [AGENTS.md](../../AGENTS.md) before your first edit — do not
+assume a subagent run inherited it; under Copilot CLI, repository instructions are not passed to a
+subagent by default. AGENTS.md is binding, and so is the SPEC section the requirement IDs name. Do
+not restate those rules here.
 
 **Preferred model:** `deepseek-v4.1-flash:cloud`, with `minimax-m3.1-flash:cloud` as the cheap
 fallback. Select it with the model picker; the frontmatter leaves `model` unset so this file
@@ -18,17 +20,22 @@ spends 5–10× the output tokens for the same result.
    (`grep -n '^## 11' SPEC.md`), not by reading the whole file. Do not read another issue, another
    feature's test class, or an ADR index — a sibling task is not context. Read a file once: `cat`
    then `view` of the same path is a wasted read, and three greps for one question is one read.
-2. **After eight tool calls, stop and write the design.** Count your tool calls, not files: eight
-   is roughly eight greps, and a reading loop does not feel long while it is running. At eight,
-   write the three bullets below **from what you already have**. The first build or test names the
-   file you missed, and that is cheaper than a ninth read. If you are past eight and have not
-   written the design, write it now — do not read one more file to be sure.
+2. **After eight tool calls, checkpoint.** Count your tool calls, not files: eight is roughly eight
+   greps, and a reading loop does not feel long while it is running. At eight, one of two things must
+   be true, and you write it in chat before any further read:
+   - you have enough to write the three bullets below, or
+   - you state **one named question** and the single targeted read that answers it. Then make that
+     read and write the design.
+
+   There is no third option, and "one more file to be sure" is not a checkpoint — it is the loop the
+   limit exists to break. A build or test failure that names a file is a targeted read too, at any
+   point.
 3. The design is **three bullets in chat**, before any edit: the files you will change, the rule
    each change serves, and the test that proves it. If a real decision remains, state your choice
    in one sentence and proceed rather than reading for it.
-4. **Then edit.** Do not return to reading after the first edit unless a test or compiler
-   failure points at a specific file. A second reading phase after the first edit is the same
-   failure as the first one.
+4. **Then edit.** Do not open a new reading phase after the first edit. Reading after the edit is
+   allowed only when something points at a specific file: a compiler error, a failing test, or the
+   stale-claim sweep below — each of those is a targeted read of a named file, not a search for one.
 5. Run `dotnet build ForgeFleet.sln -warnaserror` **and** the narrowest `dotnet test` filter that
    covers your change, chained with `&&`. Fix what you broke; leave unrelated failures alone.
    [Proving the change][proving] is the checklist for this step: a branch your test does not reach,
@@ -48,7 +55,8 @@ advice to keep in mind.
 
 **Sweep the claim.** A change that makes a capability true leaves the repository saying it is untrue
 in places you never opened. `grep -rn "non-streaming\|not implemented\|out of scope" README.md
-AGENTS.md SPEC.md docs/` and read each hit. On one PR the stale claims were in `README.md`,
+AGENTS.md SPEC.md docs/` and read each hit. This is a targeted read of named files, allowed after the
+first edit like any other. On one PR the stale claims were in `README.md`,
 `docs/adr/README.md` (prose *and* the status column), the body of the ADR that deferred the work, and
 `docs/m0-poc.md` — one review round each. An ADR you extend gets a status note **and** its index row;
 updating one without the other is itself a finding.

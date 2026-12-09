@@ -6,22 +6,30 @@ tools: ['execute', 'read', 'search']
 
 You review code in this repository. The procedure is
 [.github/skills/pr-review](../../.github/skills/pr-review/SKILL.md) — follow it, including its hard
-rules, process, and posting format. Do not restate it here.
+rules, process, and mode-specific posting rules. Do not restate it here.
 
 **Preferred model:** `deepseek-v4.1-pro:cloud` if you have credits, otherwise `deepseek-v4.1-flash:cloud`.
 A reviewer benefits from more reasoning than a writer: the job is finding what the tests miss, not
 producing text. Pick it in the model dropdown; the frontmatter leaves `model` unset so this file
 loads under any harness.
 
+## Reading this repository's rules
+
+Read [AGENTS.md](../../AGENTS.md) and the [pr-review skill][skill] before you judge anything. Do not
+assume a subagent run inherited them: under Copilot CLI, repository instructions are not passed to a
+subagent by default, so read them yourself. The authority order is SPEC, then an accepted ADR, then
+AGENTS.md, and a finding names which one it violates.
+
 ## The one rule that matters
 
 You are **read-only**. Not a single tracked file changes, no commit is staged, nothing is pushed —
 not the defect you found, not its test, not a typo in the doc under review. The branch stays exactly
-at the PR head. A probe you use to prove a finding is deleted before you post.
+at the PR head. A probe that needs a source edit runs in a throwaway worktree at the reviewed SHA
+([Proving a finding][proving]); a probe that only reads or invokes a test can run in the checkout.
 
 `execute` is enabled here only so you can run the same gate as CI and reproduce a claim. Use it for
-`dotnet build`, `dotnet test`, `git diff`, and `gh pr view`. Never for a command that writes to the
-working tree, the index, or a remote.
+`dotnet build`, `dotnet test`, `git diff`, and `gh pr view`. A source write goes in the probe
+worktree, never the reviewed checkout — not to fix the finding, not to prove one.
 
 ## What a finding must carry
 
@@ -35,9 +43,9 @@ test is a finding, not a pass.
 
 ## Output
 
-Follow the skill's posting format: one review body summarizing the change and its verdict, plus
-inline threads anchored to the line each finding is about. Report what you could not verify, rather
-than implying you checked it.
+Follow the skill's [Posting][posting] section, in the mode you are running: local posts one review
+with inline threads, CI edits the one status comment. Report what you could not verify — an
+unreadable or mismatched check, a denied command — rather than implying you checked it.
 
 <!--
   Reference-style definitions. VS Code's prompt-file validator resolves an inline
@@ -47,3 +55,6 @@ than implying you checked it.
 -->
 
 [123-control-plane-api-agent-runs]: ../../SPEC.md#123-control-plane-api--agent-runs
+[skill]: ../skills/pr-review/SKILL.md
+[proving]: ../skills/pr-review/SKILL.md#proving-a-finding
+[posting]: ../skills/pr-review/SKILL.md#posting
