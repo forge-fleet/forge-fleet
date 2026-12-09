@@ -11,7 +11,8 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
 .PHONY: crds vm-create vm-start vm-stop vm-status vm-shell vm-delete \
         k8s-status k8s-pods k8s-events k8s-ready doctor \
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
-        egress-chart-check crds catalog-check crd-schema crd-schema-check
+        egress-chart-check crds catalog-check crd-schema crd-schema-check \
+        frontmatter-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -68,6 +69,12 @@ crd-schema:
 # Fail if the editor schema has fallen behind the CRD.
 crd-schema-check:
 	./scripts/local/render-crd-schema.py --check
+
+# Parse every agent and skill frontmatter block. The same command runs in ci.yml before restore:
+# an unquoted `: ` in a description is a YAML error that otherwise only shows up as a skill that
+# does not load.
+frontmatter-check:
+	ruby scripts/ci/check-frontmatter.rb
 
 # Install the Forge Fleet CRDs. The path is explicit: deploy/crds/ also holds the
 # editor-only *.schema.json, which is not a Kubernetes object.
