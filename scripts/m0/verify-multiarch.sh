@@ -2,37 +2,57 @@
 # Verify the PoC image builds for linux/amd64 and linux/arm64 and that the published manifest
 # lists both (SPEC §3 "AMD64 and ARM64 are equal, verifiable targets", §21 M0 gate 3).
 #
-# Two modes:
-#   ./scripts/m0/verify-multiarch.sh                  build locally, inspect the OCI index
+# Three modes:
+#   ./scripts/m0/verify-multiarch.sh                  build the gateway locally, inspect the index
+#   ./scripts/m0/verify-multiarch.sh --target pi      build one stage of images/agent-pi
 #   ./scripts/m0/verify-multiarch.sh --push ghcr.io/owner/repo:tag
 #                                                     build, push, then inspect the registry
 #                                                     manifest the way a pulling node sees it
 #
-# The local mode is the one that works without a registry or credentials. It refuses to pass
-# unless the produced index really contains one image manifest per architecture; the extra
-# entries buildx adds are attestation manifests and are not counted.
+# Every mode refuses to pass unless the produced index really contains one image manifest per
+# architecture; the extra entries buildx adds are attestation manifests and are not counted.
+#
+# --push applies to the gateway only. The agent images are pushed by
+# .github/workflows/agent-images.yml, which builds both agent stages for both architectures.
 
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 image="forgefleet/gateway:$(date -u +%Y%m%d)-m0"
 push_ref=""
+target=""
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
 if [[ "${1:-}" == "--push" && -n "${2:-}" ]]; then
   push_ref="$2"
+elif [[ "${1:-}" == "--target" && -n "${2:-}" ]]; then
+  target="$2"
+  # A target selects the agent image's Dockerfile and its own tag; the gateway is the default so
+  # the original invocation keeps working.
+  image="forgefleet/agent-pi:${target}-$(date -u +%Y%m%d)-m0"
+fi
+
+if [[ -n "$target" ]]; then
+  dockerfile="$repo_root/images/agent-pi/Dockerfile"
+  context="$repo_root/images/agent-pi"
+  target_args=(--target "$target")
+else
+  dockerfile="$repo_root/images/gateway/Dockerfile"
+  context="$repo_root"
+  target_args=()
 fi
 
 echo "== building for linux/amd64,linux/arm64"
 if [[ -n "$push_ref" ]]; then
   docker buildx build \
-    --file "$repo_root/images/gateway/Dockerfile" \
+    --file "$dockerfile" \
+    "${target_args[@]}" \
     --platform linux/amd64,linux/arm64 \
     --tag "$image" \
     --tag "$push_ref" \
     --push \
-    "$repo_root"
+    "$context"
 
   echo "== registry manifest for $push_ref"
   docker buildx imagetools inspect "$push_ref" --raw > "$workdir/manifest.json"
@@ -42,11 +62,12 @@ else
   trap 'rm -rf "$out" "$workdir"' EXIT
 
   docker buildx build \
-    --file "$repo_root/images/gateway/Dockerfile" \
+    --file "$dockerfile" \
+    "${target_args[@]}" \
     --platform linux/amd64,linux/arm64 \
     --tag "$image" \
     --output "type=oci,dest=$out/image.tar" \
-    "$repo_root"
+    "$context"
 
   echo "== OCI index for $image"
   tar -xf "$out/image.tar" -C "$out"

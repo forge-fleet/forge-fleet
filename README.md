@@ -221,9 +221,46 @@ Docker only; no cluster and no credentials:
 
 ```bash
 ./scripts/m0/verify-multiarch.sh          # gateway image for amd64 + arm64
+./scripts/m0/verify-agent-image.sh        # agent images: pinned Pi, no secrets, reuse
 ./scripts/m0/verify-buildkit-sandbox.sh   # rootless builder + isolation assertions
 ./scripts/m0/check-base-images.sh         # have the digest pins drifted?
 ```
+
+### Agent image
+
+[images/agent-pi](images/agent-pi) builds the agent container: Pi, `gh`, `git`, and a shell, on a
+non-root user, for amd64 and arm64. One Dockerfile publishes two tags — `agent-pi` and
+`agent-pi-dotnet`, which adds the .NET SDK.
+
+```bash
+# Build locally (arm64 host shown; add --platform linux/amd64,linux/arm64 for both)
+docker build --target pi     -t agent-pi        images/agent-pi
+docker build --target dotnet -t agent-pi-dotnet images/agent-pi
+
+# Run against an OpenAI-compatible endpoint. Ollama, LM Studio, vLLM, or a hosted API all work;
+# this does not go through the LLM Gateway.
+docker run --rm -it --network host \
+  -e PI_API_KEY=ollama \
+  -e PI_BASE_URL=http://localhost:11434/v1 \
+  -e PI_MODEL=qwen2.5-coder:7b \
+  -v "$PWD":/workspace \
+  agent-pi
+```
+
+| Variable                              | Meaning                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| `PI_API_KEY`                          | Provider key; required. Use any value for an unauthenticated local server.         |
+| `PI_BASE_URL`                         | OpenAI-compatible base URL. Defaults to `https://api.ollama.com/v1`.               |
+| `PI_MODEL`                            | Model id. Defaults to `gpt-oss:20b`.                                               |
+| `PI_PROVIDER_ID`                      | Provider id Pi uses in `models.json`. Defaults to `forge-fleet`.                   |
+| `REPOSITORY_URL`, `REPOSITORY_BRANCH` | Clone into the workspace on first start; a second start reuses it.                 |
+| `GITHUB_TOKEN`                        | Installation token for `git` and `gh`. Never passed to Pi as its model credential. |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | Commit identity.                                                                   |
+
+The entrypoint writes `models.json` and `settings.json` into a `0700` directory, strips the provider
+key from the environment, and starts Pi with `--no-approve` so a cloned repository cannot load its
+own `.pi/extensions`. Published builds are `ghcr.io/forge-fleet/forge-fleet/agent-pi[:<sha>|:latest]`
+and `…/agent-pi-dotnet`, from `main` only.
 
 ### Local cluster
 
@@ -245,7 +282,7 @@ src/ForgeFleet.Worker          lease holder inside the cluster
 src/ForgeFleet.Workspace.Api   fixed-template workspace operations (stub)
 src/ForgeFleet.Workspace.Cli   agent-facing CLI (stub)
 src/ForgeFleet.Integrations    GitHub App token minting
-images/                        gateway and BuildKit sandbox PoC images
+images/                        gateway, BuildKit sandbox, and agent (Pi) images
 charts/                        Helm charts: platform foundation, egress proxy
 deploy/                        EgressProfile CRD and profile catalogue
 infrastructure/local/          Lima VM config and nftables egress

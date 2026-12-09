@@ -14,6 +14,7 @@ means it is described and was not executed.
 | 2. GitHub App installation token    | Partly verified — automated; no real GitHub in this run   | [ADR-0010](adr/0010-github-app-installation-tokens.md), `ForgeFleet.Integrations.Tests`                                  |
 | 3. Cross-architecture images        | Verified locally                                          | [verify-multiarch.sh](../scripts/m0/verify-multiarch.sh)                                                                 |
 | 4. BuildKit sandbox                 | Verified locally                                          | [ADR-0009](adr/0009-buildkit-sandbox-profile.md), [verify-buildkit-sandbox.sh](../scripts/m0/verify-buildkit-sandbox.sh) |
+| 5. Agent image (Pi)                 | Partly verified — offline checks and one real completion  | [verify-agent-image.sh](../scripts/m0/verify-agent-image.sh)                                                             |
 
 ## Where each gate lives
 
@@ -278,6 +279,40 @@ Observed on this machine: `sandbox verification PASSED`, all checks.
 **Not run.** The same checks against the real K3s builder, on arm64, or with concurrent builds.
 See [ADR-0009](adr/0009-buildkit-sandbox-profile.md) for why those remain open.
 
+## Gate 5 — the Pi agent image
+
+**Requirement.** An agent image that installs Pi at a pinned version, runs non-root, ships no
+credential, generates its provider configuration at start, and reuses a workspace rather than
+re-cloning over it (issues [#95](https://github.com/forge-fleet/forge-fleet/issues/95) and
+[#77](https://github.com/forge-fleet/forge-fleet/issues/77) for the Copilot sibling).
+
+**Demonstrated.** `./scripts/m0/verify-agent-image.sh` builds both targets of
+[images/agent-pi](../images/agent-pi) and asserts:
+
+| Property                               | Check                                                                                                                                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pi --version` equals `ARG PI_VERSION` | prints `1.8.0`                                                                                                                                                                                                                                         |
+| Runs as non-root                       | `id -u` is `10001`                                                                                                                                                                                                                                     |
+| No credential in the image             | a scan over `/etc`, `/home`, `/root`, `/opt`, `/workspace`, `/usr/local/bin`, `/var` finds no key material, no `auth.json`, no agent state directory — **and the same scan finds a canary planted in a container**, so an empty result means something |
+| Generated config is private            | `models.json` and `settings.json` are `0600` inside a `0700` directory, and the directory is gone after the process exits                                                                                                                              |
+| The provider key is not inherited      | `PI_API_KEY` is unset for the agent command, and the key is present in the generated `models.json`                                                                                                                                                     |
+| Project resources are not trusted      | `--no-approve` is in the argument vector the entrypoint builds                                                                                                                                                                                         |
+| A missing key fails closed             | the container exits non-zero without `PI_API_KEY`                                                                                                                                                                                                      |
+| The checkout is reused                 | a second start over an existing checkout keeps a file written after the first                                                                                                                                                                          |
+| The .NET SDK works                     | `dotnet --version` and a `dotnet new console && dotnet run` succeed in the `dotnet` target                                                                                                                                                             |
+
+`--with-completion` additionally calls a real OpenAI-compatible endpoint. On this machine it ran
+against a local Ollama server with `gemma4:12b`, and Pi answered through it — so the entrypoint,
+the generated `models.json`, and Pi's own provider handling are proven together.
+
+**Not run.** The completion against Ollama Cloud or any hosted provider; a real GitHub installation
+token; the published registry images; and the Copilot image, which is a separate issue.
+
+**Distribution.** The Pi package is MIT. The image is published only from `main` by
+[.github/workflows/agent-images.yml](../.github/workflows/agent-images.yml); the licensing question
+in [SPEC §24](../SPEC.md#24-open-source-and-licensing) is answered for Pi and remains open for
+Copilot CLI.
+
 ## Blockers and limitations recorded honestly
 
 - **No real provider or GitHub App run in this session.** Both gates are verified for policy and
@@ -287,7 +322,7 @@ See [ADR-0009](adr/0009-buildkit-sandbox-profile.md) for why those remain open.
   manifest. The `--push` mode exists but was not exercised.
 - **Sandbox verification needs a Docker daemon** that can run a privileged daemon container.
   Where it cannot, the gate is blocked rather than passed.
-- The gateway image's base images are pinned by **digest only** in
-  [images/gateway/Dockerfile](../images/gateway/Dockerfile). A digest does not say which release it
-  is, so `scripts/m0/check-base-images.sh` reports the digest each tag currently resolves to; a
+- Every image base is pinned by **digest only**, in [images/gateway/Dockerfile](../images/gateway/Dockerfile)
+  and [images/agent-pi/Dockerfile](../images/agent-pi/Dockerfile). A digest does not say which release
+  it is, so `scripts/m0/check-base-images.sh` reports the digest each tag currently resolves to; a
   mismatch means a deliberate bump is due. Never re-tag in place.

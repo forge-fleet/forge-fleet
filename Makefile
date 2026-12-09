@@ -12,7 +12,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
         k8s-status k8s-pods k8s-events k8s-ready doctor \
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
         egress-chart-check crds catalog-check crd-schema crd-schema-check \
-        frontmatter-check
+        frontmatter-check agent-image-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -69,6 +69,12 @@ crd-schema:
 # Fail if the editor schema has fallen behind the CRD.
 crd-schema-check:
 	./scripts/local/render-crd-schema.py --check
+
+# Build both agent image targets and assert their claims: pinned Pi version, non-root, no
+# credential in the filesystem (with a negative control), private generated config, and a workspace
+# reused rather than re-cloned. Docker only; no registry and no credential.
+agent-image-check:
+	./scripts/m0/verify-agent-image.sh
 
 # Parse every agent and skill frontmatter block. The same command runs in ci.yml before restore:
 # an unquoted `: ` in a description is a YAML error that otherwise only shows up as a skill that
