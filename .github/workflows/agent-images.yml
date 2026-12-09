@@ -1,0 +1,151 @@
+name: Agent images
+
+# Build, verify, and publish the Pi agent images (issues #95 and the follow-up dotnet variant).
+#
+# Where the images go: GitHub Container Registry, `ghcr.io/<owner>/<repo>/agent-pi[-dotnet]`.
+# Chosen over Docker Hub because public GHCR packages have no anonymous pull rate limit, the push
+# authenticates with the workflow's own `GITHUB_TOKEN` instead of a stored password, and build
+# provenance is a one-line addition there. Docker Hub's free tier throttles anonymous pulls, which
+# a cluster pulling an agent image on every run would hit.
+#
+# This workflow is deliberately filtered by `paths`, so it reports no status on unrelated changes.
+# That is only safe because it is NOT a required check in the main ruleset. If it ever becomes
+# required, remove the filter or add an always-running aggregator, or every unrelated PR will block.
+#
+# Publishing happens on `main` only. A pull request builds and verifies both targets and pushes
+# nothing, so a fork cannot write to the registry and a review sees a verified image.
+#
+# GHCR lowercases the repository part of a tag path and rejects an uppercase one, so the owner and
+# repository are lowercased once here instead of at every use.
+
+on:
+  pull_request:
+    paths:
+      - images/agent-pi/**
+      - scripts/m0/verify-agent-image.sh
+      - .github/workflows/agent-images.yml
+  push:
+    branches: [main]
+    paths:
+      - images/agent-pi/**
+      - scripts/m0/verify-agent-image.sh
+      - .github/workflows/agent-images.yml
+  workflow_dispatch:
+    inputs:
+      with-completion:
+        description: Also run one real completion (needs the PI_API_KEY repository secret)
+        type: boolean
+        default: false
+
+concurrency:
+  group: agent-images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  verify:
+    name: Build and verify
+    runs-on: ubuntu-latest
+    # Two builds plus the offline checks. A hang fails rather than occupying a runner indefinitely.
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v4
+
+      # The negative-control and clone checks inside the script use a local image, so no registry
+      # login is needed here. It runs unprivileged and touches nothing outside the runner.
+      - name: Verify both agent images
+        run: ./scripts/m0/verify-agent-image.sh
+
+      - name: Run one real completion
+        # Opt-in via workflow_dispatch, and skipped when the secret is absent so a fork or a fresh
+        # clone of this repository does not fail on a credential it was never meant to have.
+        if: ${{ inputs.with-completion && secrets.PI_API_KEY != '' }}
+        env:
+          PI_API_KEY: ${{ secrets.PI_API_KEY }}
+          PI_BASE_URL: ${{ vars.PI_BASE_URL }}
+          PI_MODEL: ${{ vars.PI_MODEL }}
+        run: ./scripts/m0/verify-agent-image.sh --with-completion
+
+  publish:
+    name: Publish to ${{ github.repository_owner }}
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+      packages: write
+      # Needed for the build-provenance attestation, which records who built the image and from
+      # which commit. Without it the attestation step fails rather than publishing unattested.
+      id-token: write
+      attestations: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: pi
+            image: agent-pi
+          - target: dotnet
+            image: agent-pi-dotnet
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Compute the image namespace
+        id: namespace
+        run: echo "prefix=${REGISTRY}/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        # arm64 is built on an amd64 runner. Without emulation `--platform linux/arm64` fails.
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ${{ env.REGISTRY }}
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Every tag carries the commit SHA so a run is traceable to an image, plus a moving tag for
+      # convenience. `latest` is only ever published from main, which is the branch this job runs on.
+      - name: Build and push ${{ matrix.image }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: images/agent-pi
+          file: images/agent-pi/Dockerfile
+          target: ${{ matrix.target }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.namespace.outputs.prefix }}/${{ matrix.image }}:${{ github.sha }}
+            ${{ steps.namespace.outputs.prefix }}/${{ matrix.image }}:latest
+          # The same labels the gateway image would carry: where the image came from and what it is.
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0 AND MIT
+            org.opencontainers.image.description=Forge Fleet agent image (${{ matrix.image }})
+
+      - name: Attest the image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.namespace.outputs.prefix }}/${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true

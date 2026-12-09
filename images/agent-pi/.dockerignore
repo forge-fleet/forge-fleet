@@ -1,0 +1,8 @@
+# The agent image's context is this directory only, so the only thing that must not travel is
+# anything a local run left behind. A credential belongs in an environment variable, never in a
+# file next to the Dockerfile — but a stray one from a manual run must not be copied into a layer
+# by accident.
+*
+!Dockerfile
+!entrypoint.sh
+!lib.sh

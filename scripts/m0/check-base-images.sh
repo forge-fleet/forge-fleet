@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Report whether the digests pinned in images/gateway/Dockerfile still match their base tags.
+# Report whether the digests pinned in the image Dockerfiles still match their base tags.
 #
 # Why this exists: the Dockerfile pins by digest only, because a digest is what Docker resolves
 # and carrying a tag as well is reported as redundant (docker:S8431). A digest does not say which
@@ -15,28 +15,32 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-dockerfile="$repo_root/images/gateway/Dockerfile"
 strict=false
 
 if [[ "${1:-}" == "--strict" ]]; then
   strict=true
 fi
 
-# name|repository|tag — keep in step with the ARG lines in the Dockerfile.
+# dockerfile|repository|tag — keep in step with the ARG lines in each Dockerfile. The same digest
+# can appear in more than one file (the two Dockerfiles share the .NET SDK pin), which is why the
+# file is part of the entry rather than assumed.
 images=(
-  "DOTNET_SDK_IMAGE|mcr.microsoft.com/dotnet/sdk|11.0"
-  "DOTNET_RUNTIME_IMAGE|mcr.microsoft.com/dotnet/aspnet|11.0"
+  "images/gateway/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
+  "images/gateway/Dockerfile|mcr.microsoft.com/dotnet/aspnet|11.0"
+  "images/agent-pi/Dockerfile|node|24-bookworm-slim"
+  "images/agent-pi/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
 )
 
 stale=0
 
 for entry in "${images[@]}"; do
-  IFS='|' read -r arg repository tag <<<"$entry"
+  IFS='|' read -r dockerfile_rel repository tag <<<"$entry"
+  dockerfile="$repo_root/$dockerfile_rel"
 
   pinned="$(grep -oE "${repository}@sha256:[a-f0-9]+" "$dockerfile" | head -1 | cut -d@ -f2 || true)"
 
   if [[ -z "$pinned" ]]; then
-    echo "FAIL  ${repository}: no digest pin found in the Dockerfile"
+    echo "FAIL  ${repository}: no digest pin found in ${dockerfile_rel}"
     stale=$((stale + 1))
     continue
   fi
@@ -49,14 +53,14 @@ for entry in "${images[@]}"; do
     continue
   fi
 
-  echo "${repository}:${tag}"
-  echo "   ${arg} pinned : ${pinned}"
+  echo "${repository}:${tag}  (${dockerfile_rel})"
+  echo "   pinned : ${pinned}"
   echo "   tag resolves  : ${current}"
 
   if [[ "$pinned" == "$current" ]]; then
     echo "   current"
   else
-    echo "   STALE — the tag has moved; bump ${arg} deliberately"
+    echo "   STALE — the tag has moved; bump the pin in ${dockerfile_rel} deliberately"
     stale=$((stale + 1))
   fi
 done
