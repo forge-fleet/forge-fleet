@@ -26,6 +26,11 @@ spends 5–10× the output tokens for the same result.
 3. The design is **three bullets in chat**, before any edit: the files you will change, the rule
    each change serves, and the test that proves it. If a real decision remains, state your choice
    in one sentence and proceed rather than reading for it.
+   - Add the **size** to the same message: new types and `src/` projects the change will touch.
+     More than about ten types or two projects is over one PR. Say so in one line, name the slices
+     you would split into, and **keep going** — do not stop. A refusal wastes the reading already
+     done, and an invariant sometimes makes one PR correct; the number is what a reviewer needs,
+     not a reason to halt.
 4. **Then edit.** Do not return to reading after the first edit unless a test or compiler
    failure points at a specific file. A second reading phase after the first edit is the same
    failure as the first one.

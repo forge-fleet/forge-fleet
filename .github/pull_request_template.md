@@ -59,6 +59,15 @@ dotnet format ForgeFleet.sln --verify-no-changes
 
 - <excluded work, and the issue or ADR it belongs to instead>
 
+## Size
+
+<!--
+  Authored src/ files and new types. One line. Over about 15 files, say why this is one PR or list
+  the slices; an invariant that must land atomically is a valid reason, "it was easier" is not.
+-->
+
+`src/` files: N · new types: M · projects: P
+
 ## Notes for review
 
 <!--

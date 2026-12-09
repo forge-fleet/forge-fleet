@@ -140,6 +140,10 @@ deliberately:
 - **Schema contract.** A key typed `string` where this platform mints it, a missing foreign key, an
   index dropped or not recreated by a migration, or a required column added without a backfill is a
   finding rather than a style choice — each is a silent conversion or a failed migration on real data.
+- **Size.** Read the `## Size` line. Over about 15 authored `src/` files or 10 new types across more
+  than two projects, and the body names no slices and no invariant that keeps it whole, is a **P2**:
+  the change cannot be reviewed in one pass and its next edit is unprovable. A stated invariant is a
+  pass; a missing section is not, because the template asks for it.
 
 Do not list nits as findings. Prefer one real, proven defect over ten style opinions.
 
