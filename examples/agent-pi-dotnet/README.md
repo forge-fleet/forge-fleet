@@ -12,7 +12,7 @@ reserves for a runnable recipe.
 | File | Purpose |
 | --- | --- |
 | `pod.yaml` | The Pod. `args` is the container command. |
-| `start.sh` | Applies it and enters one of four modes. |
+| `start.sh` | Applies it and enters a mode; supports multiple instances. |
 
 ## Prerequisites
 
@@ -81,12 +81,49 @@ one repository in the platform, your own token here.
 
 ```bash
 ./start.sh chat     # idle pod, then Pi's TUI — ready to type
-./start.sh once     # run, exit, print the logs — the smoke test
+./start.sh once     # one-shot run: print the logs, then delete the Pod (KEEP=1 to inspect)
 ./start.sh          # idle pod, then a prepared shell (kubectl exec)
 ./start.sh rpc      # idle pod, then Pi RPC on stdin
-./start.sh delete   # remove the pod and both Secrets
+./start.sh list     # the pods this example owns, with their phase
+./start.sh delete [all]
 CONTEXT=microk8s ./start.sh
 ```
+
+`once` deletes its Pod after printing the logs. A bare Pod has **no garbage collector** — unlike a
+`Job`, it keeps its terminal `Completed` phase forever — so without this every smoke test would
+leave a row behind. `KEEP=1 ./start.sh once` keeps it so the filesystem can be inspected.
+
+Every mode restores the environment the entrypoint exported: `PI_CODING_AGENT_DIR` so `pi` finds
+its models, and `GH_TOKEN` plus the git credential helper so `gh` and `git push` work. `kubectl
+exec` starts a new process from the pod spec and inherits none of it — which is why a bare
+`kubectl exec … -- pi` reports no models and a push asks for a username.
+
+## Several agents at once
+
+`INSTANCE` names a separate Pod. Each gets its own `emptyDir` workspace, its own Pi session
+directory, and its own entrypoint, and they all read the same Secrets:
+
+```bash
+INSTANCE=1 ./start.sh chat       # pod agent-pi-dotnet-1, in this terminal
+INSTANCE=2 ./start.sh chat       # pod agent-pi-dotnet-2, in another terminal
+./start.sh list
+./start.sh delete all            # every instance, and both Secrets
+```
+
+`delete` with no `INSTANCE` removes one Pod and the Secrets only when no other instance is left;
+`delete all` is the explicit form. Pods are selected by the `app.kubernetes.io/name` label, so
+`delete all` cannot touch anything this example did not create.
+
+## Interactive login (local only)
+
+`pod.yaml` sets `AGENT_ALLOW_INTERACTIVE_AUTH=1`. Without it the image fails closed by design
+(SPEC §19 LC-09): `git push` returns *"could not read Username"* and `gh` says *"not logged into any
+GitHub hosts"* instead of waiting for a human. With it, both prompt — `gh` prints a device code you
+approve — which is what a debugging session wants and an unattended run must not have.
+
+Remove the variable to see the refusal. Two limits: the prompt needs a TTY (`chat` has one; `once`,
+`rpc`, and anything piped do not), and the login lives only in the container's
+`~/.config/gh/hosts.yml`, so it disappears with the pod.
 
 `chat`, `debug`, and `rpc` **reuse a pod that is already running** and only replace one that is
 `Completed`, `Error`, or absent. That matters: deleting a pod an interactive `kubectl exec` is
@@ -123,7 +160,9 @@ agent@agent-pi-dotnet:/workspace$ pi --print "Reply only: OK"
 OK
 ```
 
-A bare `kubectl exec … -- pi` still fails, because it does not run that preamble.
+A bare `kubectl exec … -- pi` still fails, because it does not run that preamble. The same
+preamble restores `GH_TOKEN` and the git credential helper, so `gh` and `git push` work from the
+shell too.
 
 `chat` also replaces `TERM=dumb`, which `kubectl` sets when it has no local terminal to copy
 from. Pi's full-screen TUI cannot render under it.
@@ -149,6 +188,9 @@ renders the command into a temp file instead. A Pod cannot be patched after crea
 ## Cleanup
 
 ```bash
-./start.sh delete
+./start.sh delete all
 kubectl --context docker-desktop get pods,secret
 ```
+
+A `Completed` Pod that is not deleted is normal but permanent: `restartPolicy: Never` plus no
+controller means nothing reaps it. Use `list` to find them.

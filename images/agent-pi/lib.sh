@@ -82,6 +82,24 @@ configure_git_identity() {
 configure_github_token() {
     local token="${GITHUB_TOKEN:-}"
 
+    # Interactive authentication is off unless the operator asks for it.
+    #
+    # The default is fail-closed for SPEC §19 LC-09 ("refuse, never idle"): without a token,
+    # `git push` blocks on a username prompt and `gh` starts the OAuth device flow, which prints a
+    # code and waits for a human. An unattended agent then stalls, or asks an operator to authorise
+    # a login it should never have requested.
+    #
+    # AGENT_ALLOW_INTERACTIVE_AUTH=1 is the explicit opt-out, for a local debugging session whose
+    # point is to drive that login flow by hand. It is not a production setting: it lets a command
+    # the model runs wait for input indefinitely.
+    if [ "${AGENT_ALLOW_INTERACTIVE_AUTH:-0}" = "1" ]; then
+        log "interactive auth allowed by AGENT_ALLOW_INTERACTIVE_AUTH=1; a command may wait for input"
+    else
+        export GIT_TERMINAL_PROMPT=0 \
+            GCM_INTERACTIVE=never \
+            GH_PROMPT_DISABLED=1
+    fi
+
     if [ -z "$token" ]; then
         log "GITHUB_TOKEN is not set; git and gh will only reach public resources"
         return 0
