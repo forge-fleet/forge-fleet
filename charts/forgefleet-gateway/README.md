@@ -48,24 +48,25 @@ One `NetworkPolicy` per policy half — `…-ingress` and `…-egress-dns` — p
   other.
 
 No empty selector, no second source on the ingress rule, and no `0.0.0.0/0` allow the operator did
-not state: an empty attempt selector, an empty pod selector, a blank DNS namespace, an out-of-range
-port, or a provider destination whose `cidr` or `except` entry is not a valid IPv4 or IPv6 CIDR is a
-render failure rather than a broad default, and an empty `egress.providerDestinations` renders no
-provider rule at all. The template checks CIDR syntax and that an `except` entry is the same address
-family as its `cidr`; whether an `except` range is fully inside its `cidr` remains the API server's
-check, because the chart template has no IP-address parser to run the containment test.
+not state: an empty attempt selector, an empty pod selector, a namespace that is not a DNS-1123 label
+or not a string, a port that is not an integer in 1..65535, or a provider destination whose `cidr` or
+`except` entry is not a valid IPv4 or IPv6 CIDR is a render failure rather than a broad default, and
+an empty `egress.providerDestinations` renders no provider rule at all. The template checks CIDR
+syntax — including full, compressed, and IPv4-embedded IPv6 forms — and that an `except` entry is the
+same address family as its `cidr`; whether an `except` range is fully inside its `cidr` remains the
+API server's check, because the chart template has no IP-address parser to run the containment test.
 
 ## Values
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `namespace` | `platform` | Namespace the Gateway runs in. Required. |
+| `namespace` | `platform` | Namespace the Gateway runs in. Required; must be a DNS-1123 label (and a string, not a number). |
 | `gateway.podLabels` | `app.kubernetes.io/name: forgefleet-gateway` | Labels selecting the Gateway pods. |
-| `gateway.port` | `8080` | Port the Gateway exposes to attempts. |
+| `gateway.port` | `8080` | Integer port the Gateway exposes to attempts. |
 | `attemptNamespaces.matchLabels` | workspace name + managed-by labels | Labels every attempt namespace carries. |
-| `egress.dns.namespace` | `kube-system` | Namespace holding the cluster resolver. |
-| `egress.dns.port` | `53` | Resolver port, allowed for UDP and TCP. |
-| `egress.providerDestinations` | `[]` | Provider addresses the Gateway calls upstream. Each entry is `cidr` (a valid IPv4 or IPv6 CIDR), `port` (default `443`), and optional `except` CIDRs of the same family. NetworkPolicy cannot express a hostname, so the operator states addresses. |
+| `egress.dns.namespace` | `kube-system` | Namespace holding the cluster resolver. Must be a DNS-1123 label (and a string, not a number). |
+| `egress.dns.port` | `53` | Integer resolver port, allowed for UDP and TCP. |
+| `egress.providerDestinations` | `[]` | Provider addresses the Gateway calls upstream. Each entry is `cidr` (a valid IPv4 or IPv6 CIDR), `port` (default `443`; an integer), and optional `except` CIDRs of the same family. NetworkPolicy cannot express a hostname, so the operator states addresses. |
 | `commonLabels` | `{}` | Extra labels on rendered objects. |
 
 ## Install and verify
@@ -79,12 +80,14 @@ helm upgrade --install forgefleet-gateway charts/forgefleet-gateway \
 ```
 
 `verify-gateway-chart.sh` renders the chart, asserts the peer set, the port, and the egress rules,
-requires an unsafe render to fail (missing selectors, a zero or out-of-range port, a blank
-namespace, a provider destination with no `cidr` or a malformed one, or an `except` entry of the
-wrong address family), asserts that each render contains exactly the expected policy names, and then
-breaks each property in turn (empty selector, `ipBlock` on ingress, a second namespace, a wrong port,
-a provider rule nobody configured, an extra permissive policy) and requires the assertion to reject
-it. It needs `helm`, `ruby`, and `python3`; it does not need a cluster.
+and checks the full, compressed, and IPv4-embedded IPv6 forms. It requires an unsafe render to fail
+(missing selectors, a malformed or numeric namespace, a zero, out-of-range, boolean, or fractional
+port, a provider destination with no `cidr` or a malformed one, an IPv4 tail with a leading-zero
+octet, or an `except` entry of the wrong address family), asserts that each render contains exactly
+the expected policy names, and then breaks each property in turn (empty selector, `ipBlock` on
+ingress, a second namespace, a wrong port, a provider rule nobody configured, an extra permissive
+policy) and requires the assertion to reject it. It needs `helm`, `ruby`, and `python3`; it does not
+need a cluster.
 
 ## Not in scope
 
