@@ -303,6 +303,22 @@ exits. Both `pi`'s own flags and the container arguments pass through: `docker r
 Published builds are `ghcr.io/forge-fleet/forge-fleet/agent-pi[-dotnet|-java][:<sha>|:latest]`, from
 `main` only, and only the images a merge actually affects are rebuilt.
 
+A published package starts **private**, which inherits from the repository's *access* but not its
+visibility, so an anonymous `docker pull` is `denied`. Pull it with a token that has `read:packages`
+until package visibility is set to public in the package's settings:
+
+```bash
+gh auth refresh -s read:packages          # add the scope to your existing gh token
+gh auth token | docker login ghcr.io -u "$(gh api user --jq .login)" --password-stdin
+docker pull ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet:latest
+docker run --rm --entrypoint dotnet ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet:latest --version
+```
+
+The image runs the agent, not a Forge Fleet task: there is no Supervisor inside it yet
+([#77](https://github.com/forge-fleet/forge-fleet/issues/77)), so it has no Control Plane client and no
+lease. What you can exercise is the image contract — Pi answering a prompt, and the .NET SDK building
+a project in a mounted workspace.
+
 ### Local cluster
 
 ```bash

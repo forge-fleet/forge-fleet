@@ -150,6 +150,12 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+      # attest-build-provenance also creates an artifact storage record, the link between the published
+      # package and its attestation, and documents `artifact-metadata: write` as required for it.
+      # The action catches that call's failure and only warns, so a missing permission leaves the job
+      # green with "Failed to create storage record: … no artifacts found" and "Please check that the
+      # artifact-metadata:write permission has been included" on every run.
+      artifact-metadata: write
     outputs:
       # The flavours build FROM the digest this job just pushed, not from a moving tag, so a flavour
       # can never be built on a base that changed underneath it.
@@ -213,6 +219,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+      artifact-metadata: write
     strategy:
       fail-fast: false
       matrix:

@@ -37,12 +37,20 @@ COPY --from=dotnet-sdk /usr/share/dotnet /usr/share/dotnet
 # verify-runtime is the shared check the base installs: it rejects a launcher whose libraries do not
 # resolve and a version that does not start with the expected prefix, so an SDK copied against the
 # wrong glibc fails the build instead of the first run.
+#
+# The `dotnet` command above runs as root with HOME=/home/agent, so the SDK creates
+# /home/agent/.dotnet and /home/agent/.cache root-owned. The agent later runs as uid 10001, and the
+# first `dotnet build` dies with "Access to the path '/home/agent/.dotnet/…sentinel' is denied".
+# `dotnet --version` does not touch the sentinel, so it passes and hides the fault: the ownership is
+# handed to the agent here, and verify-agent-image.sh builds a project to prove it.
 RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends libicu-dev; \
     rm -rf /var/lib/apt/lists/*; \
     ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet; \
-    verify-runtime /usr/local/bin/dotnet 11.
+    verify-runtime /usr/local/bin/dotnet 11.; \
+    mkdir -p /home/agent/.dotnet /home/agent/.cache; \
+    chown -R 10001:10001 /home/agent/.dotnet /home/agent/.cache
 USER 10001:10001
 
 ENV DOTNET_ROOT=/usr/share/dotnet \
