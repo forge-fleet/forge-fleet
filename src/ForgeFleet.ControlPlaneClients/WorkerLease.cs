@@ -14,4 +14,15 @@ public sealed record WorkerLease(
     string AttemptId = "",
     string TaskId = "",
     string? InstallationToken = null,
-    DateTimeOffset? InstallationTokenExpiresAt = null);
+    DateTimeOffset? InstallationTokenExpiresAt = null)
+{
+    /// <summary>
+    /// Never prints either credential, for the same reason <see cref="Leases.LeaseClaim"/> does not: a record's
+    /// generated <c>ToString()</c> renders every positional property, and a worker log line would publish a live
+    /// token. ADR-0039.
+    /// </summary>
+    public override string ToString() =>
+        $"WorkerLease(leaseId={LeaseId}, runId={RunId}, epoch={LeaseEpoch}, expires={ExpiresAt:O}, " +
+        $"attemptToken={(AttemptToken is null ? "none" : "present")}, " +
+        $"installationToken={(InstallationToken is null ? "none" : "present")})";
+}

@@ -29,7 +29,18 @@ public abstract record LeaseClaim
         long? CredentialInputTokenLimit = null,
         long? CredentialOutputTokenLimit = null,
         string? InstallationToken = null,
-        DateTimeOffset? InstallationTokenExpiresAt = null) : LeaseClaim;
+        DateTimeOffset? InstallationTokenExpiresAt = null) : LeaseClaim
+    {
+        /// <summary>
+        /// Never prints either credential. A record's generated <c>ToString()</c> includes every positional
+        /// property, so one debug log or one failed assertion that renders this value would publish a live token.
+        /// Same reason <see cref="Integrations.InstallationToken"/> overrides it. ADR-0039.
+        /// </summary>
+        public override string ToString() =>
+            $"Granted(leaseId={Lease.LeaseId}, runId={Lease.RunId}, epoch={Lease.LeaseEpoch}, " +
+            $"attemptToken={(CredentialToken is null ? "none" : "present")}, " +
+            $"installationToken={(InstallationToken is null ? "none" : "present")})";
+    }
 
     /// <summary>
     /// The claim was refused because a credential could not be minted. <paramref name="Reason"/> is the

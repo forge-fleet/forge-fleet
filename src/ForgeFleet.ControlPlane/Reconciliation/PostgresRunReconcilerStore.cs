@@ -134,12 +134,10 @@ public sealed class PostgresRunReconcilerStore(
             pass = await AdvanceRunAsync(runId, now, cancellationToken);
         }
 
-        if (pass.AttemptId.Length == 0)
-        {
-            return false;
-        }
-
-        if (pass.HasLiveCredential)
+        // The two credentials are independent: a run whose Gateway revoke succeeded and whose GitHub revoke failed
+        // has no attempt id to report but still needs the GitHub retry, so neither gate may short-circuit the
+        // other. ADR-0039.
+        if (pass.HasLiveCredential && pass.AttemptId.Length > 0)
         {
             await RevokeAsync(runId, pass.AttemptId, now, cancellationToken);
         }

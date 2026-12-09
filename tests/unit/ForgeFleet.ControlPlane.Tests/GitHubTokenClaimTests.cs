@@ -164,7 +164,7 @@ public sealed class GitHubTokenClaimTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
         var problem = await refused.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("GitHubCredentialMintFailed", problem!["reason"]!.GetValue<string>());
+        Assert.Equal("CredentialMintFailed", problem!["reason"]!.GetValue<string>());
 
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -297,6 +297,167 @@ public sealed class GitHubTokenClaimTests(PostgresFixture fixture)
             revocationPayloads,
             payload => payload is not null
                 && payload.Contains(Contracts.Events.CredentialRevocationScopes.GitHub, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_finalize_keeps_the_seal_so_the_later_kill_can_still_revoke()
+    {
+        // Finalizing keeps repository access because the agent still pushes its branch. Clearing the seal there
+        // would leave the following Kill nothing to revoke — the agent's plaintext would be the only copy, and
+        // nothing could withdraw it. ADR-0039.
+        var github = new RecordingGitHubCredentialClient();
+        using var factory = Factory(github);
+        using var client = factory.CreateClient();
+        await RegisterWorkerAsync(client);
+        var runId = await CreateRunForRepositoryAsync(client, _projectId);
+        var claimed = await (await ClaimAsync(client)).Content.ReadFromJsonAsync<JsonObject>();
+        await ReportStartedAsync(
+            client,
+            runId,
+            claimed!["leaseId"]!.GetValue<long>(),
+            claimed["leaseEpoch"]!.GetValue<long>());
+
+        // The start report is the only edge into Running, so a Finalize is only accepted after it. Version 2 is
+        // the claim's +1 for Pending -> Starting and the report's +1 for Starting -> Running.
+        await SubmitAsync(client, runId, new { type = "Finalize", expectedRunVersion = 2, gracePeriodSeconds = 120 });
+
+        await using (var afterFinalize = factory.Services.CreateAsyncScope())
+        {
+            var db = afterFinalize.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            Assert.NotNull((await db.AgentRuns.SingleAsync(r => r.RunId == runId)).GitHubTokenCiphertext);
+        }
+
+        Assert.Empty(github.Revoked);
+
+        await SubmitAsync(client, runId, new { type = "Kill", expectedRunVersion = 3 });
+
+        Assert.Single(github.Revoked);
+
+        await using var afterKill = factory.Services.CreateAsyncScope();
+        var final = afterKill.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Null((await final.AgentRuns.SingleAsync(r => r.RunId == runId)).GitHubTokenCiphertext);
+    }
+
+    [Fact]
+    public async Task A_rejected_command_leaves_the_seal_alone()
+    {
+        // A rejected command still reaches the persistence path, and the seal is the only handle to a live token.
+        // A Finalize on a run that is still Starting is the ordinary "wrong state" rejection (422), not a
+        // conflict, so it exercises the branch a stale version would skip. ADR-0039.
+        var github = new RecordingGitHubCredentialClient();
+        using var factory = Factory(github);
+        using var client = factory.CreateClient();
+        await RegisterWorkerAsync(client);
+        var runId = await CreateRunForRepositoryAsync(client, _projectId);
+        await ClaimAsync(client);
+
+        using var finalize = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        {
+            Content = Json(new { type = "Finalize", expectedRunVersion = 1, gracePeriodSeconds = 120 }),
+        };
+        finalize.Headers.Add("Idempotency-Key", $"finalize-{Guid.NewGuid():n}");
+        var refused = await client.SendAsync(finalize);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, refused.StatusCode);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var run = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+        Assert.Equal(Contracts.Lifecycle.AgentRunState.Starting, run.State);
+        Assert.NotNull(run.GitHubTokenCiphertext);
+        Assert.Empty(github.Revoked);
+    }
+
+    [Fact]
+    public async Task A_failed_github_revoke_is_retried_on_a_run_already_past_its_terminal_transition()
+    {
+        // The isolating case: the run reaches Finished while GitHub is down, so the seal survives with no state
+        // left to advance and no LLM credential to revoke. The next pass changes nothing, so its only work is the
+        // GitHub retry — a pass that short-circuits on "nothing changed" would never withdraw the token.
+        // ADR-0039.
+        var github = new RecordingGitHubCredentialClient { RevokeFails = true };
+        using var factory = Factory(github);
+        using var client = factory.CreateClient();
+        await RegisterWorkerAsync(client);
+        var runId = await CreateRunForRepositoryAsync(client, _projectId);
+        await ClaimAsync(client);
+
+        await SubmitAsync(client, runId, new { type = "Kill", expectedRunVersion = 1 });
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var reconciler = scope.ServiceProvider.GetRequiredService<Reconciliation.IRunReconcilerStore>();
+
+        // GitHub still down: Terminating -> Finished commits, the revoke fails, and the seal must survive.
+        await reconciler.ReconcileAsync(DateTimeOffset.UtcNow.AddHours(2), 100, CancellationToken.None);
+
+        await using (var midway = factory.Services.CreateAsyncScope())
+        {
+            var db = midway.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var run = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+            Assert.Equal(Contracts.Lifecycle.AgentRunState.Finished, run.State);
+            Assert.NotNull(run.GitHubTokenCiphertext);
+        }
+
+        // GitHub is back. This pass changes no state at all; the retry is the only work it has.
+        github.RevokeFails = false;
+        await reconciler.ReconcileAsync(DateTimeOffset.UtcNow.AddHours(2), 100, CancellationToken.None);
+
+        await using var verify = factory.Services.CreateAsyncScope();
+        var final = verify.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Null((await final.AgentRuns.SingleAsync(r => r.RunId == runId)).GitHubTokenCiphertext);
+    }
+
+    [Fact]
+    public async Task A_release_whose_revoke_fails_keeps_the_seal_so_a_reclaim_withdraws_it_first()
+    {
+        // Clearing on release before GitHub answers would lose the only handle: the next claim would mint a
+        // second token over a live first one. ADR-0039.
+        var github = new RecordingGitHubCredentialClient { RevokeFails = true };
+        using var factory = Factory(github);
+        using var client = factory.CreateClient();
+        await RegisterWorkerAsync(client);
+        await CreateRunForRepositoryAsync(client, _projectId);
+
+        var claim = await (await ClaimAsync(client)).Content.ReadFromJsonAsync<JsonObject>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
+        var epoch = claim["leaseEpoch"]!.GetValue<long>();
+
+        var release = await client.DeleteAsync($"/v1/workers/{WorkerId}/leases/{leaseId}?leaseEpoch={epoch}");
+        Assert.Equal(HttpStatusCode.NoContent, release.StatusCode);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var run = await db.AgentRuns.SingleAsync();
+        Assert.NotNull(run.GitHubTokenCiphertext);
+
+        // The next claim withdraws the stale token before minting: the failed revoke is not silently overwritten.
+        github.RevokeFails = false;
+        var reclaimed = await ClaimAsync(client);
+        Assert.Equal(HttpStatusCode.Created, reclaimed.StatusCode);
+        Assert.Equal(2, github.Revoked.Count);
+    }
+
+    private static async Task ReportStartedAsync(HttpClient client, long runId, long leaseId, long leaseEpoch)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/workers/{WorkerId}/runs/{runId}/started")
+        {
+            // Both are required: the report is fenced on the lease *and* the epoch, so omitting either is a 400.
+            Content = Json(new { leaseId, leaseEpoch }),
+        };
+        var response = await client.SendAsync(request);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    private static async Task SubmitAsync(HttpClient client, long runId, object body)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runId}/commands")
+        {
+            Content = Json(body),
+        };
+        request.Headers.Add("Idempotency-Key", $"cmd-{Guid.NewGuid():n}");
+        var response = await client.SendAsync(request);
+        Assert.True(
+            response.StatusCode is HttpStatusCode.Accepted or HttpStatusCode.OK,
+            await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
