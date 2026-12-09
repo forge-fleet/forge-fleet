@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -445,6 +446,75 @@ public sealed class GitHubTokenClaimTests(PostgresFixture fixture)
         };
         var response = await client.SendAsync(request);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task A_claim_whose_previous_token_cannot_be_withdrawn_keeps_the_seal_and_requeues()
+    {
+        // GitHub stays down through the re-claim: the stale token's revoke fails, and the claim must refuse
+        // rather than mint a second token over the first. The seal has to survive that failure, or the live
+        // token has no handle left and the platform mints over it on the next claim. ADR-0039.
+        var github = new RecordingGitHubCredentialClient { RevokeFails = true };
+        using var factory = Factory(github);
+        using var client = factory.CreateClient();
+        await RegisterWorkerAsync(client);
+        await CreateRunForRepositoryAsync(client, _projectId);
+
+        // First claim mints a token and releases it with GitHub down, so the seal survives the release.
+        var claim = await (await ClaimAsync(client)).Content.ReadFromJsonAsync<JsonObject>();
+        var leaseId = claim!["leaseId"]!.GetValue<long>();
+        var epoch = claim["leaseEpoch"]!.GetValue<long>();
+        var release = await client.DeleteAsync($"/v1/workers/{WorkerId}/leases/{leaseId}?leaseEpoch={epoch}");
+        Assert.Equal(HttpStatusCode.NoContent, release.StatusCode);
+
+        await using (var seeded = factory.Services.CreateAsyncScope())
+        {
+            var db = seeded.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            Assert.NotNull((await db.AgentRuns.SingleAsync()).GitHubTokenCiphertext);
+        }
+
+        // Still down: the re-claim cannot withdraw the stale token, so it refuses and leaves the seal alone.
+        var refused = await ClaimAsync(client);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(
+            CredentialFailureReasons.CredentialMintFailed,
+            (await refused.Content.ReadFromJsonAsync<JsonObject>())!["reason"]!.GetValue<string>());
+
+        await using var verify = factory.Services.CreateAsyncScope();
+        var final = verify.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var run = await final.AgentRuns.SingleAsync();
+        Assert.NotNull(run.GitHubTokenCiphertext);
+        Assert.Equal(Contracts.Lifecycle.AgentRunState.Pending, run.State);
+    }
+
+    [Fact]
+    public async Task A_host_that_cannot_revoke_keeps_the_seal_and_records_nothing()
+    {
+        // The disabled client answers "nothing to withdraw". Reading that as success would clear the seal and
+        // append a CredentialRevoked for a token that is still live — and destroy the handle an enabled host
+        // would need. A command path that cannot revoke must therefore behave like a failed revoke. ADR-0039.
+        var github = new RecordingGitHubCredentialClient { RevokeFindsNothing = true };
+        using var factory = Factory(github);
+        using var client = factory.CreateClient();
+        await RegisterWorkerAsync(client);
+        var runId = await CreateRunForRepositoryAsync(client, _projectId);
+        await ClaimAsync(client);
+
+        await SubmitAsync(client, runId, new { type = "Kill", expectedRunVersion = 1 });
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.NotNull((await db.AgentRuns.SingleAsync(r => r.RunId == runId)).GitHubTokenCiphertext);
+
+        // No CredentialRevoked may be written for the GitHub scope: nothing was withdrawn.
+        var revocations = await db.AgentEvents
+            .Where(e => e.RunId == runId && e.Type == Contracts.Events.AgentEventNames.CredentialRevoked)
+            .Select(e => e.PayloadJson)
+            .ToListAsync();
+        Assert.DoesNotContain(
+            revocations,
+            payload => payload is not null
+                && payload.Contains(Contracts.Events.CredentialRevocationScopes.GitHub, StringComparison.Ordinal));
     }
 
     private static async Task SubmitAsync(HttpClient client, long runId, object body)

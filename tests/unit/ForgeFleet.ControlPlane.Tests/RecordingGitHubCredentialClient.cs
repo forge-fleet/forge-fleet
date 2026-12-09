@@ -20,6 +20,9 @@ public sealed class RecordingGitHubCredentialClient : IGitHubCredentialClient
     /// <summary>When set, a mint answers with a failure instead of a token.</summary>
     public bool MintFails { get; set; }
 
+    /// <summary>When set, a revoke answers with the disabled client's "nothing to withdraw" rather than success.</summary>
+    public bool RevokeFindsNothing { get; set; }
+
     public bool RevokeFails { get; set; }
 
     public bool Enabled { get; set; } = true;
@@ -55,9 +58,14 @@ public sealed class RecordingGitHubCredentialClient : IGitHubCredentialClient
 
         Revoked.Add(sealedToken);
 
+        if (RevokeFails)
+        {
+            return Task.FromResult<GitHubCredentialOutcome>(new GitHubCredentialOutcome.RevokeFailed("GitHub is unreachable."));
+        }
+
         return Task.FromResult<GitHubCredentialOutcome>(
-            RevokeFails
-                ? new GitHubCredentialOutcome.RevokeFailed("GitHub is unreachable.")
+            RevokeFindsNothing
+                ? new GitHubCredentialOutcome.NothingToRevoke()
                 : new GitHubCredentialOutcome.Revoked(GitHubStillAcceptedIt: true));
     }
 }
