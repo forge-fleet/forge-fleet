@@ -1189,6 +1189,13 @@ Lifecycle ADR backlog:
 - Exact streaming usage accounting per provider and the reservation mechanism.
 - Pause semantics for background processes and shell tools.
 - Behavior under network partition and prolonged worker-host disconnection.
+- Where the LLM Gateway process runs. [§6.1](#61-what-runs-where)/[§6.3](#63-components) put it on the cloud host;
+  the Worker's attempt-namespace peer set and
+  [ADR-0040](docs/adr/0040-the-llm-gateway-is-a-direct-attempt-peer.md) assume a Gateway reachable as a cluster
+  namespace, whose network policy
+  [charts/forgefleet-gateway](charts/forgefleet-gateway/README.md) owns in both directions. Moving the process
+  into the cluster would put its PostgreSQL budget state behind a cluster-to-cloud database path that
+  [§6.1](#61-what-runs-where) does not allow, so the placement is decided before an install ships the Gateway.
 - Acceptable shutdown time limits, RPO, and periodic-checkpoint load.
 
 All of these require practical verification. This document does not assert that they are implemented or that a specific runtime guarantees the corresponding capabilities.

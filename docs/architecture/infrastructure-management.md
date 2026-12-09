@@ -446,6 +446,9 @@ Two boundaries are deliberate:
 - **The chart does not add allow rules.** The platform namespace is default-deny, so a pod there
   has no network — including DNS — until the chart that owns a peer (egress proxy, LLM Gateway,
   registry, Worker) adds it. That keeps ownership with one chart per object ([§6](#6-ownership-and-source-of-truth)).
+  The LLM Gateway chart is the exception that proves the rule: it owns its peer's *inbound* and
+  *outbound* rules, because a Gateway that admits attempts but cannot resolve its provider is not a
+  peer at all ([§9.1.2](#912-llm-gateway-chart-p1)).
 
 The Kubernetes layer here complements the node allowlist in
 [the local guide](../guides/local-macos-k3s.md#91-external-isolation); neither replaces the other.
@@ -479,21 +482,31 @@ It is out of scope for this chart and is not simulated.
 ### 9.1.2 LLM Gateway chart (P1)
 
 The Gateway side of the attempt ↔ Gateway pair is
-[charts/forgefleet-gateway](../../charts/forgefleet-gateway/README.md). It renders one Ingress
-`NetworkPolicy` in the Gateway namespace: the Gateway's pods, the attempt namespaces the Worker
-creates, and the configured Gateway port. It does not deploy the Gateway image (the install issue
-owns that), add an Egress policy, or admit the whole cluster.
+[charts/forgefleet-gateway](../../charts/forgefleet-gateway/README.md). It renders three
+`NetworkPolicy` documents in the Gateway namespace:
+
+- `…-ingress`: the Gateway's pods, the attempt namespaces the Worker creates, and the configured
+  Gateway port.
+- `…-egress-dns`: the same pods, the cluster resolver, and the resolver port for UDP and TCP.
+- `…-egress-provider`: one per operator-stated provider destination, on that destination's port.
+
+It does not deploy the Gateway image (the install issue owns that) or admit the whole cluster, and
+an empty `egress.providerDestinations` renders no provider rule rather than a `0.0.0.0/0` allow.
 
 ```bash
-helm install forgefleet-gateway charts/forgefleet-gateway --set namespace=platform
+helm install forgefleet-gateway charts/forgefleet-gateway --set namespace=platform \
+  --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":443}]'
 make gateway-chart-check                                  # the gate CI runs
 ```
 
 The Worker's allow policy names the same Gateway namespace and port, so the pair is configuration
 on both sides rather than a hostname in code. The chart's negative controls reject an empty
-`namespaceSelector`, an `ipBlock`, a second source, and a wrong port before a cluster sees them
-(SPEC §6.2, §17 SEC-03). The Gateway is reached directly, not through the egress proxy: its ingress
-rule admits attempts and its own outbound path is a separate policy.
+`namespaceSelector`, an `ipBlock` on the ingress rule, a second source, a wrong port, and a provider
+allow nobody stated before a cluster sees them (SPEC §6.2, §17 SEC-03;
+[ADR-0040](../adr/0040-the-llm-gateway-is-a-direct-attempt-peer.md)). The Gateway is reached
+directly, not through the egress proxy; its own outbound path is the §6.2 exception this chart
+renders, because the platform namespace's default-deny would otherwise leave it without DNS or a
+provider.
 
 ## 10. Worker reconciler design (.NET)
 
@@ -656,6 +669,14 @@ defer security for GitOps convenience.
 - Reconcile the two namespace names the spec uses for the registry: `platform` in
   [§6.1](../../SPEC.md#61-what-runs-where) and `platform-registry` in
   [§14.1](../../SPEC.md#141-internal-registry).
+- Decide where the LLM Gateway process runs. [§6.3](../../SPEC.md#63-components) puts it on the cloud
+  host, while the Worker's `Worker:Workspace:Gateway` peer and
+  [charts/forgefleet-gateway](../../charts/forgefleet-gateway/README.md) assume an in-cluster install
+  in `platform`. On the cloud host there is no `NetworkPolicy` and the chart's egress rules are
+  unused; in the cluster they are what keeps a default-deny namespace from leaving the Gateway
+  without DNS or a provider. Pick one before the [§6.2](../../SPEC.md#62-what-talks-to-what) diagram
+  is drawn for an install ([ADR-0040](../adr/0040-the-llm-gateway-is-a-direct-attempt-peer.md),
+  [§25](../../SPEC.md#25-open-decisions-and-adr-backlog)).
 
 ## 16. References
 

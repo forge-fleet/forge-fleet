@@ -53,9 +53,10 @@ egress-check:
 egress-chart-check:
 	./scripts/egress/verify-egress-chart.sh
 
-# Render the LLM Gateway ingress chart and assert it admits attempt namespaces and nothing else.
-# The negative controls in the script break each property and require it to fail. Needs helm,
-# ruby, and python3; no cluster. The same command the gateway-chart workflow runs.
+# Render the LLM Gateway policy chart: assert ingress admits attempt namespaces and nothing else,
+# and egress is DNS plus the provider the operator states (#88, SPEC §6.2). The negative controls in
+# the script break each property and require it to fail. Needs helm, ruby, and python3; no cluster.
+# The same command the gateway-chart workflow runs.
 gateway-chart-check:
 	./scripts/gateway/verify-gateway-chart.sh
 

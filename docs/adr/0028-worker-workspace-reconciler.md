@@ -2,7 +2,7 @@
 
 |                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Status**       | Accepted (PoC scope), superseded in part by [ADR-0040](0040-the-llm-gateway-is-a-direct-attempt-peer.md) — the attempt's peer set now includes the LLM Gateway |
 | **Date**         | 2026-12-05                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Spec**         | [§6.1 What runs where](../../SPEC.md#61-what-runs-where) · [§11.2 AgentRun](../../SPEC.md#112-agentrun) · [§11.3 Leases and fencing](../../SPEC.md#113-leases-and-fencing) · [§16.8 Kubernetes lifecycle](../../SPEC.md#168-kubernetes-lifecycle) · [§17 Security and managed egress](../../SPEC.md#17-security-and-managed-egress) · [§19 Reliability](../../SPEC.md#19-reliability-data-and-operations) · [LC-13](../../SPEC.md#202-lifecycle-lc) · [§27 Contract status](../../SPEC.md#27-contract-status)      |
 | **Related**      | [ADR index](README.md) · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease lifecycle · [ADR-0023](0023-durable-agent-event-log.md) durable event log · [ADR-0025](0025-worker-registration-and-readiness.md) worker readiness · [ADR-0027](0027-run-deadline-reconciler.md) deadline reconciler · [ADR-0002](README.md) sandbox namespace templates (pending)                                                                 |
@@ -41,8 +41,9 @@ claim and while it holds the lease, renders `WorkspaceDesiredState` from `Worksp
 through `IWorkspaceCluster`. The template is a pure function of the attempt id and the operator's
 `Worker:Workspace` configuration — a namespace with `restricted` Pod Security labels, a token-less default
 ServiceAccount, a workspace PVC, a `ResourceQuota`, a `LimitRange`, a default-deny NetworkPolicy, and an allow
-policy that reaches only the egress proxy, LLM Gateway, and DNS. The Gateway is a direct peer, not a destination
-through the proxy: the attempt token is its credential and its own policy enforces budget and model policy. There
+policy that reaches ~~only the egress proxy and DNS~~. *([Superseded in part by ADR-0040](0040-the-llm-gateway-is-a-direct-attempt-peer.md): the allow policy reaches the
+LLM Gateway as a direct peer beside the proxy and DNS. The Gateway is not a destination through the proxy —
+the attempt token is its credential and the Gateway enforces budget and model policy itself.)* There
 is no arbitrary PodSpec, Secret, or manifest on this path, and the model refuses to render if a negative control
 is missing.
 
@@ -120,7 +121,8 @@ namespace yet — the agent Job and Supervisor are the next issue — so the pla
 ## Verification
 
 `WorkspaceTemplateTests` renders the desired state and asserts every negative control — restricted and complete
-Pod Security labels, no automounted token, both policy types, only the proxy, Gateway, and DNS peers, a quota and
+Pod Security labels, no automounted token, both policy types, only the proxy, Gateway, and DNS peers (the
+Gateway peer is [ADR-0040](0040-the-llm-gateway-is-a-direct-attempt-peer.md)'s amendment), a quota and
 a limit range, and a DNS-valid namespace — and proves a downgraded Pod Security label fails `Validate`. The
 Gateway peer is itself configuration (`Worker:Workspace:Gateway` `Namespace` and `Port`), never a baked-in
 hostname, and an enabled workspace without it refuses startup rather than rendering a workspace that fails its

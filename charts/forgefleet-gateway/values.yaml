@@ -1,8 +1,12 @@
-# Values for the LLM Gateway's ingress policy.
+# Values for the LLM Gateway's NetworkPolicies.
 #
-# The policy is the Gateway side of the attempt <-> Gateway pair. A workspace's own allow policy names
-# the Gateway namespace and port; this policy admits the attempt namespaces in return. Neither side is
-# opened to the cluster, and a namespace that is not an attempt has no rule here.
+# The ingress policy is the Gateway side of the attempt <-> Gateway pair. A workspace's own allow policy
+# names the Gateway namespace and port; this policy admits the attempt namespaces in return. Neither side
+# is opened to the cluster, and a namespace that is not an attempt has no rule here.
+#
+# The egress policies are the other half of the same ownership rule: the platform namespace is
+# default-deny, so a Gateway pod with no egress rule here has no DNS and no path to its provider
+# (docs/architecture/infrastructure-management.md §9.1).
 
 namespace: platform
 
@@ -22,6 +26,26 @@ attemptNamespaces:
   matchLabels:
     app.kubernetes.io/name: forgefleet-workspace
     app.kubernetes.io/managed-by: forgefleet
+
+# The Gateway's own outbound path. SPEC §6.2 names "the Gateway's own upstream call" as the one route
+# out of the cluster that does not pass the egress proxy, so the rule is required and it belongs to the
+# chart that owns the Gateway peer (docs/architecture/infrastructure-management.md §9.1).
+#
+# Never a broad default: an empty provider list renders no provider rule, and the chart does not emit a
+# 0.0.0.0/0 allow on its own.
+egress:
+  # Cluster DNS. Without it the Gateway cannot resolve its provider, and default-deny leaves it with no
+  # network at all — not even DNS.
+  dns:
+    namespace: kube-system
+    port: 53
+  # The provider the Gateway calls upstream. NetworkPolicy cannot express a hostname, so the operator
+  # states the provider's addresses explicitly; each entry is one TCP destination on one port.
+  providerDestinations: []
+  #  - cidr: 203.0.113.0/24
+  #    port: 443
+  #    except:
+  #      - 198.51.100.0/24
 
 # Labels merged into every object this chart creates.
 commonLabels: {}
