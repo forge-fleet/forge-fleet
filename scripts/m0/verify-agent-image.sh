@@ -191,6 +191,24 @@ PI_CODING_AGENT_DIR="$dir" /usr/local/bin/forge-fleet-entrypoint bash /tmp/inner
 exit 0
 EXPLICIT
 
+cat >"$workdir/dotnet-build.sh" <<'DOTNETBUILD'
+# `dotnet --version` answers without touching the SDK's first-run state, so it passes on an image
+# whose /home/agent/.dotnet is root-owned and then fails the agent's first real build. A build is the
+# check that would have caught it: the agent runs as uid 10001, so this must too.
+set -u
+project="$(mktemp -d)/app"
+if ! output="$(dotnet new console --output "$project" 2>&1)"; then
+    printf 'dotnet new failed: %s\n' "$(tail -1 <<<"$output")"
+    exit 0
+fi
+if ! output="$(cd "$project" && dotnet build --nologo 2>&1)"; then
+    printf 'dotnet build failed: %s\n' "$(grep -m1 'error\|Exception' <<<"$output")"
+    exit 0
+fi
+echo 'built=yes'
+exit 0
+DOTNETBUILD
+
 cat >"$workdir/java-caches.sh" <<'JAVACACHES'
 # Maven and Gradle need a writable cache under the agent's home. Checked from inside the image as
 # uid 10001, the uid the agent actually runs as.
@@ -331,6 +349,13 @@ if [[ -n "$sdk_version" ]]; then
     pass "dotnet --version reports ${sdk_version}"
 else
     fail "dotnet is missing from the dotnet target"
+fi
+dotnet_probe="$(run_probe dotnet-build "$image_dotnet")"
+echo "$dotnet_probe" | sed 's/^/    /'
+if grep -qx 'built=yes' <<<"$dotnet_probe"; then
+    pass "the agent can restore and build a project"
+else
+    fail "a build as the agent's uid failed: $(tr '\n' ';' <<<"$dotnet_probe")"
 fi
 java_version="$(docker run --rm --entrypoint java "$image_java" --version 2>&1 | head -1)"
 if grep -q 'openjdk 25\.' <<<"$java_version"; then

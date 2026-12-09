@@ -301,6 +301,7 @@ run.
 | `pi --version` equals `ARG PI_VERSION` | prints `1.8.0` |
 | Every image runs as non-root | `id -u` is `10001` in all three |
 | Every flavour carries its runtime | `dotnet --version` is `11.0.x`; `java --version` starts `openjdk 25.` |
+| The .NET agent can actually build | `dotnet new console` + `dotnet build` as uid 10001 — `dotnet --version` alone passes on an image whose `/home/agent/.dotnet` is root-owned, which fails the agent's first real build |
 | The Java caches are usable | `/home/agent/.m2` and `.gradle` exist and are writable as uid 10001 |
 | No credential, no provider | a scan finds no key material, no `auth.json`, no agent state directory, and **no provider hostname or model id** — and the same scan finds a canary planted in a container, so an empty result means something |
 | Generated config is private | `models.json` and `settings.json` are `0600` in a `0700` directory, and the directory is gone after the process exits |
@@ -318,8 +319,16 @@ generated `models.json`, and Pi's own provider handling are proven together. The
 no reference to that endpoint: the operator supplies it.
 
 **Not run.** The completion against a hosted provider; a real GitHub installation token; the published
-registry images; a real mounted volume (the probes create the directory inside the container); and the
-Copilot image, which is a separate issue.
+registry image for **amd64** (the arm64 manifest was pulled and exercised, see below); a real mounted
+volume (the probes create the directory inside the container); and the Copilot image, which is a
+separate issue.
+
+**A published image caught what the checks missed.** The `agent-pi-dotnet` image published from
+`e4550fd` fails the agent's first build — `Access to the path '/home/agent/.dotnet/…sentinel' is
+denied` — because the Dockerfile ran `dotnet` as root with `HOME=/home/agent` and left the SDK state
+root-owned. `dotnet --version` never touches that path, so the check passed. Pulling the published
+digest reproduced it; the Dockerfile now hands those directories to uid 10001, and the gate builds a
+console project as that uid rather than asking for a version.
 
 **Distribution.** The Pi package is MIT and the base is Apache-2.0. The images are published only from
 `main` by [.github/workflows/agent-images.yml](../.github/workflows/agent-images.yml), which rebuilds
@@ -333,8 +342,9 @@ CLI.
 - **No real provider or GitHub App run in this session.** Both gates are verified for policy and
   request shape by doubles, not against the live services. This is stated in
   [§27](../SPEC.md#27-contract-status) by leaving the relevant rows short of `Implemented`.
-- **No registry push.** Cross-architecture is proven by a local OCI index, not by a published
-  manifest. The `--push` mode exists but was not exercised.
+- **No registry push from a local session.** Cross-architecture is proven by a local OCI index, not by
+  a manifest this repository pushed by hand. The agent images are pushed by CI from `main`; the
+  gateway's `--push` mode exists but was not exercised.
 - **Sandbox verification needs a Docker daemon** that can run a privileged daemon container.
   Where it cannot, the gate is blocked rather than passed.
 - Every image base is pinned by **digest only**, across [images/gateway](../images/gateway),
