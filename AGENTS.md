@@ -19,16 +19,19 @@ Reading is the expensive phase with the models this repo uses. Budget it:
 1. Read the issue, then the code the change actually touches — not every file that shares a
    noun with it.
 2. Retrieve at most the SPEC sections and ADRs the requirement IDs point at.
-3. **Stop reading at eight tool calls.** Count the calls, not the files: eight is roughly eight
-   greps, and a reading loop does not feel long while it is running. At eight, write the design
-   with what you have. The first build or test run names the file you missed, and that is cheaper
-   than a ninth read. A session that logs sixty reads before its first edit has already lost the
-   context it needed to write the change — and "one more grep to be sure" is how it gets there.
+3. **Stop reading at eight tool calls, and make it a checkpoint.** Count the calls, not the files:
+   eight is roughly eight greps, and a reading loop does not feel long while it is running. At eight,
+   either write the design with what you have, or state **one named question and the single targeted
+   read that answers it**, make that read, and write the design. "One more grep to be sure" is the
+   loop this limit exists to break. A session that logs sixty reads before its first edit has already
+   lost the context it needed to write the change.
 4. **A sibling is not context.** Do not read another issue, another feature's test class, or a
    whole ADR index. Read the issue you were given, the SPEC sections it cites, and the files the
    change edits. Another issue is a different task.
 5. Once the design is settled, **start editing**. Do not keep reading for reassurance, and do
-   not re-derive a rule this file already states below.
+   not re-derive a rule this file already states below. After the first edit, a read is allowed only
+   when something names the file — a compiler error, a failing test, or the stale-claim sweep the
+   implementer performs ([Custom agents](#custom-agents)).
 6. If a genuine decision remains, state it in one sentence and proceed — or ask. Silence while
    deliberating is worse than a stated assumption.
 
@@ -103,6 +106,10 @@ dotnet format ForgeFleet.sln --verify-no-changes
 
 All three must be clean before you call work done. Build output goes to `artifacts/`.
 
+A change to an agent, a skill, or their frontmatter also runs
+`ruby scripts/ci/check-frontmatter.rb`. CI runs it in the required job; the failure it prevents is a
+skill that silently does not load.
+
 `dotnet build -warnaserror` is also the analyzer gate. [SonarAnalyzer.CSharp](Directory.Packages.props)
 runs the same rules SonarLint reports standalone in the IDE, so there is no SonarQube server and no
 analysis token: `.editorconfig` elevates the whole `Sonar` category to `warning`, and `-warnaserror`
@@ -130,10 +137,10 @@ The M0 PoC checks need Docker but no cluster or credential:
 
 What those gates did and did not demonstrate is recorded in [docs/m0-poc.md](docs/m0-poc.md).
 
-CI runs the same three commands — plus the changed-files analyzer gate — with coverage collected, on
-every pull request and on every push to `main`, so a green local run means a green pipeline. The
-gate lives in [.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at
-all.
+CI runs the same three commands — plus the changed-files analyzer gate and the agent/skill
+frontmatter check — with coverage collected, on every pull request and on every push to `main`, so a
+green local run means a green pipeline. The gate lives in
+[.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all.
 
 **`ci.yml` must never gain a `paths` filter.** Its job, "Build, test, format", is the required
 status check in the `main` ruleset. A filtered workflow reports no status on an unmatched change,
@@ -191,10 +198,15 @@ Seven constraints make it safe to run with a provider key:
   repository secret. Copilot CLI's `providers.json` stores it as plain text — `$VAR` is not
   expanded — so the file is written in one step and removed in an `always()` cleanup step.
 - **`timeout-minutes: 20` on the review step, 30 on the job.** A review is 10–30 model calls at
-  40–120 s each *plus* the gate the reviewer runs itself (restore, build, and the Postgres tests
-  that need Docker), so the step gets 20 and the job 30. The job must stay above the step: if the
-  job timeout fired first, the `always()` steps — fallback post, status comment, summary, label
-  release, credential cleanup — would all be skipped.
+  40–120 s each *plus* whatever gate work it cannot reuse. It reads the "Build, test, format"
+  result for the reviewed SHA first and runs the gate itself only when that result is missing; a
+  local gate run is restore, build, and the Postgres tests that need Docker. The step gets 20 and
+  the job 30. The job must stay above the step: if the job timeout fired first, the `always()`
+  steps — fallback post, status comment, summary, label release, credential cleanup — would all be
+  skipped.
+- **`checks: read` is on the job, and load-bearing.** The reviewer reads the deterministic gate's
+  conclusion through the Checks API instead of re-running it. Without the permission that call is
+  `403`, and the review would report the gate as unverified on every run.
 - **Docker is required, and checked.** `PostgresFixture` uses Testcontainers, so the test half of
   the gate needs a daemon. The workflow verifies it with `docker info` and pre-pulls
   `postgres:18-alpine` before the reviewer starts: without that, a runner change would surface as
@@ -544,10 +556,38 @@ model for each lives in the agent body and in the table below, not in frontmatte
 | [Reviewer](.github/agents/reviewer.agent.md)                     | `deepseek-v4.1-pro:cloud`, else `deepseek-v4.1-flash:cloud`      | Runs the [PR review skill](.github/skills/pr-review/SKILL.md). Read-only: reports findings, never edits.                     |
 | [Solution Architect](.github/agents/solution-architect.agent.md) | `deepseek-v4.1-pro:cloud`, else `deepseek-v4.1-flash:cloud`      | Decides whether an issue is one PR or several, and returns the slices with their dependency edges. Read-only: files nothing. |
 
-Each agent inherits [AGENTS.md](AGENTS.md); its body carries only the role-specific loop. The main
-agent may run any of them as a subagent — the architect before a large issue is filed, the
+The main agent may run any of them as a subagent — the architect before a large issue is filed, the
 implementer for a bounded code change, the scribe after behaviour settles, the reviewer before a
-merge.
+merge. Each body carries only the role-specific loop and points at [AGENTS.md](AGENTS.md) rather than
+restating it.
+
+**Do not rely on inheritance.** Under Copilot CLI a custom agent run as a subagent does **not** follow
+`AGENTS.md` by default; only an agent selected for the session itself does. A delegation that assumes
+inheritance is a delegation to a model that has not read the authority order, so every agent body
+names [AGENTS.md](AGENTS.md) as binding and tells the role to read it before acting.
+
+The client-side opt-in is Copilot CLI's `include-custom-instructions: true` frontmatter key, which
+keeps repository instructions in effect for that agent as a subagent. It is **not** set in this
+repository: it is a Copilot CLI key, and these files must also load under the editor and the GitHub
+Copilot harness ([Portability](#portability)). Set it in a personal copy of an agent if you delegate
+under Copilot CLI and want both guarantees.
+
+### Frontmatter is checked in CI
+
+The `name`/`description`/`tools` block is YAML, and nothing else parses it at build time: an unquoted
+`: ` inside a plain `description` makes the whole file a parse error, which the editor and GitHub
+report as a broken agent or a skill that does not load. `scripts/ci/check-frontmatter.rb` parses every
+`.github/agents/*.agent.md` and `.github/skills/*/SKILL.md`, checks the required keys, the tool
+aliases below, and that a skill's `name` matches its directory. CI runs it in the required "Build,
+test, format" job, before restore.
+
+What it does not prove: that the client discovers the file. Discovery is a client property — a
+successful CI review proves the CI prompt's path works, not that a skill appears in your client's
+list. Check discovery in the client you use.
+
+```bash
+ruby scripts/ci/check-frontmatter.rb
+```
 
 ### Reasoning levels
 
@@ -594,11 +634,17 @@ Two rules keep delegation from costing more than it saves:
 [.github/skills/project-manager](.github/skills/project-manager/SKILL.md) is the planning procedure:
 read [§21](SPEC.md#21-roadmap) and [§27](SPEC.md#27-contract-status) against the code, then write each
 issue as a **user story** (`As a <role>, I want …, so that …`) with observable acceptance criteria.
-Ordering lives only in the issue view: the milestone and GitHub's native issue dependencies
-(`--blocked-by`, or `POST /issues/{n}/dependencies/blocked_by` for a batch, which takes the blocker's
-database `id` and a typed `-F`). A dependency means the blocked issue cannot be *finished* without
-the blocker — not that two issues touch the same files. There is no "why this is next" section and no
-prose "Blocked by" list: both duplicate a field and go stale.
+**Planning and filing are separate requests**: a plan is a ranked draft in the session, and nothing
+reaches GitHub until the user asks for it to be filed. A filing creates every issue first, records each
+number before the next command, then applies the project, priority, and dependency fields and reads
+them back — so a partial failure resumes from those numbers instead of filing the set twice.
+
+Ordering lives only in the issue view: the milestone and GitHub's native issue dependencies.
+`gh issue create` takes `--blocked-by`; `gh issue edit` takes `--add-blocked-by`. For a batch,
+`POST /issues/{n}/dependencies/blocked_by` takes the blocker's database `id` and a typed `-F`. A
+dependency means the blocked issue cannot be *finished* without the blocker — not that two issues
+touch the same files. There is no "why this is next" section and no prose "Blocked by" list: both
+duplicate a field and go stale.
 
 Every issue carries the fields its view shows — type, milestone, labels, project, and priority where
 the board has one — set at creation with `gh issue create` and the GraphQL field mutation the skill
@@ -606,20 +652,23 @@ documents. A blank field is an unfinished ticket.
 
 **Size the work before filing it.** If an issue may not fit one pull request — more than two `src/`
 projects, or roughly ten new types — start the
-[Solution Architect](.github/agents/solution-architect.agent.md) and file one issue per slice it
-returns. The architect owns the counting method and the split rules; do not restate them here. An
-invariant keeps the work in one issue however large it is: never split a transitions table, one
-transaction, one fencing predicate, or one budget rule to hit a file count.
+[Solution Architect](.github/agents/solution-architect.agent.md) with the draft, the SPEC sections it
+cites, and the code paths it touches, then file one issue per slice it returns. If it returns
+`INSUFFICIENT CONTEXT`, supply what it names and ask again; that answer is not a `ONE PR`. The
+architect owns the counting method and the split rules; do not restate them here. An invariant keeps
+the work in one issue however large it is: never split a transitions table, one transaction, one
+fencing predicate, or one budget rule to hit a file count.
 
 ## Reviewing a pull request
 
-[.github/skills/pr-review](.github/skills/pr-review/SKILL.md) is the review procedure: run the same
-gate as CI, trace every claim in the PR body to a test that would fail without the change, probe the
-paths the tests do not cover, and post the findings as one review plus inline threads. The body it
-reviews is [the pull request template](.github/pull_request_template.md): a PR whose acceptance
-criteria are not mapped to tests is incomplete, not merely terse.
+[.github/skills/pr-review](.github/skills/pr-review/SKILL.md) is the review procedure in both modes:
+run or reuse the same gate as CI, trace every claim in the PR body to a test that would fail without
+the change, probe the paths the tests do not cover, and post in the mode's shape — one review plus
+inline threads locally, one edited status comment in CI. The body it reviews is
+[the pull request template](.github/pull_request_template.md): a PR whose acceptance criteria are not
+mapped to tests is incomplete, not merely terse.
 
 A reviewer is **read-only**. It does not edit, fix, commit, stage, or push anything — not the defect
 it found, not its test, not a typo in the doc under review. The branch is left exactly at the PR head,
-and any throwaway probe used to prove a finding is deleted before the review is posted. Fixing is a
-separate task for whoever owns the change.
+and any probe used to prove a finding runs in a throwaway worktree at the reviewed SHA, so the tree
+under review is never written. Fixing is a separate task for whoever owns the change.
