@@ -1,0 +1,93 @@
+{{- /*
+The Gateway's own egress. Two policies, and no third:
+
+  1. Cluster DNS, without which the Gateway cannot resolve its provider and the platform namespace's
+     default-deny leaves it with no network at all.
+  2. The provider destinations the operator states, which is the exception SPEC §6.2 records:
+     "the Gateway's own upstream call" is the one route out of the cluster that does not pass the
+     egress proxy. It is rendered only from .Values.egress.providerDestinations, so an install that
+     has not said where its provider is cannot reach one, and no 0.0.0.0/0 allow is emitted on the
+     chart's own initiative.
+
+These rules belong to this chart because the platform namespace is default-deny and the chart that
+owns a peer adds the rules for that peer (docs/architecture/infrastructure-management.md §9.1,
+ADR-0040). The ingress half is networkpolicy.yaml; keeping the two halves in separate documents means
+a reader can see which side a change opens (SPEC §17 SEC-03).
+*/ -}}
+{{- $namespace := required "namespace is required" .Values.namespace -}}
+{{- $gateway := .Values.gateway | default dict -}}
+{{- $gatewayLabels := $gateway.podLabels -}}
+{{- if not $gatewayLabels -}}
+{{- fail "gateway.podLabels must name at least one label; an empty pod selector would target every pod in the namespace" -}}
+{{- end -}}
+{{- $egress := .Values.egress | default dict -}}
+{{- $dns := $egress.dns | default dict -}}
+{{- $dnsNamespace := required "egress.dns.namespace is required" $dns.namespace -}}
+{{- $dnsPort := int $dns.port -}}
+{{- if or (lt $dnsPort 1) (gt $dnsPort 65535) -}}
+{{- fail "egress.dns.port must be between 1 and 65535" -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "forgefleet-gateway.fullname" . }}-egress-dns
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "forgefleet-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $gatewayLabels | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dnsNamespace }}
+      ports:
+        - protocol: UDP
+          port: {{ $dnsPort }}
+        - protocol: TCP
+          port: {{ $dnsPort }}
+{{- if $egress.providerDestinations }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "forgefleet-gateway.fullname" . }}-egress-provider
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "forgefleet-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $gatewayLabels | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    {{- /* One rule per destination, in one policy: a policy per destination would share a name and
+           the last one rendered would win. */ -}}
+    {{- range $destination := $egress.providerDestinations }}
+    {{- $cidr := required "egress.providerDestinations[].cidr is required" $destination.cidr -}}
+    {{- /* `default` treats an explicit 0 as unset, so spell the omission out: a stated port is
+           validated, an omitted one is 443, and a typo cannot become the default. */ -}}
+    {{- $port := 443 -}}
+    {{- if hasKey $destination "port" -}}
+    {{- $port = int $destination.port -}}
+    {{- end -}}
+    {{- if or (lt $port 1) (gt $port 65535) -}}
+    {{- fail (printf "egress.providerDestinations[].port must be between 1 and 65535 (got %d)" $port) -}}
+    {{- end }}
+    - to:
+        - ipBlock:
+            cidr: {{ $cidr }}
+            {{- with $destination.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- end }}
+{{- end }}

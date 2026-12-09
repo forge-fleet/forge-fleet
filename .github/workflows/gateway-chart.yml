@@ -1,9 +1,10 @@
 name: Gateway chart
 
-# Gate for the LLM Gateway ingress chart (charts/forgefleet-gateway, issue #88). It renders the
-# policy, asserts it admits attempt namespaces and nothing else, and proves each assertion rejects
-# a deliberately broken manifest (empty selector, ipBlock, a second namespace, a wrong port). See
-# scripts/gateway/verify-gateway-chart.sh.
+# Gate for the LLM Gateway policy chart (charts/forgefleet-gateway, issue #88). It renders the
+# policies, asserts ingress admits attempt namespaces and nothing else and egress is DNS plus the
+# provider the operator states, and proves each assertion rejects a deliberately broken manifest
+# (empty selector, ipBlock on ingress, a second namespace, a wrong port, a provider rule nobody
+# configured). See scripts/gateway/verify-gateway-chart.sh.
 #
 # A separate workflow from ci.yml, and filtered by `paths`, for the reason recorded in
 # images.yml and egress-chart.yml: this check only matters when the chart or its assertions

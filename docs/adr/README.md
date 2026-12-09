@@ -38,7 +38,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0025](0025-worker-registration-and-readiness.md)           | A worker is a row; readiness is a stored verdict judged on every read                        | Accepted (PoC)                                                         |
 | [0026](0026-control-plane-attempt-credential-lifecycle.md)  | The Control Plane owns the attempt credential: mint at claim, revoke per transition          | Accepted (PoC)                                                         |
 | [0027](0027-run-deadline-reconciler.md)                     | A deadline reconciler terminates a run; finalization is bounded by a grace                   | Accepted (PoC)                                                         |
-| [0028](0028-worker-workspace-reconciler.md)                 | The Worker provisions the attempt namespace from a fixed template; the Control Plane records | Accepted (PoC)                                                         |
+| [0028](0028-worker-workspace-reconciler.md)                 | The Worker provisions the attempt namespace from a fixed template; the Control Plane records | Accepted (PoC), superseded in part by 0040                            |
 | [0029](0029-supervisor-fake-runtime-adapter.md)             | The Supervisor, a fake runtime adapter, and the fenced start report                          | Accepted (PoC)                                                         |
 | [0030](0030-project-binding-and-scoped-run-reads.md)        | A project is a row with an owner; a run is bound to it and reads are scoped                  | Accepted (PoC)                                                         |
 | [0031](0031-capabilities-as-authorization-policies.md)      | Capabilities are named authorization policies; a missing one is `403`                        | Accepted (PoC), extended for `tasks`; superseded in part by 0033, 0034 |
@@ -50,6 +50,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0037](0037-metrics-from-durable-tables.md)                 | Metrics derived from durable tables; one attribute allowlist for metrics and traces          | Accepted (PoC)                                                         |
 | [0038](0038-gateway-streams-and-charges-a-broken-stream.md) | The Gateway streams a provider answer; a broken stream charges its reservation               | Accepted (PoC)                                                         |
 | [0039](0039-installation-token-sealed-at-rest.md)           | The installation token is minted at claim and sealed at rest so any instance can revoke it   | Accepted (PoC)                                                         |
+| [0040](0040-the-llm-gateway-is-a-direct-attempt-peer.md)    | The LLM Gateway is a direct attempt peer, and its chart owns both halves of its policy       | Accepted (PoC)                                                         |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

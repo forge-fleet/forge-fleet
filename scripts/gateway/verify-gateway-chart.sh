@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Verify the LLM Gateway ingress chart (SPEC §6.2, §17 SEC-03; docs/architecture/
+# Verify the LLM Gateway chart (SPEC §6.2, §17 SEC-03; docs/architecture/
 # infrastructure-management.md §9.1).
 #
-# The Gateway side of the attempt <-> Gateway pair has one job: admit attempt namespaces and
-# nothing else. This script renders the chart and asserts each property that job depends on,
-# then breaks each property in turn and requires the assertion to reject it. The negative
-# controls are the point: a test that only proves "the Gateway is reachable" would pass a
-# policy that admits the whole cluster.
+# The chart owns both halves of the Gateway's policy. Ingress has one job: admit attempt namespaces
+# and nothing else. Egress has one job: cluster DNS plus the provider the operator names, which
+# SPEC §6.2 records as the one route out of the cluster that does not pass the egress proxy. This
+# script renders the chart and asserts each property that job depends on, then breaks each property
+# in turn and requires the assertion to reject it. The negative controls are the point: a test that
+# only proves "the Gateway is reachable" would pass a policy that admits the whole cluster.
 #
 # Requires: helm, ruby (stdlib YAML/JSON), python3 (stdlib), bash. No cluster, no credential.
 #
 # What this does NOT prove: that a real attempt reaches the Gateway through a real cluster's
-# NetworkPolicy, or that the Gateway image enforces budgets. Those need a cluster and the
-# Gateway deployment itself; this chart only owns the ingress policy.
+# NetworkPolicy, that the Gateway image enforces budgets, or that the operator named the right
+# provider addresses. Those need a cluster, the Gateway deployment, and a provider.
 #
 #   ./scripts/gateway/verify-gateway-chart.sh
 
@@ -67,16 +68,19 @@ fi
 
 # The assertion shared by the positive test and every negative control. Keeping one copy means a
 # control cannot pass because it was checked against a weaker rule than the real policy.
+# Policies are selected by name, never by document position: the chart renders one document per
+# policy, and a check that silently read the wrong one would assert the wrong thing.
 gateway_policy_check=$(cat <<'INNER'
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
-assert [d["kind"] for d in docs] == ["NetworkPolicy"], [d["kind"] for d in docs]
-p = docs[0]
+assert {d["kind"] for d in docs} == {"NetworkPolicy"}, sorted({d["kind"] for d in docs})
+ingress = [d for d in docs if d["metadata"]["name"].endswith("-ingress")]
+assert len(ingress) == 1, [d["metadata"]["name"] for d in docs]
+p = ingress[0]
 assert p["metadata"]["namespace"] == "platform", p["metadata"]["namespace"]
-assert p["metadata"]["name"].endswith("-ingress"), p["metadata"]["name"]
 
-# Ingress only. An Egress policy here would be the Gateway's outbound path, which this chart does
-# not own and which would silently change its behavior.
+# Ingress only. The egress half is a separate policy document, so one widened policy can never
+# change both directions without this check noticing.
 assert p["spec"]["policyTypes"] == ["Ingress"], p["spec"]["policyTypes"]
 
 # The pod selector names the Gateway, not the namespace. An empty or absent selector would apply
@@ -103,10 +107,81 @@ assert labels == {
 assert labels, "empty selector would admit every namespace"
 
 # One TCP port, the configured one. DNS and proxy ports do not belong here: the Gateway's clients
-# are attempts, and its own outbound path is a separate policy.
+# are attempts, and its own outbound path is a separate policy document.
 ports = rules[0]["ports"]
 assert len(ports) == 1, ports
 assert ports[0] == {"protocol": "TCP", "port": 8080}, ports[0]
+INNER
+)
+
+# The egress half. Asserted separately so a control can break one direction without the other, and
+# so the default render is held to "no provider rule": an install that has not said where its
+# provider is must not reach one.
+gateway_egress_check=$(cat <<'INNER'
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+assert {d["kind"] for d in docs} == {"NetworkPolicy"}, sorted({d["kind"] for d in docs})
+policies = docs
+
+assert not [d for d in policies if d["metadata"]["name"].endswith("-egress-provider")], \
+    "the default values must render no provider rule"
+
+dns = [d for d in policies if d["metadata"]["name"].endswith("-egress-dns")]
+assert len(dns) == 1, [d["metadata"]["name"] for d in policies]
+d = dns[0]
+assert d["metadata"]["namespace"] == "platform", d["metadata"]["namespace"]
+
+# The pod selector names the Gateway, exactly as the ingress policy does. An empty selector would
+# give every pod in the namespace a DNS path.
+assert d["spec"]["podSelector"]["matchLabels"] == {"app.kubernetes.io/name": "forgefleet-gateway"}, \
+    d["spec"]["podSelector"]
+
+# Egress only, one rule, one peer: cluster DNS. The Gateway resolves its provider through the
+# cluster resolver, and nothing else is reachable without an operator-stated destination.
+assert d["spec"]["policyTypes"] == ["Egress"], d["spec"]["policyTypes"]
+rules = d["spec"]["egress"]
+assert len(rules) == 1, rules
+peers = rules[0]["to"]
+assert len(peers) == 1, peers
+peer = peers[0]
+assert set(peer) == {"namespaceSelector"}, peer
+assert peer["namespaceSelector"]["matchLabels"] == {"kubernetes.io/metadata.name": "kube-system"}, peer
+assert rules[0]["ports"] == [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}], rules[0]["ports"]
+INNER
+)
+
+# The provider rule, rendered from operator values. Both branches (with and without `except`) are
+# asserted because `except` is the one field that can silently narrow or widen the destination.
+gateway_provider_check=$(cat <<'INNER'
+import json, sys
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+provider = [d for d in docs if d["metadata"]["name"].endswith("-egress-provider")]
+assert len(provider) == 1, [d["metadata"]["name"] for d in docs]
+d = provider[0]
+assert d["metadata"]["namespace"] == "platform", d["metadata"]["namespace"]
+assert d["spec"]["podSelector"]["matchLabels"] == {"app.kubernetes.io/name": "forgefleet-gateway"}, \
+    d["spec"]["podSelector"]
+assert d["spec"]["policyTypes"] == ["Egress"], d["spec"]["policyTypes"]
+
+# One rule per destination in one policy: a policy per destination would share a name and the last
+# one rendered would silently replace the others.
+rules = d["spec"]["egress"]
+assert len(rules) == 2, rules
+for rule in rules:
+    peers = rule["to"]
+    assert len(peers) == 1, peers
+    peer = peers[0]
+    assert set(peer) == {"ipBlock"}, peer
+    block = peer["ipBlock"]
+    assert set(block) <= {"cidr", "except"}, block
+    if block["cidr"] == "203.0.113.0/24":
+        assert block.get("except") == ["198.51.100.0/24"], block
+        assert rule["ports"] == [{"protocol": "TCP", "port": 443}], rule["ports"]
+    elif block["cidr"] == "198.18.0.0/15":
+        assert "except" not in block, block
+        assert rule["ports"] == [{"protocol": "TCP", "port": 8443}], rule["ports"]
+    else:
+        raise AssertionError(block)
 INNER
 )
 
@@ -116,10 +191,22 @@ assert "one Ingress policy in platform, selecting the Gateway pod, with exactly 
 assert "the chart creates no Namespace, Deployment, or Service (the install owns those)" '
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
-assert [d["kind"] for d in docs] == ["NetworkPolicy"], [d["kind"] for d in docs]
+assert {d["kind"] for d in docs} == {"NetworkPolicy"}, sorted({d["kind"] for d in docs})
 '
 
-echo "== 3. the namespace and port are configuration"
+echo "== 3. the Gateway's own egress is DNS plus the provider the operator names"
+assert "a DNS egress policy selecting the Gateway pod, in the Gateway namespace, on the configured port" "$gateway_egress_check"
+
+if render "$workdir/provider" \
+  --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":443,"except":["198.51.100.0/24"]},{"cidr":"198.18.0.0/15","port":8443}]'; then
+  pass "helm template renders operator-stated provider destinations"
+else
+  fail "helm template failed for operator-stated provider destinations"
+fi
+
+assert "each provider destination is one TCP ipBlock rule on that destination's port, with its except list intact" "$gateway_provider_check" "$workdir/provider/manifest.json"
+
+echo "== 4. the namespace and port are configuration"
 if render "$workdir/configured" \
   --set namespace=gateway-b \
   --set gateway.port=9090 \
@@ -131,8 +218,10 @@ fi
 
 assert "a moved Gateway changes the rendered namespace, port, and attempt selector together" '
 import json, sys
-p = [d for d in json.load(open(sys.argv[1])) if d][0]
+docs = [d for d in json.load(open(sys.argv[1])) if d]
+p = next(d for d in docs if d["metadata"]["name"].endswith("-ingress"))
 assert p["metadata"]["namespace"] == "gateway-b", p["metadata"]["namespace"]
+assert all(d["metadata"]["namespace"] == "gateway-b" for d in docs), [d["metadata"]["namespace"] for d in docs]
 src = p["spec"]["ingress"][0]["from"][0]
 assert src["namespaceSelector"]["matchLabels"] == {
     "app.kubernetes.io/name": "forgefleet-workspace",
@@ -142,7 +231,7 @@ assert src["namespaceSelector"]["matchLabels"] == {
 assert p["spec"]["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 9090}], p["spec"]["ingress"][0]["ports"]
 ' "$workdir/configured/manifest.json"
 
-echo "== 4. the chart refuses an unsafe render"
+echo "== 5. the chart refuses an unsafe render"
 refuse_render() {
   local description="$1"
   shift
@@ -158,14 +247,20 @@ refuse_render "a missing Gateway pod selector (would target every pod in the nam
 refuse_render "a zero Gateway port (would render a rule that admits nothing)" --set gateway.port=0
 refuse_render "a Gateway port above 65535" --set gateway.port=70000
 refuse_render "a blank Gateway namespace" --set namespace=
+refuse_render "a blank DNS namespace (would render a selector nobody named)" --set egress.dns.namespace=
+refuse_render "a zero DNS port (would leave the Gateway unable to resolve its provider)" --set egress.dns.port=0
+refuse_render "a DNS port above 65535" --set egress.dns.port=70000
+refuse_render "a provider destination with no cidr (would render an ipBlock nobody stated)" --set-json 'egress.providerDestinations=[{"port":443}]'
+refuse_render "a provider destination with a zero port" --set-json 'egress.providerDestinations=[{"cidr":"203.0.113.0/24","port":0}]'
 
-echo "== 5. the assertions discriminate (negative controls)"
+echo "== 6. the assertions discriminate (negative controls)"
 control() {
   local description="$1" mutation="$2" snippet="$3"
   local file="$workdir/control-$RANDOM.json"
   python3 - "$workdir/base/manifest.json" "$file" <<PY
 import json, sys
 docs = [d for d in json.load(open(sys.argv[1])) if d]
+p = next(d for d in docs if d["metadata"]["name"].endswith("-ingress"))
 $mutation
 json.dump(docs, open(sys.argv[2], "w"))
 PY
@@ -177,41 +272,76 @@ PY
 }
 
 control "empty namespace selector (would admit every namespace)" '
-p = docs[0]["spec"]["ingress"][0]["from"][0]["namespaceSelector"]
-p["matchLabels"] = {}
+p["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"] = {}
 ' "$gateway_policy_check"
 
 control "source without a namespaceSelector (would admit every pod)" '
-docs[0]["spec"]["ingress"][0]["from"] = [{}]
+p["spec"]["ingress"][0]["from"] = [{}]
 ' "$gateway_policy_check"
 
 control "source with a podSelector instead of a namespaceSelector" '
-docs[0]["spec"]["ingress"][0]["from"] = [{"podSelector": {}}]
+p["spec"]["ingress"][0]["from"] = [{"podSelector": {}}]
 ' "$gateway_policy_check"
 
 control "an ipBlock source (would admit a CIDR, not a namespace)" '
-docs[0]["spec"]["ingress"][0]["from"] = [{"ipBlock": {"cidr": "0.0.0.0/0"}}]
+p["spec"]["ingress"][0]["from"] = [{"ipBlock": {"cidr": "0.0.0.0/0"}}]
 ' "$gateway_policy_check"
 
 control "a second source (the Gateway would be open to another namespace)" '
-docs[0]["spec"]["ingress"][0]["from"].append({"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "default"}}})
+p["spec"]["ingress"][0]["from"].append({"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "default"}}})
 ' "$gateway_policy_check"
 
 control "a widened attempt selector (would admit namespaces the Worker did not create)" '
-docs[0]["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] = "default"
+p["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] = "default"
 ' "$gateway_policy_check"
 
 control "an empty Gateway pod selector (would target every pod in the namespace)" '
-docs[0]["spec"]["podSelector"] = {}
+p["spec"]["podSelector"] = {}
 ' "$gateway_policy_check"
 
-control "an Egress policy type (would claim a path this chart does not own)" '
-docs[0]["spec"]["policyTypes"].append("Egress")
+control "an Ingress policy that also claims Egress (would blur the two halves)" '
+p["spec"]["policyTypes"].append("Egress")
 ' "$gateway_policy_check"
 
 control "the wrong port (would silently close the Gateway to attempts)" '
-docs[0]["spec"]["ingress"][0]["ports"][0]["port"] = 8443
+p["spec"]["ingress"][0]["ports"][0]["port"] = 8443
 ' "$gateway_policy_check"
+
+# The egress half has its own controls: a rule that is right about direction can still be wrong about
+# who it applies to, how wide it reaches, or whether the operator ever stated it at all.
+control "a DNS allow with an empty namespace selector (would resolve through every namespace)" '
+next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["egress"][0]["to"][0]["namespaceSelector"]["matchLabels"] = {}
+' "$gateway_egress_check"
+
+control "a DNS allow on a second namespace (would let a namespace that answers answer)" '
+next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["egress"][0]["to"].append({"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "default"}}})
+' "$gateway_egress_check"
+
+control "a DNS allow on a port nobody configured" '
+next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["egress"][0]["ports"][0]["port"] = 5353
+' "$gateway_egress_check"
+
+control "an empty Gateway pod selector on the DNS policy (would apply to every pod in the namespace)" '
+next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["podSelector"] = {}
+' "$gateway_egress_check"
+
+control "an egress policy that also claims Ingress (would admit attempts to the DNS policy)" '
+next(d for d in docs if d["metadata"]["name"].endswith("-egress-dns"))["spec"]["policyTypes"].append("Ingress")
+' "$gateway_egress_check"
+
+control "a provider allow the default install never configured (would open 0.0.0.0/0)" '
+docs.append({
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {"name": "gateway-check-egress-provider", "namespace": "platform"},
+    "spec": {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "forgefleet-gateway"}},
+        "policyTypes": ["Egress"],
+        "egress": [{"to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}],
+                    "ports": [{"protocol": "TCP", "port": 443}]}],
+    },
+})
+' "$gateway_egress_check"
 
 echo
 if [ "$failures" -ne 0 ]; then
