@@ -9,7 +9,7 @@ namespace ForgeFleet.Supervisor;
 internal sealed record PiSteerLaunch(int Port, string KeyFile);
 
 /// <summary>
-/// The Pi extension's loopback steering channel. The extension is a separate process inside Pi, so this is the only
+/// The Pi extension's loopback steering channel. The extension runs inside Pi's process, so this is the only
 /// path an <c>Immediate</c> instruction takes; it never writes Pi's stdin and never falls back to the queued RPC
 /// command. The presented attempt key is checked against this session's key before a delivery request leaves this
 /// process, and the extension repeats the check because it is the process that can act on the message.
@@ -124,10 +124,11 @@ internal sealed class PiSteerChannel
     }
 
     /// <summary>
-    /// Sends one instruction to the extension. The extension is the process that can act on the message, so it is
-    /// the authority that compares the key; a request without this session's key is its `401`, and a `401` here is a
-    /// transport failure that never falls back to Pi's queue. A successful HTTP answer means Pi accepted the message,
-    /// not that the agent complied. SPEC §16.3, §12.3.
+    /// Sends one instruction to the extension. The presented key is compared with this session's key first, so a
+    /// missing or mismatched key is refused before an HTTP request exists. The extension repeats the comparison for
+    /// the request that remains because it is the process that can act on the message; a `401`, transport failure, or
+    /// timeout never falls back to Pi's queue. A successful HTTP answer means Pi accepted the message, not that the
+    /// agent complied. SPEC §16.3, §12.3.
     /// </summary>
     public async Task<DeliveryResult> SteerAsync(
         string? presentedKey,

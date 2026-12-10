@@ -16,6 +16,7 @@ internal sealed class FakeSteerExtension : IDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ConcurrentQueue<SteerRequest> _requests = new();
     private readonly string _key;
+    private readonly string _keyHeader;
     private readonly int _steerStatus;
     private readonly TimeSpan _steerDelay;
     private readonly Task _loop;
@@ -24,9 +25,11 @@ internal sealed class FakeSteerExtension : IDisposable
         string key,
         int steerStatus = 200,
         TimeSpan? steerDelay = null,
-        bool healthOk = true)
+        bool healthOk = true,
+        string keyHeader = "X-ForgeFleet-Steer-Key")
     {
         _key = key;
+        _keyHeader = keyHeader;
         _steerStatus = steerStatus;
         _steerDelay = steerDelay ?? TimeSpan.Zero;
         HealthOk = healthOk;
@@ -101,7 +104,7 @@ internal sealed class FakeSteerExtension : IDisposable
         var request = context.Request;
         using var reader = new StreamReader(request.InputStream, Encoding.UTF8);
         var body = await reader.ReadToEndAsync(_lifetime.Token);
-        var key = request.Headers["X-ForgeFleet-Steer-Key"];
+        var key = request.Headers[_keyHeader];
         _requests.Enqueue(new SteerRequest(request.HttpMethod, request.Url?.AbsolutePath ?? string.Empty, key, body));
 
         if (!string.Equals(key, _key, StringComparison.Ordinal))

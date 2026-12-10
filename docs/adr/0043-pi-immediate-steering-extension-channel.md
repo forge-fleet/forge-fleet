@@ -49,9 +49,9 @@ path. A missing package leaves the session queue-only before a key file or chann
 does not probe a listener that Pi never loaded. The package is installed in the image at
 `/opt/forge-fleet/pi/extensions/forge-fleet-steer`, owned by root and not writable by the agent.
 
-The extension receives two non-secret values in its environment: `FORGEFLEET_STEER_PORT` and
-`FORGEFLEET_STEER_KEY_FILE`. It reads the key file once, unlinks it, and serves only `GET /healthz` and `POST /steer` on
-`127.0.0.1`. The raw key is never in the image, `models.json`, an event, an audit row, or a log line. It is not placed
+The extension receives three non-secret values in its environment: `FORGEFLEET_STEER_PORT`,
+`FORGEFLEET_STEER_KEY_FILE`, and `FORGEFLEET_STEER_KEY_HEADER` (from `Steering:KeyHeader`). It reads the key file
+once, unlinks it, and serves only `GET /healthz` and `POST /steer` on `127.0.0.1`. The raw key is never in the image, `models.json`, an event, an audit row, or a log line. It is not placed
 in an environment value, because a command the model runs inherits that environment.
 
 Pi loads extensions before it answers the `get_state` handshake. After that handshake the adapter checks that the
@@ -132,9 +132,13 @@ port 80 or 443. The extension is loaded with `-e` rather than discovered from a 
 `dotnet test ForgeFleet.sln`, with these tests failing without the change:
 
 - `Immediate_WhenTheExtensionIsReachable_IsAppliedThroughTheChannel_AndNeverReachesStdin` starts a loopback extension
-  stub, observes `-e` and both non-secret environment values, asserts `session.Capabilities` and
+  stub, observes `-e` and the non-secret environment values, asserts `session.Capabilities` and
   `runtime.Capabilities` advertise Immediate, sends one `Immediate`, asserts the stub saw `POST /steer` with the
   attempt key and body, and asserts Pi's stdin command count did not change.
+- `Immediate_WithANonDefaultKeyHeader_PassesTheHeaderToTheExtension` configures a different `Steering:KeyHeader`,
+  observes that value in Pi's environment, and delivers through an extension stub that accepts only that header. The
+  image probe starts the real package with the same variable and asserts `/healthz` answers `200` for it and `401`
+  for the default, so a hardcoded package header cannot silently leave the session queue-only.
 - `Immediate_WhenTheExtensionIsUnreachable_IsRejected_AndNeverFallsBackToStdin` starts with no listener, observes the
   session is queue-only, and asserts a `Rejected`/`UnsupportedDeliveryMode` answer with no stdin write.
 - `Immediate_WhenTheExtensionRefuses_Fails_AndNeverFallsBackToStdin` makes `/steer` answer `500`, observes `Failed` and
@@ -148,8 +152,8 @@ port 80 or 443. The extension is loaded with `-e` rather than discovered from a 
   `Immediate` is rejected with no `/steer` request. `Immediate_WithAMissingSteerKey_LeavesTheSessionQueueOnly_AndRefusesWithoutARequest`
   covers a task that carries no key at all, which creates no channel and therefore sends no request.
 - `Immediate_WhenTheExtensionPackageIsMissing_IsQueueOnlyEvenIfAListenerAnswers` puts the channel endpoint in front of
-  a listener but points `ExtensionPath` at a missing package: no key file is written, neither channel environment
-  variable is exported, `-e` is absent, and the listener sees nothing.
+  a listener but points `ExtensionPath` at a missing package: no key file is written, none of the channel
+  environment variables is exported, `-e` is absent, and the listener sees nothing.
   `Immediate_WhenTheExtensionDoesNotConsumeTheKeyFile_LeavesTheSessionQueueOnly_AndDoesNotProbe` gives Pi a valid
   package path but a Pi that does not consume the key: the adapter deletes the file before the prompt and the
   reachable listener still sees no request.

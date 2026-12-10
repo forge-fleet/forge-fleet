@@ -307,6 +307,52 @@ if find "$root" -type l -print -quit | grep -q .; then
 else
     echo 'symlinks=yes'
 fi
+# The key header is a Supervisor setting, not a package constant. Start the real extension with a non-default value
+# and prove /healthz accepts it and rejects the default, so the image cannot ship a package that ignores the value
+# the adapter exports and silently leaves every session queue-only.
+header='X-Test-Steer-Key'
+port="$(python3 - <<'PY'
+import socket
+probe = socket.socket()
+probe.bind(("127.0.0.1", 0))
+print(probe.getsockname()[1])
+probe.close()
+PY
+)"
+key_file="$(mktemp /tmp/forge-fleet-steer-key-XXXXXX)"
+printf '%s' 'custom-header-probe' > "$key_file"
+chmod 600 "$key_file"
+cat > /tmp/forge-fleet-steer-harness.mjs <<'HARNESS'
+import forgeFleetSteer from "/opt/forge-fleet/pi/extensions/forge-fleet-steer/index.js";
+forgeFleetSteer({ sendUserMessage: () => {}, on: () => {} });
+setInterval(() => {}, 1000);
+HARNESS
+harness=''
+cleanup() {
+    [ -n "$harness" ] && kill "$harness" 2>/dev/null || true
+    [ -n "$harness" ] && wait "$harness" 2>/dev/null || true
+    rm -f "$key_file" /tmp/forge-fleet-steer-harness.mjs
+}
+trap cleanup EXIT
+FORGEFLEET_STEER_PORT="$port" \
+FORGEFLEET_STEER_KEY_FILE="$key_file" \
+FORGEFLEET_STEER_KEY_HEADER="$header" \
+    node /tmp/forge-fleet-steer-harness.mjs >/dev/null 2>&1 &
+harness=$!
+status=none
+i=0
+while [ "$i" -lt 100 ]; do
+    status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 \
+        -H "$header: custom-header-probe" "http://127.0.0.1:$port/healthz" 2>/dev/null || true)"
+    [ "$status" = 200 ] && break
+    i=$((i + 1))
+    sleep 0.05
+done
+default_status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 \
+    -H 'x-forgefleet-steer-key: custom-header-probe' "http://127.0.0.1:$port/healthz" 2>/dev/null || true)"
+[ ! -e "$key_file" ] && echo 'key-consumed=yes' || echo 'key-consumed=no'
+echo "custom-header-health=${status:-none}"
+echo "default-header-health=${default_status:-none}"
 exit 0
 STEEREXT
 
@@ -432,10 +478,13 @@ echo "$steer_probe" | sed 's/^/    /'
 if grep -qx 'syntax=ok' <<<"$steer_probe" \
         && grep -qx 'root-owned=yes' <<<"$steer_probe" \
         && grep -qx 'unwritable=yes' <<<"$steer_probe" \
-        && grep -qx 'symlinks=yes' <<<"$steer_probe"; then
-    pass "the extension parses, is root-owned, and the agent cannot rewrite it"
+        && grep -qx 'symlinks=yes' <<<"$steer_probe" \
+        && grep -qx 'key-consumed=yes' <<<"$steer_probe" \
+        && grep -qx 'custom-header-health=200' <<<"$steer_probe" \
+        && grep -qx 'default-header-health=401' <<<"$steer_probe"; then
+    pass "the extension parses, is root-owned, cannot be rewritten, consumes its key, and honours the configured header"
 else
-    fail "the extension is not a readable, immutable package: $(tr '\n' ';' <<<"$steer_probe")"
+    fail "the extension is not a readable, immutable package or does not honour its key header: $(tr '\n' ';' <<<"$steer_probe")"
 fi
 
 echo "== the base carries the scripting runtime an agent reaches for"
