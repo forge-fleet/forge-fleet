@@ -6,8 +6,124 @@
   forward within the feature band).
 - Docker, for PostgreSQL 18 and the integration tests.
 
+- Node and npm, for the operator console.
+
 K3s is not required for the current skeleton or the M0 PoC. The PoC's image and sandbox checks
 need only Docker; see [M0 PoC checks](#m0-poc-checks).
+
+## Local stack
+
+One command starts the trusted four — PostgreSQL, the Control Plane, the LLM Gateway, and the Console — as a
+development loop, and one stops or reports them:
+
+```bash
+make dev-stack           # start; prints the console URL and the operator's sign-in
+make dev-stack-status    # each process, and whether it answers
+make dev-stack-restart   # stop and start; state survives (see below)
+make dev-stack-down      # stop the three hosts; PostgreSQL is left running
+make dev-stack-reset     # destructive: stop and delete the volume and .dev/
+```
+
+Every port is bound to `127.0.0.1`: Control Plane `5031`, LLM Gateway `5249`, Console `5173`, PostgreSQL `54318`.
+The .NET hosts run under `dotnet watch` and the Console under Vite, so editing a file reloads it and no image is
+built. The decision and its rejected alternatives are [ADR-0046](adr/0046-local-dev-stack.md).
+
+### First run
+
+The first `make dev-stack` generates its secrets into `.dev/` (gitignored, mode `0600`) and provisions the console
+operator:
+
+- `.dev/signing-key` and `.dev/gateway-token`, the Development signing key and the Gateway's operator credential;
+- `.dev/operator-password`, the operator's password, generated once and kept across restarts;
+- the operator itself, a row in `control_plane.users`, created through ASP.NET Core Identity's `UserManager`, and
+  the project it owns.
+
+An upstream provider key is optional and not generated: without one the Gateway starts and forwards nothing, and
+`/healthz` reports `keyConfigured: false`. Put `PI_API_KEY` in `.dev/provider-key` before `make dev-stack` to exercise
+a real model call.
+
+Open `http://127.0.0.1:5173` and sign in with `local-operator` and the password `dev-stack` printed. A recorded
+transcript of that first run is below.
+
+### Credentials
+
+Console users are rows in the same PostgreSQL database the Control Plane reads at sign-in
+([ADR-0047](adr/0047-console-users-in-identity.md)), created through the Control Plane host's own `users` verb over
+the same connection string the API uses. Nothing is stored in a file the repository or another service could drift
+from, and two Control Plane instances see the same set.
+
+```bash
+make users-list                                   # username, actor, project, capabilities, created
+make users-create USERNAME=alice                  # prints a generated password once
+make users-create USERNAME=alice CAPABILITIES="steer tasks" PROJECT_ID=1
+make users-delete USERNAME=alice
+```
+
+A created user defaults to project `1`; point it at a project its actor owns, or create a project through
+`POST /v1/projects` as that actor first ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). The
+capability names are `steer`, `checkpoint`, `budget`, `finalize`, `kill`, `tasks`, and the platform-wide `workers` and
+`metrics`. Identity hashes the password with its own `PasswordHasher`; no command prints a stored password, because
+none is stored.
+
+### One source of truth per setting
+
+A host started by hand reads its project's `appsettings.local.json`. A host started by the stack does not: every
+setting is an environment variable the script sets, and the script exports `FORGEFLEET_DEV_STACK=1`, so
+[`LocalSettingsFileExtensions`](../src/Shared/LocalSettingsFileExtensions.cs) skips the file. The file cannot
+override the stack, and the two paths cannot drift.
+
+### Restart and reset
+
+`make dev-stack-restart` is safe for state. The Control Plane re-applies migrations at startup, and its runs,
+claims, projects, and event log live in PostgreSQL; the Gateway's in-flight reservations are charged or released as
+[ADR-0016](adr/0016-cancel-and-failure-charge-the-reservation.md) and
+[ADR-0017](adr/0017-lapsed-lease-holds-the-reservation.md) require, so a killed request is neither refunded nor left
+holding a slot forever. `make dev-stack-reset` is the destructive start-over: it deletes the PostgreSQL volume,
+including the users, and `.dev/` — the generated signing key, Gateway token, and operator password.
+
+### Recorded first run
+
+From a clean clone (`.dev/` and the compose volume absent), `make dev-stack` reaches:
+
+```
+Local stack is up (Development only; every port on 127.0.0.1):
+  Console       http://127.0.0.1:5173
+  Control Plane http://127.0.0.1:5031
+  LLM Gateway   http://127.0.0.1:5249
+  PostgreSQL    127.0.0.1:54318
+
+Sign in at the console as local-operator with password: <generated>
+```
+
+Signing in through the Console's own origin, which is the proxy the browser uses, and reading the operator's task
+list:
+
+```bash
+curl -s -X POST http://127.0.0.1:5173/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"local-operator","password":"<generated>"}'
+# {"token":"eyJhbGciOiJIUzI1NiIs…","expiresAt":"…"}
+
+curl -s http://127.0.0.1:5173/v1/projects/1/tasks -H "Authorization: Bearer <printed token>"
+# {"nextTaskId":null,"hasMore":false,"tasks":[]}
+```
+
+`make dev-stack-status` reports each process and its health probe, and lists the users in the database:
+
+```
+postgres        PostgreSQL  127.0.0.1:54318            running
+gateway         LLM Gateway http://127.0.0.1:5249      running (pid …)
+control-plane   Control Plane http://127.0.0.1:5031    running (pid …)
+console         Console     http://127.0.0.1:5173      running (pid …)
+
+local-operator	actor=local-operator	project=1	capabilities=steer checkpoint budget finalize kill tasks	created=…
+```
+
+## Per-host procedure
+
+The rest of this page is the same four components started by hand, one terminal each. It remains the path for
+debugging a single host outside the stack, and for the Worker and Supervisor, which the stack does not start. A host
+run outside the stack reads its project's `appsettings.local.json` instead of the stack's environment.
 
 ## Database
 
@@ -95,49 +211,51 @@ The tool stores the signing key in .NET user-secrets and prints the token. Send 
 
 ### Operator console sign-in
 
-The console exchanges credentials for one of those tokens at `POST /v1/auth/login`; it never asks you to
-paste a token, and it holds the minted one in memory only. The endpoint signs with the same Development
-key, so the API's bearer validation accepts it. Initialize the key once if you have not minted a token
-before (this invalidates any token minted earlier):
+The console exchanges credentials for a token at `POST /v1/auth/login`; it never asks you to paste a token, and it
+holds the minted one in memory only. A credential is a row in `control_plane.users`, checked by ASP.NET Core
+Identity's `UserManager` and `PasswordHasher` ([ADR-0047](adr/0047-console-users-in-identity.md)), and the endpoint
+signs with the same Development key the API validates, so the bearer pipeline accepts what it issues.
 
-```bash
-cd src/ForgeFleet.ControlPlane
-dotnet user-jwts key --reset --force
-```
-
-Put the operator in the ignored `appsettings.local.json` of the Control Plane, in the same directory:
+A per-host run seeds one user from configuration, because a fresh database has no row to read. Put it in the ignored
+`appsettings.local.json` of the Control Plane:
 
 ```json
 {
   "ControlPlane": {
     "Auth": {
       "Enabled": true,
-      "Credentials": [
-        {
-          "Username": "local-operator",
-          "Password": "choose-a-local-password",
-          "ActorId": "local-operator",
-          "ProjectId": 1,
-          "Capabilities": ["steer", "checkpoint", "budget", "finalize", "kill", "tasks"]
-        }
-      ]
+      "Bootstrap": {
+        "Username": "local-operator",
+        "Password": "choose-a-local-password",
+        "ActorId": "local-operator",
+        "ProjectId": 1,
+        "Capabilities": ["steer", "checkpoint", "budget", "finalize", "kill", "tasks"]
+      }
     }
   }
 }
 ```
 
-`ActorId` and `ProjectId` become the token's `sub` and `project` claims, so the actor must own that
-project ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). `appsettings.local.json` is
-gitignored and excluded from the image build context, and the Control Plane Dockerfile refuses to build
-if one reaches the publish output, so this password never becomes an image layer. `Enabled` is off by
-default; an install with no credentials answers `503`, not `401`-as-any-user, and an invalid username
-or password is `401` with reason `InvalidCredentials`. Production still has no issuer: this endpoint is the
-Development issuer [ADR-0003](adr/0003-development-jwt-authentication.md) names, and nothing replaces it
-with an accept-all fallback.
+The seed is written into `control_plane.users` once, on startup, and never overwrites an existing user's password.
+Everything after it is created with `make users-create` (or the host's `users create` verb). `ActorId` and
+`ProjectId` become the token's `sub` and `project` claims, so the actor must own that project
+([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). Initialize the signing key once if you have not
+minted a token before (this invalidates any token minted earlier):
+
+```bash
+cd src/ForgeFleet.ControlPlane
+dotnet user-jwts key --reset --force
+```
+
+`appsettings.local.json` is gitignored and excluded from the image build context, and the Control Plane Dockerfile
+refuses to build if one reaches the publish output, so the seed password never becomes an image layer. `Enabled` is
+off by default; an install with no users answers `503`, not `401`-as-any-user, and an invalid username or password is
+`401` with reason `InvalidCredentials`. Production still has no issuer: this endpoint is the Development issuer
+[ADR-0003](adr/0003-development-jwt-authentication.md) names, and nothing replaces it with an accept-all fallback.
 
 In the browser, run `npm run dev` from `src/ForgeFleet.Console` (it proxies `/v1` to port 5031) and open
-`http://localhost:5173`. A token that expires or is refused makes the API answer `401`, and the console
-returns to this sign-in page. For a single-origin deployment, build
+`http://127.0.0.1:5173`. A token that expires or is refused makes the API answer `401`, and the console returns to
+this sign-in page. For a single-origin deployment, build
 [the Control Plane image](../images/control-plane/Dockerfile); it serves the console from `wwwroot`.
 
 With a token in `$OPERATOR_TOKEN`, create a run and read it back:
@@ -385,7 +503,9 @@ cp src/ForgeFleet.LlmGateway/appsettings.local.json.example \
 ```
 
 The file is loaded **only** when `ASPNETCORE_ENVIRONMENT` or `DOTNET_ENVIRONMENT` is
-`Development`, so it cannot silently take effect in a deployed environment.
+`Development`, and **not** when `FORGEFLEET_DEV_STACK=1` is set — the marker [`make dev-stack`](#local-stack) exports
+so its environment is the only configuration source. A stack run therefore ignores the file, and a per-host run
+still uses it.
 
 > **The working directory must be the project directory.** Configuration uses a relative
 > file name, resolved against the current directory. The editor launch profiles
@@ -406,6 +526,11 @@ Verify nothing accidental is staged before committing:
 git status --short
 git diff --cached --name-only | grep -E 'appsettings\..*local' && echo 'STOP: secret staged'
 ```
+
+The local stack's generated secrets — the signing key, the Gateway operator token, and the operator's password — live
+in `.dev/`, which is gitignored the same way; `make dev-stack-reset` deletes them and they never belong in a commit. A
+console user is not a file: it is a row in `control_plane.users` whose password Identity stores only as a hash
+([ADR-0047](adr/0047-console-users-in-identity.md)).
 
 ## LLM Gateway database
 

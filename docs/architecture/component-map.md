@@ -213,20 +213,29 @@ sequenceDiagram
 
 ## 6. Running it locally
 
-The current local story is a mix of host processes and one container, documented step by step in
-[dev-setup](../dev-setup.md). This is where the components land when you do that:
+`make dev-stack` is the recommended path: PostgreSQL in one container plus the Control Plane, the LLM Gateway, and
+the Console as host processes under `dotnet watch` and Vite, so an edit reloads with no image build. Every port is on
+`127.0.0.1`, the signing key and passwords are generated into the gitignored `.dev/` and console users are rows in
+PostgreSQL ([ADR-0047](../adr/0047-console-users-in-identity.md)), and `make dev-stack-status`,
+`dev-stack-restart`, `dev-stack-down`, and `dev-stack-reset` are the rest of the loop
+([ADR-0046](../adr/0046-local-dev-stack.md), [dev-setup § Local stack](../dev-setup.md#local-stack)). The Worker and
+Supervisor are not part of it; they are a cluster path.
 
-| Component         | Local process                                                                           | Port  | How to start                                                             |
-| ----------------- | --------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------ |
-| PostgreSQL        | `docker compose up -d`                                                                  | 54318 | [dev-setup § Database](../dev-setup.md#database)                         |
-| Control Plane     | `dotnet run`                                                                            | 5031  | [dev-setup § Database](../dev-setup.md#database)                         |
-| LLM Gateway       | `dotnet run`                                                                            | 5249  | [dev-setup § LLM Gateway database](../dev-setup.md#llm-gateway-database) |
-| Worker            | `dotnet run`                                                                            | —     | [dev-setup § Running the Worker](../dev-setup.md#running-the-worker)     |
-| Console           | `npm run dev` (proxies `/v1` to 5031)                                                   | 5173  | [src/ForgeFleet.Console](../../src/ForgeFleet.Console)                   |
-| Supervisor, agent | K3s Pod, or `docker run` per [examples/agent-pi-dotnet](../../examples/agent-pi-dotnet) | —     | [local K3s guide](../guides/local-macos-k3s.md)                          |
+The per-host procedure below still works and is the way to debug one host outside the stack. This is where the
+components land either way:
 
-A single `make` target that starts and stops the trusted three is planned, not built; see the local
-development issue. Until it exists, the commands above are the truth.
+| Component         | Local process                                                                           | Port  | How to start                                                         |
+| ----------------- | --------------------------------------------------------------------------------------- | ----- | -------------------------------------------------------------------- |
+| PostgreSQL        | `make dev-stack`, or `docker compose up -d` alone                                       | 54318 | [dev-setup § Local stack](../dev-setup.md#local-stack)               |
+| Control Plane     | `make dev-stack`, or `dotnet run`                                                       | 5031  | [dev-setup § Local stack](../dev-setup.md#local-stack)               |
+| LLM Gateway       | `make dev-stack`, or `dotnet run`                                                       | 5249  | [dev-setup § Local stack](../dev-setup.md#local-stack)               |
+| Worker            | `dotnet run`                                                                            | —     | [dev-setup § Running the Worker](../dev-setup.md#running-the-worker) |
+| Console           | `make dev-stack`, or `npm run dev` (proxies `/v1` to 5031)                              | 5173  | [src/ForgeFleet.Console](../../src/ForgeFleet.Console)               |
+| Supervisor, agent | K3s Pod, or `docker run` per [examples/agent-pi-dotnet](../../examples/agent-pi-dotnet) | —     | [local K3s guide](../guides/local-macos-k3s.md)                      |
+
+A host started by the stack reads no `appsettings.local.json`: its environment is the only configuration source,
+which is why the two paths cannot drift ([ADR-0046](../adr/0046-local-dev-stack.md)). A host started by hand reads the
+file, as [dev-setup § Secrets](../dev-setup.md#secrets) describes.
 
 ## 7. Keeping this page honest
 

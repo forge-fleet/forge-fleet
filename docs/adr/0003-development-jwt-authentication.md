@@ -2,10 +2,10 @@
 
 |                  |                                                                                                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (Development only)                                                                                                                                                     |
+| **Status**       | Accepted (Development only), superseded in part by [ADR-0047](0047-console-users-in-identity.md)                                                                                                                                                     |
 | **Date**         | 2026-12-01                                                                                                                                                                      |
 | **Spec**         | [§9.1 Command authorization and precedence](../../SPEC.md#91-command-authorization-and-precedence) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) |
-| **Related**      | [ADR index](README.md) · [ADR-0007](0007-command-application-layer.md)                                                                                                          |
+| **Related**      | [ADR index](README.md) · [ADR-0007](0007-command-application-layer.md) · [ADR-0047](0047-console-users-in-identity.md)                                                                                                          |
 | **Verification** | [AgentCommandEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/AgentCommandEndpointTests.cs) · [LoginEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/LoginEndpointTests.cs) · [ConsoleServingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ConsoleServingTests.cs) |
 
 ## Context
@@ -25,13 +25,14 @@ project-scoped local tokens with `dotnet user-jwts`; the signing key is stored i
 user-secrets, while issuer and audience metadata are Development configuration. This lets
 local requests exercise the same bearer-token validation pipeline without committing a key.
 
-The console signs in at `POST /v1/auth/login` with a username and password from
-`ControlPlane:Auth:Credentials`. The endpoint signs with the same Development key, so the token it
-returns is accepted by the bearer scheme above; the actor, project, and capabilities come from
-configuration, and the request cannot choose them. The token is returned in the response body and
+The console signs in at `POST /v1/auth/login` with a username and password. The user is a row in
+`control_plane.users`, an ASP.NET Core Identity user created through `UserManager`, and the endpoint
+signs with the same Development key, so the token it returns is accepted by the bearer scheme above;
+the actor, project, and capabilities are the user's stored claims, and the request cannot choose
+them ([ADR-0047](0047-console-users-in-identity.md)). The token is returned in the response body and
 the SPA holds it in memory only. No long-lived secret is placed in `localStorage`, session storage, or
-a cookie. Login is disabled unless `ControlPlane:Auth:Enabled` is set, and an install with no
-credentials fails startup validation rather than accepting every caller.
+a cookie. Login is disabled unless `ControlPlane:Auth:Enabled` is set, and an install with no users
+answers `401` rather than accepting every caller.
 
 Outside Development, no authentication scheme is registered. Command requests remain
 unauthorized until a trusted production issuer and authorization policy are selected. This

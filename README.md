@@ -194,9 +194,25 @@ to `artifacts/`.
 ### Run it locally
 
 ```bash
-docker compose up -d                      # PostgreSQL 18 on port 54318
-cd src/ForgeFleet.ControlPlane && dotnet run
+make dev-stack                            # PostgreSQL, Control Plane, Gateway, Console on 127.0.0.1
+make dev-stack-status                     # each process and its health
 ```
+
+`make dev-stack` runs the .NET hosts under `dotnet watch` and the Console under Vite, so an edit reloads with no
+image build, generates its secrets into the gitignored `.dev/` on first start, and provisions the console operator as a
+row in PostgreSQL. It prints the console URL and the operator to sign in with
+([ADR-0046](docs/adr/0046-local-dev-stack.md), [dev-setup](docs/dev-setup.md#local-stack)).
+
+Console users are ASP.NET Core Identity rows, created and deleted by the Control Plane host's own verb
+([ADR-0047](docs/adr/0047-console-users-in-identity.md)):
+
+```bash
+make users-list                                   # who can sign in, and their claims
+make users-create USERNAME=alice                  # prints a generated password once
+make users-delete USERNAME=alice
+```
+
+The per-host procedure remains below and in [dev-setup](docs/dev-setup.md).
 
 Development uses locally issued JWTs; create one from the project directory and pass it as a bearer
 token:
@@ -222,8 +238,10 @@ terminal:
 ```bash
 cd src/ForgeFleet.Console
 npm ci
-npm run dev                    # proxies /v1 to http://localhost:5031
+npm run dev                    # proxies /v1 to http://127.0.0.1:5031
 ```
+
+`make dev-stack` starts it with the other three, bound to `127.0.0.1` ([ADR-0046](docs/adr/0046-local-dev-stack.md)).
 
 The Control Plane mints the token from a configured operator, so the project and capabilities come
 from configuration rather than from anything pasted into the page. Put a local operator and its

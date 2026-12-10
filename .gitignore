@@ -490,6 +490,9 @@ $RECYCLE.BIN/
 !.env.example
 appsettings.local.json
 appsettings.*.local.json
+# The local stack's generated state: console credentials, the Development signing key, the Gateway operator token,
+# logs, and pid files. `make dev-stack-reset` deletes it. ADR-0046.
+.dev/
 *.user
 local.settings.json
 secrets/

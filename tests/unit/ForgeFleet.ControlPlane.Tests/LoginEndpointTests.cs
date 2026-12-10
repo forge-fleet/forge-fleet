@@ -3,55 +3,71 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ForgeFleet.ControlPlane.Auth;
+using ForgeFleet.ControlPlane.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
 namespace ForgeFleet.ControlPlane.Tests;
 
 /// <summary>
-/// The console sign-in contract end to end: configured credentials mint a signed token whose project and
-/// capabilities the API will read, a wrong credential is <c>401</c>, and a refused body field is <c>400</c>.
-/// The host runs the real options validation and issuer; only the connection string is unused, because
-/// login issues identity and leaves project ownership to the scoped endpoints (ADR-0030). ADR-0003.
+/// The console sign-in contract end to end: a user row mints a signed token whose project and capabilities the API
+/// reads, a wrong password is <c>401</c>, a refused body field is <c>400</c>, and the user is a row rather than
+/// configuration, so it survives the host that created it. The host runs the real options validation, issuer, and
+/// store against PostgreSQL. ADR-0003, ADR-0047.
 /// </summary>
-public sealed class LoginEndpointTests
+public sealed class LoginEndpointTests(PostgresFixture fixture)
+    : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
     private const string Username = "local-operator";
-    private const string Password = "correct horse battery staple";
-    private const string ActorId = "operator-7";
-    private const long ProjectId = 12;
+    private const string Password = "correct-horse-battery-staple";
+    private const string ActorId = TestProjects.OwnerId;
     private const string Issuer = "dotnet-user-jwts-test";
     private const string Audience = "forgefleet-control-plane";
     private static readonly string SigningSecret = Convert.ToBase64String(
         Encoding.UTF8.GetBytes("a-development-signing-key-32-bytes"));
 
-    private static Dictionary<string, string?> Settings(
+    private long _projectId;
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        await using var db = await fixture.CreateDbContextAsync();
+        // A user's token names a project it owns, so the seeded project is the one the bootstrap user points at.
+        // Its id is database-assigned, never chosen. ADR-0030.
+        _projectId = await TestProjects.SeedAsync(db);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private Dictionary<string, string?> Settings(
         bool enabled = true,
         IReadOnlyList<string>? capabilities = null)
     {
+        var granted = capabilities ?? ["steer", "tasks"];
         var settings = new Dictionary<string, string?>
         {
             ["ControlPlane:Auth:Enabled"] = enabled ? "true" : "false",
             ["ControlPlane:Auth:Lifetime"] = "01:00:00",
             ["ControlPlane:Auth:Audience"] = Audience,
-            ["ControlPlane:Auth:Credentials:0:Username"] = Username,
-            ["ControlPlane:Auth:Credentials:0:Password"] = Password,
-            ["ControlPlane:Auth:Credentials:0:ActorId"] = ActorId,
-            ["ControlPlane:Auth:Credentials:0:ProjectId"] = ProjectId.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["Authentication:Schemes:Bearer:ValidIssuer"] = Issuer,
             ["Authentication:Schemes:Bearer:ValidAudiences:0"] = Audience,
         };
 
-        var granted = capabilities ?? ["steer", "tasks"];
-        for (var index = 0; index < granted.Count; index++)
-        {
-            settings[$"ControlPlane:Auth:Credentials:0:Capabilities:{index}"] = granted[index];
-        }
-
-        // A disabled install has no issuer configuration at all. The endpoint must answer 503 without
-        // constructing a signer that would throw over the missing key.
+        // A fresh database has no user, so the host is started with a bootstrap seed. The seed is written into
+        // control_plane.users and every later sign-in reads that row. ADR-0047.
         if (enabled)
         {
+            settings["ControlPlane:Auth:Bootstrap:Username"] = Username;
+            settings["ControlPlane:Auth:Bootstrap:Password"] = Password;
+            settings["ControlPlane:Auth:Bootstrap:ActorId"] = ActorId;
+            settings["ControlPlane:Auth:Bootstrap:ProjectId"] = _projectId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            for (var index = 0; index < granted.Count; index++)
+            {
+                settings[$"ControlPlane:Auth:Bootstrap:Capabilities:{index}"] = granted[index];
+            }
+
             settings["Authentication:Schemes:Bearer:SigningKeys:0:Issuer"] = Issuer;
             settings["Authentication:Schemes:Bearer:SigningKeys:0:Value"] = SigningSecret;
         }
@@ -59,14 +75,14 @@ public sealed class LoginEndpointTests
         return settings;
     }
 
-    private static ControlPlaneFactory Factory(
+    private ControlPlaneFactory Factory(
         bool enabled = true,
         string environment = "Development",
         IReadOnlyList<string>? capabilities = null,
         bool useRealJwtBearer = false,
         Audit.IAuthorizationAudit? authorizationAudit = null) =>
         new(
-            "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused",
+            fixture.ConnectionString,
             extraSettings: Settings(enabled, capabilities),
             scoping: ProjectScopingOptions.NoClaim,
             environment: environment,
@@ -77,7 +93,7 @@ public sealed class LoginEndpointTests
         new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
     [Fact]
-    public async Task Login_issues_a_signed_token_carrying_the_configured_project_and_capabilities()
+    public async Task Login_issues_a_signed_token_carrying_the_users_project_and_capabilities()
     {
         using var factory = Factory();
         using var client = factory.CreateClient();
@@ -93,7 +109,7 @@ public sealed class LoginEndpointTests
         var jwt = new JsonWebToken(token);
         Assert.Equal(Issuer, jwt.Issuer);
         Assert.Equal(Audience, Assert.Single(jwt.Audiences));
-        Assert.Equal(ProjectId.ToString(System.Globalization.CultureInfo.InvariantCulture), jwt.GetPayloadValue<string>("project"));
+        Assert.Equal(_projectId.ToString(System.Globalization.CultureInfo.InvariantCulture), jwt.GetPayloadValue<string>("project"));
         Assert.Equal(ActorId, jwt.Subject);
         Assert.Equal(
             ["steer", "tasks"],
@@ -116,12 +132,43 @@ public sealed class LoginEndpointTests
     }
 
     [Fact]
+    public async Task A_user_created_after_startup_signs_in_without_a_restart()
+    {
+        // The user is a row, not configuration: a row written by the `users` command is what the next sign-in reads,
+        // so a host that started before the user existed can still authenticate it. AGENTS rule 4, ADR-0047.
+        var project = await SeedProjectAsync();
+        var store = await TestUsers.CreateStoreAsync(fixture);
+        await store.CreateAsync(
+            new NewUser
+            {
+                Username = "later-user",
+                Password = "later-test-password",
+                ActorId = "later-actor",
+                ProjectId = project,
+                Capabilities = ["steer"],
+                CreatedAt = DateTimeOffset.UtcNow,
+            },
+            CancellationToken.None);
+
+        using var factory = Factory();
+        using var client = factory.CreateClient();
+
+        var response = await client.PostAsync(
+            "/v1/auth/login",
+            Json(new { username = "later-user", password = "later-test-password" }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        var jwt = new JsonWebToken(body!["token"]!.GetValue<string>());
+        Assert.Equal("later-actor", jwt.Subject);
+        Assert.Equal(project.ToString(System.Globalization.CultureInfo.InvariantCulture), jwt.GetPayloadValue<string>("project"));
+    }
+
+    [Fact]
     public async Task The_minted_token_is_authenticated_by_the_real_bearer_pipeline_and_still_refused_without_a_capability()
     {
-        // The credential deliberately lacks `tasks`, so the call must reach authorization and answer 403. A 401
-        // here means the token did not survive the real JwtBearer handler, which is the wiring this test keeps
-        // honest. The policy refuses before the handler; a recorder stands in for the refusal's audit write, so
-        // this test needs no database.
+        // The user deliberately lacks `tasks`, so the call must reach authorization and answer 403. A 401 here means
+        // the token did not survive the real JwtBearer handler, which is the wiring this test keeps honest.
         var audit = new RecordingAuthorizationAudit();
         using var factory = Factory(
             capabilities: ["steer"],
@@ -138,7 +185,7 @@ public sealed class LoginEndpointTests
 
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            $"/v1/projects/{ProjectId}/tasks")
+            $"/v1/projects/{_projectId}/tasks")
         {
             Content = Json(new
             {
@@ -159,21 +206,18 @@ public sealed class LoginEndpointTests
     }
 
     [Fact]
-    public void A_credential_with_an_unknown_capability_is_refused_at_startup()
+    public void A_bootstrap_user_with_an_unknown_capability_is_refused_at_startup()
     {
         using var factory = Factory(capabilities: ["tsks"]);
 
         var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
 
-        Assert.Contains(
-            "capabilities this build enforces",
-            exception.ToString(),
-            StringComparison.Ordinal);
+        Assert.Contains("capabilities this build enforces", exception.ToString(), StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData("wrong-password", Password)]
-    [InlineData(Username, "wrong-password")]
+    [InlineData("wrong-test-password", Password)]
+    [InlineData(Username, "wrong-test-password")]
     [InlineData("unknown-operator", Password)]
     public async Task Login_refuses_any_mismatched_credential_with_401(string username, string password)
     {
@@ -198,7 +242,7 @@ public sealed class LoginEndpointTests
 
         var response = await client.PostAsync(
             "/v1/auth/login",
-            Json(new { username = Username, password = Password, project = ProjectId }));
+            Json(new { username = Username, password = Password, project = _projectId }));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
@@ -222,5 +266,11 @@ public sealed class LoginEndpointTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal("LoginDisabled", problem!["reason"]!.GetValue<string>());
+    }
+
+    private async Task<long> SeedProjectAsync()
+    {
+        await using var db = await fixture.CreateDbContextAsync();
+        return await TestProjects.SeedAsync(db);
     }
 }

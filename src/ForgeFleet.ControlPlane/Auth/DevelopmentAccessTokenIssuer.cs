@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Claims;
-using System.Text;
 using ForgeFleet.ControlPlane.Projects;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -34,9 +33,9 @@ public sealed class DevelopmentAccessTokenIssuer : IAccessTokenIssuer
         _timeProvider = timeProvider;
     }
 
-    public IssuedAccessToken Issue(LoginCredential credential)
+    public IssuedAccessToken Issue(User user)
     {
-        ArgumentNullException.ThrowIfNull(credential);
+        ArgumentNullException.ThrowIfNull(user);
 
         var signingKey = ReadSigningKey();
         var now = _timeProvider.GetUtcNow();
@@ -44,13 +43,13 @@ public sealed class DevelopmentAccessTokenIssuer : IAccessTokenIssuer
 
         var claims = new List<Claim>
         {
-            new(JwtRegisteredClaimNames.Sub, credential.ActorId),
-            new(JwtRegisteredClaimNames.UniqueName, credential.ActorId),
-            new(ProjectIdentity.ClaimType, credential.ProjectId.ToString(CultureInfo.InvariantCulture)),
+            new(JwtRegisteredClaimNames.Sub, user.ActorId),
+            new(JwtRegisteredClaimNames.UniqueName, user.ActorId),
+            new(ProjectIdentity.ClaimType, user.ProjectId.ToString(CultureInfo.InvariantCulture)),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
         };
 
-        foreach (var capability in credential.Capabilities)
+        foreach (var capability in user.Capabilities)
         {
             claims.Add(new Claim("capabilities", capability));
         }
