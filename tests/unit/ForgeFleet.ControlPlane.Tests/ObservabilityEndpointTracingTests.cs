@@ -86,11 +86,12 @@ public sealed class ObservabilityEndpointTracingTests(PostgresFixture fixture)
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
 
         var now = DateTimeOffset.UtcNow;
+        var taskId = await TestTasks.SeedAsync(db, factory.ProjectId);
         var run = new Contracts.Lifecycle.AgentRun
         {
             RunId = RunId,
             ProjectId = factory.ProjectId,
-            TaskId = 1,
+            TaskId = taskId,
             RequirementsRevision = 1,
             RepositoryUrl = "https://github.com/acme/repo.git",
             Branch = "main",

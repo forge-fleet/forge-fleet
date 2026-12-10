@@ -33,9 +33,9 @@ public sealed class ControlPlaneFactory(
     private long _seededProjectId;
 
     /// <summary>
-    /// The identity of the project every seed uses, available once the host has seeded it. The token's
-    /// project claim is proved against this row, so a test that creates runs through the endpoint needs
-    /// it to exist. SPEC §10, ADR-0030.
+    /// The identity of the project every seed uses. When seeding is enabled the host creates it; when a
+    /// test creates its own project and points the token at it, this is the project the token names, so
+    /// <see cref="SeedTask"/> still writes into the right tenant. SPEC §10, ADR-0030.
     /// </summary>
     public long ProjectId => _seededProjectId;
 
@@ -184,6 +184,14 @@ public sealed class ControlPlaneFactory(
 
             _seededProjectId = existing.ProjectId;
             Project ??= _seededProjectId.ToString(CultureInfo.InvariantCulture);
+        }
+
+        // A test that creates its own project disables seeding but still needs a task in that project.
+        // The token's claim is already the numeric id in that case, so it is the seed target.
+        if (_seededProjectId == 0
+            && long.TryParse(Project, NumberStyles.None, CultureInfo.InvariantCulture, out var claimedProject))
+        {
+            _seededProjectId = claimedProject;
         }
 
         return host;
