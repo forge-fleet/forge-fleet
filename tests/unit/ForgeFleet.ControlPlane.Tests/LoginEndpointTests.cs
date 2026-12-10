@@ -17,6 +17,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// configuration, so it survives the host that created it. The host runs the real options validation, issuer, and
 /// store against PostgreSQL. ADR-0003, ADR-0047.
 /// </summary>
+[Collection(ConsoleAuthCollection.Name)]
 public sealed class LoginEndpointTests(PostgresFixture fixture)
     : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
