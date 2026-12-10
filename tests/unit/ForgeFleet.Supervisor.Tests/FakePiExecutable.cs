@@ -26,7 +26,8 @@ internal sealed class FakePiExecutable : IDisposable
         bool malformedOnSteer = false,
         bool oversizedOnSteer = false,
         bool closeStdoutOnPrompt = false,
-        int eventBurstOnPrompt = 0)
+        int eventBurstOnPrompt = 0,
+        bool consumeSteerKeyFile = false)
     {
         _root = Path.Combine(Path.GetTempPath(), $"forge-fleet-fake-pi-{Guid.NewGuid():N}");
         _observationDirectory = Path.Combine(_root, "observation");
@@ -43,6 +44,9 @@ internal sealed class FakePiExecutable : IDisposable
             printf '%s\n' "${PI_CODING_AGENT_DIR:-}" > "$OBS/agent-dir.txt"
             env > "$OBS/env.txt"
             cp "$PI_CODING_AGENT_DIR/models.json" "$OBS/models.json"
+            if [ "{{(consumeSteerKeyFile ? "1" : "0")}}" = "1" ] && [ -n "${FORGEFLEET_STEER_KEY_FILE:-}" ]; then
+              rm -f "$FORGEFLEET_STEER_KEY_FILE"
+            fi
             : > "$OBS/started.txt"
 
             if [ "{{(exitWithoutAnswering ? "1" : "0")}}" = "1" ]; then

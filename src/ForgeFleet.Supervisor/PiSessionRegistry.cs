@@ -59,6 +59,16 @@ internal sealed class PiSessionRegistry
         }
     }
 
+    /// <summary>Whether any live session currently has a reachable extension channel. Used for the adapter's
+    /// process-wide capability advertisement, which must follow the sessions rather than a configured constant.</summary>
+    public bool HasImmediateSteering()
+    {
+        lock (_gate)
+        {
+            return _sessions.Values.Any(session => session.SupportsImmediateSteering);
+        }
+    }
+
     public bool IsFinished(string sessionId)
     {
         lock (_gate)

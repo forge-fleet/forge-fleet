@@ -14,7 +14,15 @@
       "StartTimeout": "00:00:30",
       "CommandTimeout": "00:00:30",
       "ShutdownGrace": "00:00:05",
-      "MaxRecordBytes": 16777216
+      "MaxRecordBytes": 16777216,
+      "SteerTimeout": "00:00:30",
+      "Steering": {
+        "Enabled": false,
+        "Endpoint": "http://127.0.0.1:43123",
+        "ExtensionPath": "/opt/forge-fleet/pi/extensions/forge-fleet-steer",
+        "KeyHeader": "X-ForgeFleet-Steer-Key",
+        "ProbeTimeout": "00:00:02"
+      }
     }
   }
 }

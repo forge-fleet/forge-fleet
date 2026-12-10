@@ -33,6 +33,14 @@ public sealed record AgentTask
     public string? AttemptToken { get; init; }
 
     /// <summary>
+    /// The attempt-scoped key that authenticates the adapter to the Pi extension's loopback steering channel. It is
+    /// minted with <see cref="AttemptToken"/> and is never the provider key. The adapter writes the raw value only to
+    /// the session's <c>0600</c> credential directory and sends it to the extension; it is not logged or relayed.
+    /// SPEC §16.3, §16.7.
+    /// </summary>
+    public string? SteerKey { get; init; }
+
+    /// <summary>
     /// The working directory the adapter must use for this run. It is optional because no run assignment or worker
     /// lease carries a workspace path yet; today the only producer is operator configuration
     /// (<c>Supervisor:Runtime:WorkspacePath</c>). When neither is present the adapter refuses the start rather than
@@ -41,4 +49,14 @@ public sealed record AgentTask
     public string? WorkspacePath { get; init; }
 
     public string? CheckpointArtifactRef { get; init; }
+
+    /// <summary>
+    /// Never renders either attempt credential. The generated record text includes every property, so one debug log
+    /// or failed assertion would publish a live token; the same reason the lease records override it. SPEC §16.3.
+    /// </summary>
+    public override string ToString() =>
+        $"AgentTask(runId={RunId}, taskId={TaskId}, attemptId={AttemptId}, " +
+        $"requirementsRevision={RequirementsRevision}, " +
+        $"attemptToken={(AttemptToken is null ? "none" : "present")}, " +
+        $"steerKey={(SteerKey is null ? "none" : "present")})";
 }

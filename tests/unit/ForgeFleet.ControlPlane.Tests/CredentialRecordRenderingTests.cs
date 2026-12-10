@@ -12,6 +12,7 @@ public sealed class CredentialRecordRenderingTests
 {
     private const string AttemptToken = "attempt-token-plaintext";
     private const string InstallationToken = "ghs_installation_token_plaintext";
+    private const string SteerKey = "steer-key-plaintext";
 
     [Fact]
     public void A_granted_lease_claim_does_not_render_either_token()
@@ -29,14 +30,17 @@ public sealed class CredentialRecordRenderingTests
             },
             TaskId: 1,
             CredentialToken: AttemptToken,
-            InstallationToken: InstallationToken);
+            InstallationToken: InstallationToken,
+            SteerKey: SteerKey);
 
         var rendered = granted.ToString();
 
         Assert.DoesNotContain(AttemptToken, rendered, StringComparison.Ordinal);
         Assert.DoesNotContain(InstallationToken, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(SteerKey, rendered, StringComparison.Ordinal);
         Assert.Contains("attemptToken=present", rendered, StringComparison.Ordinal);
         Assert.Contains("installationToken=present", rendered, StringComparison.Ordinal);
+        Assert.Contains("steerKey=present", rendered, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -58,5 +62,6 @@ public sealed class CredentialRecordRenderingTests
 
         Assert.Contains("attemptToken=none", rendered, StringComparison.Ordinal);
         Assert.Contains("installationToken=none", rendered, StringComparison.Ordinal);
+        Assert.Contains("steerKey=none", rendered, StringComparison.Ordinal);
     }
 }

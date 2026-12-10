@@ -1,4 +1,5 @@
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
 
 namespace ForgeFleet.ControlPlane.Leases;
 
@@ -33,7 +34,8 @@ public abstract record LeaseClaim
         long? CredentialInputTokenLimit = null,
         long? CredentialOutputTokenLimit = null,
         string? InstallationToken = null,
-        DateTimeOffset? InstallationTokenExpiresAt = null) : LeaseClaim
+        DateTimeOffset? InstallationTokenExpiresAt = null,
+        string? SteerKey = null) : LeaseClaim
     {
         /// <summary>
         /// Never prints either credential. A record's generated <c>ToString()</c> includes every positional
@@ -44,7 +46,8 @@ public abstract record LeaseClaim
             $"Granted(leaseId={Lease.LeaseId}, runId={Lease.RunId}, epoch={Lease.LeaseEpoch}, " +
             $"taskId={TaskId}, requirementsRevision={RequirementsRevision}, " +
             $"attemptToken={(CredentialToken is null ? "none" : "present")}, " +
-            $"installationToken={(InstallationToken is null ? "none" : "present")})";
+            $"installationToken={(InstallationToken is null ? "none" : "present")}, " +
+            $"steerKey={(SteerKey is null ? "none" : "present")})";
     }
 
     /// <summary>

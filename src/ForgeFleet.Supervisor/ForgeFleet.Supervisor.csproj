@@ -7,6 +7,11 @@
   <!-- The shared source files are compiled once, into ForgeFleet.ControlPlaneClients, which this host references. -->
 
   <ItemGroup>
+    <!-- The protocol tests drive the extension channel directly to prove a wrong key never leaves the adapter. -->
+    <InternalsVisibleTo Include="ForgeFleet.Supervisor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../ForgeFleet.Contracts/ForgeFleet.Contracts.csproj" />
     <ProjectReference Include="../ForgeFleet.ControlPlaneClients/ForgeFleet.ControlPlaneClients.csproj" />
   </ItemGroup>

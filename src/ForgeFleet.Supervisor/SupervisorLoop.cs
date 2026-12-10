@@ -169,6 +169,7 @@ public sealed class SupervisorLoop(
                 Branch = held.Branch,
                 Instruction = held.Instruction,
                 AttemptToken = held.AttemptToken,
+                SteerKey = held.SteerKey,
             },
             stoppingToken);
 

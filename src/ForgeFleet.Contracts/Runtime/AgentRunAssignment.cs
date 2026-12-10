@@ -19,4 +19,17 @@ public sealed record AgentRunAssignment
 
     /// <summary>Opaque attempt-scoped token, when the platform issued one. Never the provider key. LLM-01.</summary>
     public string? AttemptToken { get; init; }
+
+    /// <summary>Opaque attempt-scoped key for the Pi extension's loopback steering channel. Never the provider key.</summary>
+    public string? SteerKey { get; init; }
+
+    /// <summary>
+    /// Never renders either attempt credential. A generated record text would include both positional values, and this
+    /// object crosses the Supervisor boundary. SPEC §16.3, LLM-01.
+    /// </summary>
+    public override string ToString() =>
+        $"AgentRunAssignment(runId={RunId}, taskId={TaskId}, attemptId={AttemptId}, leaseEpoch={LeaseEpoch}, " +
+        $"requirementsRevision={RequirementsRevision}, " +
+        $"attemptToken={(AttemptToken is null ? "none" : "present")}, " +
+        $"steerKey={(SteerKey is null ? "none" : "present")})";
 }
