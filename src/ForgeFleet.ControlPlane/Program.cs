@@ -11,14 +11,10 @@ using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Observability;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Projects;
-using ForgeFleet.ControlPlane.Reconciliation;
 using ForgeFleet.ControlPlane.Tasks;
 using ForgeFleet.ControlPlane.Workers;
 using ForgeFleet.ControlPlane.Workspaces;
-using ForgeFleet.Integrations;
 using ForgeFleet.Shared;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 

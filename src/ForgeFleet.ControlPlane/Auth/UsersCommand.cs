@@ -70,15 +70,18 @@ public static class UsersCommand
             return Fail(parseError ?? "Invalid arguments.");
         }
 
-        // Every subcommand reads or writes PostgreSQL, so the schema has to exist. A developer running `users create`
-        // on a fresh database should not have to start the host once first.
-        services.InitializeDatabase();
-
-        await using var scope = services.CreateAsyncScope();
-        var users = scope.ServiceProvider.GetRequiredService<IUserStore>();
-
         try
         {
+            // Every subcommand reads or writes PostgreSQL, so the schema has to exist. A developer running `users create`
+            // on a fresh database should not have to start the host once first. It is inside the try because the
+            // migration is the first thing to open a connection: an old volume whose role password no longer matches the
+            // generated file fails here, and that failure must be the same sentence as any other, not a stack trace and
+            // a core dump. ADR-0047.
+            services.InitializeDatabase();
+
+            await using var scope = services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<IUserStore>();
+
             return subcommand switch
             {
                 "list" => await ListAsync(users).ConfigureAwait(false),
@@ -90,9 +93,9 @@ public static class UsersCommand
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // A database that is down is the common case here, and an unhandled Npgsql exception printed a stack trace,
-            // exited 134, and wrote a core dump that can contain the password and signing key. A sentence is enough.
-            // ADR-0047.
+            // A database that is down, or a role whose password no longer matches, is the common case here. Without
+            // this the runtime printed a stack trace, exited 134, and wrote a core dump that can contain the password
+            // and signing key. ADR-0047.
             return Fail($"The database is not reachable: {exception.Message}");
         }
     }

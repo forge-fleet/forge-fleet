@@ -10,7 +10,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// ADR-0003, ADR-0047.
 /// </summary>
 [Collection(ConsoleAuthCollection.Name)]
-public sealed class UserStoreTests(PostgresFixture fixture) : IClassFixture<PostgresFixture>, IAsyncLifetime
+public sealed class UserStoreTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private long _projectId;
 

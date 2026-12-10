@@ -114,6 +114,7 @@
     "pentest",
     "persistentvolumeclaims",
     "pgdata",
+    "PGPASSWORD",
     "pids",
     "pipefail",
     "plpgsql",

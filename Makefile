@@ -18,7 +18,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
         egress-chart-check gateway-chart-check crds catalog-check crd-schema crd-schema-check \
         frontmatter-check agent-image-check supervisor-image-check pod-loopback-check \
         dev-stack dev-stack-down dev-stack-restart dev-stack-status dev-stack-reset \
-        users-list users-create users-delete
+        users-list users-create users-provision users-delete
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -125,14 +125,17 @@ dev-stack-reset:
 	$(ROOT)/scripts/dev/stack.sh reset
 
 # Console users, which are rows in the same PostgreSQL database the Control Plane reads at login, created and deleted
-# through the Control Plane's own `users` verb over the same ConnectionString. USERNAME is required for create and
-# delete; CAPABILITIES and PASSWORD are optional. A generated password is printed once. ADR-0047.
-# The compose database on 127.0.0.1:54318 by default; override DEV_CONNECTION to point at another. This is the same
-# connection string the Control Plane host reads, so the command and the host agree on the users it sees.
-# The password is the stack's generated file when it exists, so the command and a running stack agree; the literal is
-# the standalone default `docker compose up -d` creates. ADR-0047.
+# through the Control Plane's own `users` verb over the same connection string the host reads. ADR-0047.
+#
+# A user names an actor and a project, and the command proves the actor owns the project — the same check every
+# project-scoped request makes. `users-provision` is the path that creates both, so `make users-create USERNAME=alice`
+# on its own is for a second operator inside a project that already exists; give ACTOR_ID and PROJECT_ID for that.
+#
+# The database password is the stack's generated file. There is no fallback to a literal when the file exists but
+# cannot be read: a silent fallback would try a known default against a database that rejected it.
 DEV_PASSWORD_FILE ?= $(ROOT)/.dev/postgres-password
-DEV_PASSWORD := $(shell cat $(DEV_PASSWORD_FILE) 2>/dev/null || echo forgefleet)
+# The documented default when no stack has run: the throwaway password a bare `docker compose up -d` uses.
+DEV_PASSWORD ?= $(if $(wildcard $(DEV_PASSWORD_FILE)),$(shell cat $(DEV_PASSWORD_FILE)),forgefleet)
 DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefleet;Password=$(DEV_PASSWORD)
 DEV_ENV := env DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
 # --no-launch-profile: the command needs no launch profile, and `dotnet run` otherwise prints "Using launch settings
@@ -143,9 +146,17 @@ DEV_USERS := $(DEV_ENV) dotnet run --project $(ROOT)/src/ForgeFleet.ControlPlane
 users-list:
 	@$(DEV_USERS) list
 
+# ACTOR_ID defaults to USERNAME; PROJECT_ID defaults to 1. Both must describe a project the actor owns.
+# PASSWORD_FILE keeps the password off the command line; PASSWORD= is the shortcut that does not.
 users-create:
-	@test -n "$(USERNAME)" || (echo 'Usage: make users-create USERNAME=<name> [PASSWORD=<pw>] [PROJECT_ID=<id>] [CAPABILITIES="steer tasks"]'; exit 1)
-	@$(DEV_USERS) create --username "$(USERNAME)" $(if $(PASSWORD),--password "$(PASSWORD)",) $(if $(PROJECT_ID),--project-id "$(PROJECT_ID)",) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
+	@test -n "$(USERNAME)" || (echo 'Usage: make users-create USERNAME=<name> [ACTOR_ID=<actor>] [PROJECT_ID=<id>] [PASSWORD=<pw> | PASSWORD_FILE=<path>] [CAPABILITIES="steer tasks"]'; exit 1)
+	@$(DEV_USERS) create --username "$(USERNAME)" $(if $(ACTOR_ID),--actor-id "$(ACTOR_ID)",) $(if $(PROJECT_ID),--project-id "$(PROJECT_ID)",) $(if $(PASSWORD_FILE),--password-file "$(PASSWORD_FILE)",) $(if $(PASSWORD),--password "$(PASSWORD)",) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
+
+# The first-run path: find or create the actor's project and the user that names it. Idempotent, and it never rotates
+# an existing password unless RESET_PASSWORD=1.
+users-provision:
+	@test -n "$(USERNAME)" || (echo 'Usage: make users-provision USERNAME=<name> [ACTOR_ID=<actor>] [PASSWORD_FILE=<path>]'; exit 1)
+	@$(DEV_USERS) provision --username "$(USERNAME)" $(if $(ACTOR_ID),--actor-id "$(ACTOR_ID)",) $(if $(PASSWORD_FILE),--password-file "$(PASSWORD_FILE)",) $(if $(RESET_PASSWORD),--reset-password,)
 
 users-delete:
 	@test -n "$(USERNAME)" || (echo 'Usage: make users-delete USERNAME=<name>'; exit 1)

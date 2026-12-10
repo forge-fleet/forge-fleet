@@ -12,13 +12,15 @@ namespace ForgeFleet.ControlPlane.Auth;
 public sealed class UserStore(UserManager<User> users) : IUserStore
 {
     /// <summary>
-    /// A digest at the configured work factor for the "no such user" branch to verify against, so that branch costs
-    /// what a real one does. The plaintext is random and discarded; the hash is computed once. ADR-0047.
+    /// A digest for the "no such user" branch to verify against, so that branch costs what a real one does. The hash is
+    /// made with the <paramref name="users"/> container's own hasher, not a fresh default instance, so a changed
+    /// <c>PasswordHasherOptions</c> work factor moves this cost with the real one. The plaintext is random and
+    /// discarded; the hash is computed once per store instance. ADR-0047.
     /// </summary>
-    private static readonly User PlaceholderUser = new()
+    private readonly User _placeholderUser = new()
     {
         UserName = "timing-placeholder",
-        PasswordHash = new PasswordHasher<User>().HashPassword(new User(), Guid.NewGuid().ToString("N")),
+        PasswordHash = users.PasswordHasher.HashPassword(new User(), Guid.NewGuid().ToString("N")),
     };
 
     public async Task<User?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
@@ -36,8 +38,8 @@ public sealed class UserStore(UserManager<User> users) : IUserStore
         if (user is null)
         {
             _ = users.PasswordHasher.VerifyHashedPassword(
-                PlaceholderUser,
-                PlaceholderUser.PasswordHash!,
+                _placeholderUser,
+                _placeholderUser.PasswordHash!,
                 password);
             return null;
         }

@@ -4,9 +4,13 @@
 **/bin
 **/obj
 **/node_modules
-# A core dump is not a build input, and it can carry a credential.
-core
-core.*
+# A core dump is not a build input, and it can carry a credential. The pattern must match a nested dump
+# (src/<project>/core), not only one at the context root.
+**/core
+**/core.*
+# The local stack's generated state: the signing key, the database and operator passwords, the Gateway token, and the
+# provider key. The runtime image copies only /app, but these must not reach the daemon or the build cache either.
+.dev
 **/dist
 **/*.tsbuildinfo
 # A local settings file holds real credentials and is gitignored, but the build context is not.

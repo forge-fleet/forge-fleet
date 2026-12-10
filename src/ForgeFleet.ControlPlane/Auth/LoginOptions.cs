@@ -18,6 +18,16 @@ public sealed class LoginOptions
     /// </summary>
     public bool Enabled { get; init; }
 
+    /// <summary>
+    /// Sign-ins allowed per client address in <see cref="RateLimitWindow"/>. The default is ten; a test that wants to
+    /// exercise the account lockout without the limiter in the way raises it, and an install behind a proxy that fronts
+    /// many clients may lower or raise it. Positive when <see cref="Enabled"/> is set. ADR-0047.
+    /// </summary>
+    public int RateLimitPermitLimit { get; init; } = 10;
+
+    /// <summary>The fixed window <see cref="RateLimitPermitLimit"/> counts over.</summary>
+    public TimeSpan RateLimitWindow { get; init; } = TimeSpan.FromMinutes(1);
+
     /// <summary>How long a minted token is valid. Positive when <see cref="Enabled"/> is set.</summary>
     public TimeSpan Lifetime { get; init; } = TimeSpan.FromHours(1);
 

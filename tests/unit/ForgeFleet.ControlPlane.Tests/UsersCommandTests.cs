@@ -12,7 +12,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// its assertion, so each test seeds what it needs and the class resets once, up front.
 /// </remarks>
 [Collection(ConsoleAuthCollection.Name)]
-public sealed class UsersCommandTests(PostgresFixture fixture) : IClassFixture<PostgresFixture>, IAsyncLifetime
+public sealed class UsersCommandTests(PostgresFixture fixture) : IAsyncLifetime
 {
     public async Task InitializeAsync() => await fixture.ResetAsync();
 
@@ -120,6 +120,39 @@ public sealed class UsersCommandTests(PostgresFixture fixture) : IClassFixture<P
 
         Assert.NotEqual(0, exit);
         Assert.Contains("not owned by actor", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_password_file_is_read_instead_of_a_password_on_the_command_line()
+    {
+        // /proc<pid>/cmdline is readable by another local user; a 0600 file is not. The flag exists so the stack can pass
+        // the path and never the secret. ADR-0047.
+        long project;
+        await using (var db = await fixture.CreateDbContextAsync())
+        {
+            project = await TestProjects.SeedAsync(db);
+        }
+
+        var passwordFile = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(passwordFile, "a-file-test-password\n");
+
+            var created = await RunAsync(
+                Args("create", "--username", "alice", "--password-file", passwordFile,
+                     "--actor-id", TestProjects.OwnerId,
+                     "--project-id", project.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            Assert.Equal(0, created.Exit);
+
+            // The point of the flag is argv, not stdout: the password is printed once, as for a generated one, but it was
+            // never an argument another local user could read. The value in the file is what the user can sign in with.
+            var store = await TestUsers.CreateStoreAsync(fixture);
+            Assert.NotNull(await store.AuthenticateAsync("alice", "a-file-test-password", CancellationToken.None));
+        }
+        finally
+        {
+            File.Delete(passwordFile);
+        }
     }
 
     [Fact]

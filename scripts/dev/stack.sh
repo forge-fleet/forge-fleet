@@ -13,6 +13,10 @@
 
 set -euo pipefail
 
+# A failed CLI can write a core dump that holds the password and the signing key. This is a developer command, not a
+# postmortem target, so a crash must not leave one behind. ADR-0047.
+ulimit -c 0 2>/dev/null || true
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEV_DIR="${FORGEFLEET_DEV_DIR:-$REPO_ROOT/.dev}"
 LOG_DIR="$DEV_DIR/logs"
@@ -200,7 +204,18 @@ start_postgres() {
   docker compose -f "$REPO_ROOT/docker-compose.yml" up -d
   local i
   for i in $(seq 1 60); do
-    postgres_ready && { log "postgres ready on 127.0.0.1:$POSTGRES_PORT"; return 0; }
+    if postgres_ready; then
+      # Postgres only applies POSTGRES_PASSWORD when it creates the data directory. A volume from before this stack
+      # generated one still has the old role password, and then every CLI call fails to authenticate. Say so here, where
+      # the fix is obvious, instead of leaving it to the first command that connects.
+      if ! PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" \
+        docker compose -f "$REPO_ROOT/docker-compose.yml" exec -T -e PGPASSWORD \
+          postgres psql -U forgefleet -d forgefleet -tAc 'select 1' >/dev/null 2>&1; then
+        fail "The PostgreSQL volume predates this stack's generated password; run 'make dev-stack-reset CONFIRM=yes'."
+      fi
+      log "postgres ready on 127.0.0.1:$POSTGRES_PORT"
+      return 0
+    fi
     sleep 1
   done
   fail "PostgreSQL did not become ready; see 'docker compose logs postgres'."

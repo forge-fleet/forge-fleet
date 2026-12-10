@@ -44,7 +44,8 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
 
     private Dictionary<string, string?> Settings(
         bool enabled = true,
-        IReadOnlyList<string>? capabilities = null)
+        IReadOnlyList<string>? capabilities = null,
+        int? rateLimitPermitLimit = null)
     {
         var granted = capabilities ?? ["steer", "tasks"];
         var settings = new Dictionary<string, string?>
@@ -69,6 +70,11 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
                 settings[$"ControlPlane:Auth:Bootstrap:Capabilities:{index}"] = granted[index];
             }
 
+            if (rateLimitPermitLimit is { } limit)
+            {
+                settings["ControlPlane:Auth:RateLimitPermitLimit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
             settings["Authentication:Schemes:Bearer:SigningKeys:0:Issuer"] = Issuer;
             settings["Authentication:Schemes:Bearer:SigningKeys:0:Value"] = SigningSecret;
         }
@@ -81,10 +87,11 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
         string environment = "Development",
         IReadOnlyList<string>? capabilities = null,
         bool useRealJwtBearer = false,
-        Audit.IAuthorizationAudit? authorizationAudit = null) =>
+        Audit.IAuthorizationAudit? authorizationAudit = null,
+        int? rateLimitPermitLimit = null) =>
         new(
             fixture.ConnectionString,
-            extraSettings: Settings(enabled, capabilities),
+            extraSettings: Settings(enabled, capabilities, rateLimitPermitLimit),
             scoping: ProjectScopingOptions.NoClaim,
             environment: environment,
             useRealJwtBearer: useRealJwtBearer,
@@ -279,12 +286,14 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
     public async Task The_account_locks_after_the_configured_failures_even_with_the_right_password()
     {
         // Identity's AccessFailedCount and LockoutEnd were dead columns before this: CheckPasswordAsync alone counts
-        // nothing, so a guess could run forever. Five wrong passwords lock the user; the right password is then
-        // refused until the lock expires. ADR-0047.
-        using var factory = Factory();
+        // nothing, so a guess could run forever. Sixteen wrong passwords lock the user; the threshold is above the
+        // limiter's ten-a-minute budget so one caller cannot lock an account inside one window. This test raises the
+        // budget so it can reach sixteen, because it is asserting the lock, not the limiter — the limiter has its own
+        // test above. The right password is then refused until the lock expires. ADR-0047.
+        using var factory = Factory(rateLimitPermitLimit: 100);
         using var client = factory.CreateClient();
 
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 16; attempt++)
         {
             var wrong = await client.PostAsync(
                 "/v1/auth/login",
