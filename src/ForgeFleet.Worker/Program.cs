@@ -52,7 +52,7 @@ builder.Services.AddSingleton<WorkspaceProvisioner>();
 builder.Services.AddSingleton<WorkspaceCleanupService>();
 builder.Services.AddSingleton<WorkspaceReconciler>();
 
-builder.Services.AddHostedService(sp =>
+builder.Services.AddHostedService(static sp =>
 {
     // The workspace reconciler is only wired in when provisioning is enabled: a Worker with no cluster must
     // not attempt to prove authority it does not need. SPEC §19, ADR-0028.
