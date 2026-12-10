@@ -153,15 +153,18 @@ What those gates did and did not demonstrate is recorded in [docs/m0-poc.md](doc
 CI runs the same three commands — plus the changed-files analyzer gate and the agent/skill
 frontmatter check — with coverage collected, on every pull request and on every push to `main`, so a
 green local run means a green pipeline. The gate lives in
-[.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all.
+[.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all. The console's
+type-check, Vitest suite, and Vite build run in
+[.github/workflows/console.yml](.github/workflows/console.yml) when the console changes.
 
 **`ci.yml` must never gain a `paths` filter.** Its job, "Build, test, format", is the required
 status check in the `main` ruleset. A filtered workflow reports no status on an unmatched change,
 so a required check would sit pending forever and block the merge. Expensive work that only
 matters for some changes goes in its own workflow with its own filter — the multi-arch image check
 is [.github/workflows/images.yml](.github/workflows/images.yml), the egress chart check is
-[.github/workflows/egress-chart.yml](.github/workflows/egress-chart.yml), and the gateway chart check is
-[.github/workflows/gateway-chart.yml](.github/workflows/gateway-chart.yml) for exactly that reason. A
+[.github/workflows/egress-chart.yml](.github/workflows/egress-chart.yml), the gateway chart check is
+[.github/workflows/gateway-chart.yml](.github/workflows/gateway-chart.yml), and the console check is
+[.github/workflows/console.yml](.github/workflows/console.yml) for exactly that reason. A
 new filtered workflow must not be added to the ruleset's required checks unless it also runs on
 every change.
 

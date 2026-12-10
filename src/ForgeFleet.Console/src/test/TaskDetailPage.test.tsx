@@ -196,8 +196,8 @@ describe('TaskDetailPage', () => {
     renderPage(api);
 
     expect((await screen.findAllByText('Running')).length).toBeGreaterThan(0);
-    await user.click(screen.getByRole('button', { name: 'Kill' }));
-    await user.click(screen.getByRole('button', { name: 'Confirm Kill' }));
+    await user.click(await screen.findByRole('button', { name: 'Kill' }));
+    await user.click(await screen.findByRole('button', { name: 'Confirm Kill' }));
 
     expect((await screen.findAllByText('Terminating')).length).toBeGreaterThan(0);
     expect(submitCommand).toHaveBeenCalledTimes(1);

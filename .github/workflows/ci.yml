@@ -6,8 +6,7 @@ on:
     branches: [main]
 
 # One gate for PRs and for merges to main, so the two can never drift.
-# Runs the same three commands AGENTS.md requires locally: build, test, format, plus the console
-# type-check, tests, and build.
+# Runs the same three commands AGENTS.md requires locally: build, test, format.
 #
 # This workflow is deliberately NOT filtered by `paths`. Its job is the required status check
 # "Build, test, format" in the main ruleset, and a filtered workflow reports no status at all on
@@ -55,29 +54,6 @@ jobs:
       # not a filtered workflow, because ci.yml is the required check (see the header comment).
       - name: Check agent and skill frontmatter
         run: ruby scripts/ci/check-frontmatter.rb
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: src/ForgeFleet.Console/package-lock.json
-
-      - name: Install console dependencies
-        working-directory: src/ForgeFleet.Console
-        run: npm ci
-
-      - name: Type-check the console
-        working-directory: src/ForgeFleet.Console
-        run: npm run lint
-
-      - name: Test the console
-        working-directory: src/ForgeFleet.Console
-        run: npm test
-
-      - name: Build the console
-        working-directory: src/ForgeFleet.Console
-        run: npm run build
 
       - name: Restore
         run: dotnet restore ForgeFleet.sln
