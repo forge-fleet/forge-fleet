@@ -165,10 +165,14 @@ control_plane_cli() {
 
 # The password the stack generated for its operator, so `up` can print it once. Kept in .dev/ like the other generated
 # secrets rather than in the database, where it is only a hash.
+# Set by operator_password when it writes a new file, so `up` knows the database's user (if any) holds an older
+# password and must be rotated. A file that is already there means the credential is the one that works.
+OPERATOR_PASSWORD_GENERATED=0
 operator_password() {
   if [ ! -s "$OPERATOR_PASSWORD_FILE" ]; then
     rand_hex >"$OPERATOR_PASSWORD_FILE"
     chmod 600 "$OPERATOR_PASSWORD_FILE"
+    OPERATOR_PASSWORD_GENERATED=1
   fi
   cat "$OPERATOR_PASSWORD_FILE"
 }
@@ -247,10 +251,17 @@ up() {
   # `provision` is idempotent and runs against the user table the host reads: it finds or creates the operator's
   # project and the user that names it, and never rotates an existing password. It also applies migrations, so the
   # first start does not have to boot the host before it can create anyone.
+  local password reset_flag=""
+  password=$(operator_password)
+  if [ "$OPERATOR_PASSWORD_GENERATED" = "1" ]; then
+    # A freshly generated file over a volume that may still hold the user: rotate it so the printed password is real.
+    reset_flag="--reset-password"
+  fi
   log "provisioning the console operator ${OPERATOR_USERNAME}"
+  # shellcheck disable=SC2086 # An empty --reset-password must expand to nothing, not an empty argument.
   control_plane_cli users provision \
     --username "$OPERATOR_USERNAME" --actor-id "$OPERATOR_ACTOR_ID" \
-    --password "$(operator_password)" >/dev/null
+    --password "$password" $reset_flag >/dev/null
 
   start_gateway
   start_control_plane
@@ -263,7 +274,7 @@ up() {
   log "  LLM Gateway   http://127.0.0.1:$GATEWAY_PORT"
   log "  PostgreSQL    127.0.0.1:$POSTGRES_PORT"
   log ""
-  log "Sign in at the console as ${OPERATOR_USERNAME} with password: $(operator_password)"
+  log "Sign in at the console as ${OPERATOR_USERNAME} with password: ${password}"
   log ""
   log "Edit code and it reloads; no image is built. 'make dev-stack-status' reports each process,"
   log "'make dev-stack-down' stops them, and 'make dev-stack-reset' deletes this stack's data."

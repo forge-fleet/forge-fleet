@@ -31,4 +31,11 @@ public interface IUserStore
     /// idempotent bootstrap the local stack runs on every start, so a restart does not rotate a credential.
     /// </summary>
     Task<User> EnsureAsync(NewUser user, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sets <paramref name="password"/> on an existing user. The local stack calls it only when it has just generated
+    /// the password file, because `.dev/` and the database are two halves of one state: a regenerated password file
+    /// with the previous volume would otherwise name a password no user has. ADR-0047, ADR-0048.
+    /// </summary>
+    Task ResetPasswordAsync(User user, string password, CancellationToken cancellationToken);
 }

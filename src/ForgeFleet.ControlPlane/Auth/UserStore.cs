@@ -84,6 +84,38 @@ public sealed class UserStore(UserManager<User> users) : IUserStore
         return true;
     }
 
+    public async Task ResetPasswordAsync(User user, string password, CancellationToken cancellationToken)
+    {
+        // Only reached by the stack's first-run rotation; the method is part of the store so the hash stays Identity's.
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(password);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Identity hashes the new password; the old hash is replaced in place. A failure is a refusal, never a row with
+        // two credentials.
+        var result = await users.AddPasswordAsync(user, password).ConfigureAwait(false);
+        if (result.Succeeded)
+        {
+            return;
+        }
+
+        // AddPasswordAsync refuses when the user already has one, which is the ordinary case here: remove and re-add.
+        var removed = await users.RemovePasswordAsync(user).ConfigureAwait(false);
+        if (!removed.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Clearing the password for '{user.UserName}' failed: {string.Join(" ", removed.Errors.Select(error => error.Description))}");
+        }
+
+        var added = await users.AddPasswordAsync(user, password).ConfigureAwait(false);
+        if (!added.Succeeded)
+        {
+            throw new InvalidOperationException(
+                $"Setting the password for '{user.UserName}' failed: {string.Join(" ", added.Errors.Select(error => error.Description))}");
+        }
+    }
+
     public async Task<User> EnsureAsync(NewUser user, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
