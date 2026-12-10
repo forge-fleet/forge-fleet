@@ -14,7 +14,7 @@
 
 **The Supervisor is no longer inside the agent image.** [ADR-0044](0044-supervisor-is-a-separate-image.md) made it its own container, so the issue's phrase "the Job *is* the Supervisor" no longer holds: the Job is a Pod of two containers, one of which is the Supervisor.
 
-**The two containers cannot simply keep the current adapter.** [ADR-0041](0041-pi-rpc-runtime-adapter.md)'s adapter spawns `pi` as a child and speaks JSONL over the child's stdin and stdout ([`PiProcessFactory`](../../src/ForgeFleet.Supervisor/PiProcessFactory.cs)). A separate container has a separate PID namespace, so it cannot hold those pipes; and Pi 1.8.0 has no listen or socket mode (`pi --mode rpc` is pipes only). The sidecar shape therefore cannot start Pi at all until the transport changes. That is a blocker for the vertical slice, not a wiring detail.
+**The two containers cannot simply keep the current adapter.** [ADR-0041](0041-pi-rpc-runtime-adapter.md)'s adapter spawns `pi` as a child and speaks JSONL over the child's stdin and stdout ([`PiProcessTransport`](../../src/ForgeFleet.Supervisor/PiProcessTransport.cs)). A separate container has a separate PID namespace, so it cannot hold those pipes; and Pi 1.8.0 has no listen or socket mode (`pi --mode rpc` is pipes only). The sidecar shape therefore cannot start Pi at all until the transport changes. That is a blocker for the vertical slice, not a wiring detail.
 
 **Three sub-decisions are entangled and the issue only named one.** Who claims, how the Supervisor starts Pi, and how the Supervisor authenticates to the Control Plane are decided together or not at all: a claiming Supervisor needs its own credential, while an assigned Supervisor needs none if the Worker speaks for it.
 
@@ -70,9 +70,9 @@ The rejected options, and their cost:
 
 ### Pi is driven over the Pod's loopback by a bridge inside the agent container
 
-Containers in a Pod share a network namespace, so `127.0.0.1:<port>` reaches the agent container. The agent container runs a small bridge that starts `pi --mode rpc` as its own child and exposes exactly the adapter's protocol: one JSONL request per line in, one record per line out, correlated by the `id` field the adapter already sends. The Supervisor's `PiProcessFactory` and `PiSession` keep their jobs; only the transport beneath them changes from a child's pipes to a socket.
+Containers in a Pod share a network namespace, so `127.0.0.1:<port>` reaches the agent container. The agent container runs a small bridge that starts `pi --mode rpc` as its own child and exposes exactly the adapter's protocol: one JSONL request per line in, one record per line out, correlated by the `id` field the adapter already sends. The Supervisor's `PiSession` keeps its job; only the transport beneath it changes from a child's pipes to a socket, behind [`PiTransport`](../../src/ForgeFleet.Supervisor/PiTransport.cs).
 
-The bridge is the adapter's transport, not Pi's protocol, so it belongs to the Supervisor's repository. It listens on loopback only and is unreachable from another Pod. It ships as one role of the `@forge-fleet/agent` package in the agent container, beside the Pi steering extension ([ADR-0043](0043-pi-immediate-steering-extension-channel.md)); the two are separate process roles — the bridge is Pi's parent, the extension runs inside Pi — so the package shares their loopback constant, their environment allowlist, and the process-group reaper without merging what they do.
+The bridge is the adapter's transport, not Pi's protocol, so it belongs to the Supervisor's repository. It listens on loopback only and is unreachable from another Pod. It ships as one role of the `@forge-fleet/agent` package in the agent container, beside the Pi steering extension ([ADR-0043](0043-pi-immediate-steering-extension-channel.md)); the two are separate process roles — the bridge is Pi's parent, the extension runs inside Pi — so the package shares the loopback constant between them without merging what they do. The bridge alone owns the start-frame allowlist and the process-group reaper; the extension imports only the constant.
 
 ### The attempt credentials reach the containers as files, not environment variables
 
@@ -85,7 +85,7 @@ The Worker creates one Secret per attempt and mounts it into both containers. Th
 - **ADR-0029 is superseded in part**, not rewritten: its "the Supervisor claims a run" sentence becomes "the Supervisor is assigned a run", and its `Starting → Running` report is now made by the Worker on the Supervisor's behalf. The endpoint, the fence, and the idempotence are unchanged.
 - **[SPEC §6.2](../../SPEC.md#62-what-talks-to-what) gains one arrow** — Supervisor → Worker inside the cluster — and keeps its "nothing in `ws-per-attempt` talks to the cloud host directly" rule with no exception text. The diagram change is part of the first slice.
 - **[§27](../../SPEC.md#27-contract-status)** stays `Designed` for the Pod shape until the bridge and the Worker surface are tested against a fake Control Plane.
-- **The adapter's external contract does not change.** `IAgentRuntime` still starts a session, steers, aborts, and reports; only the transport under `PiProcessFactory` moves. A second engine is unaffected.
+- **The adapter's external contract does not change.** `IAgentRuntime` still starts a session, steers, aborts, and reports; only the transport under [`PiTransport`](../../src/ForgeFleet.Supervisor/PiTransport.cs) moves. A second engine is unaffected.
 
 ## Verification
 

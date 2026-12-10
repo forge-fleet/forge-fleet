@@ -48,6 +48,14 @@ dry run. On a cluster whose kubelet shares this Docker's image store — Docker 
    bridge reports, and the negative control starts a container with its own network namespace and
    requires `ECONNREFUSED`.
 
+## The shared volume
+
+The Supervisor writes the attempt's `models.json` and steer key; Pi reads them from the other container. Both
+mount one emptyDir at `/var/run/forge-fleet/agent`, and the Supervisor is configured with
+`SharedVolumePath` and `AgentDirectoryPath` pointing at it, so the start frame names a path Pi can open rather than
+the Supervisor's own `/tmp`. The Docker recipe mirrors this: a host directory is bind-mounted at that path, so the
+probe proves the same file is reachable under the path the frame carries.
+
 ## What it does not prove
 
 - **Nothing in the Pod talks to the Control Plane.** This recipe starts no Worker, so the Supervisor's

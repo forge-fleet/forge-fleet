@@ -117,8 +117,8 @@ so a base class now would either predict the wrong shape or force Pi's mechanics
 Inside the Pi adapter, the same rule applies one level down: `PiSession` holds one session's process, event relay,
 pending replies, and one idempotent cleanup; `PiSessionRegistry` owns the live/finished tables; `PiRpcConnection` owns
 the JSONL transport and request/response correlation; `PiSessionReaper` owns stop, exit reaping, and cleanup;
-`PiSessionConfiguration`, `PiAgentDirectory`, and `PiProcessFactory` own launch validation, the credential directory,
-and child creation; `PiRpcJsonLineReader` owns framing. `PiRpcAgentRuntime` maps `IAgentRuntime` operations onto those
+`PiSessionConfiguration`, `PiAgentDirectory`, `PiLaunch`, and `PiTransportFactory` own launch validation, the credential
+directory, the launch arguments, and transport selection; `PiRpcJsonLineReader` owns framing. `PiRpcAgentRuntime` maps `IAgentRuntime` operations onto those
 collaborators and remains the only public adapter type; `PiRpcJsonLineReader` and `PiRpcRecordTooLargeException` stay
 public only because the framing tests construct them directly. The other pieces stay internal to Pi until a second
 implementation needs them. Extracting a shared process runtime before that would be speculative, and the duplication it would remove does

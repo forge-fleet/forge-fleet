@@ -10,9 +10,15 @@ namespace ForgeFleet.Supervisor;
 /// </summary>
 internal sealed class PiAgentDirectory(ILogger logger)
 {
-    public static string Create()
+    /// <summary>
+    /// Creates the session's directory. In the child-process transport it lives under the temp directory, which Pi shares
+    /// because it is a child of this process. In the bridge transport it must live on the volume both containers mount,
+    /// because Pi reads it from the other container; <paramref name="root"/> is that mount as this host sees it.
+    /// LLM-01, ADR-0045.
+    /// </summary>
+    public static string Create(string? root = null)
     {
-        var directory = Path.Combine(Path.GetTempPath(), $"forge-fleet-pi-{Guid.NewGuid():N}");
+        var directory = Path.Combine(root ?? Path.GetTempPath(), $"forge-fleet-pi-{Guid.NewGuid():N}");
         if (OperatingSystem.IsWindows())
         {
             Directory.CreateDirectory(directory);

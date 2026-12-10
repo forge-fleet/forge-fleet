@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -136,6 +137,14 @@ internal sealed class PiBridgeTransport : PiTransport
             await network.WriteAsync(Encoding.UTF8.GetBytes(frame + "\n"), cancellationToken).ConfigureAwait(false);
 
             var remainder = await ReadAcknowledgedAsync(network, requestId, cancellationToken).ConfigureAwait(false);
+            if (remainder is null)
+            {
+                // The bridge was serving another session and refused this one on accept. Disposal belongs to the caller's
+                // retry loop, which treats it like any other transient close.
+                await DisposeConnectionAsync(network, socket).ConfigureAwait(false);
+                return new StartAttempt(null);
+            }
+
             return new StartAttempt(new PiBridgeTransport(socket, network, remainder));
         }
         catch (PiRpcStartException)
@@ -155,22 +164,26 @@ internal sealed class PiBridgeTransport : PiTransport
                 $"The Pi bridge at {options.BridgeEndpoint} is not reachable; Pi was not started.",
                 exception);
         }
-        catch (Exception exception) when (exception is SocketException or IOException or OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The caller withdrew the start. That is not an adapter failure, so it propagates as the cancellation every
+            // other await in the start path produces rather than becoming `AdapterUnavailable`. SPEC §16.7.
+            await DisposeConnectionAsync(network, socket).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception exception) when (exception is SocketException or IOException)
         {
             await DisposeConnectionAsync(network, socket).ConfigureAwait(false);
 
             // A reset before any record is not a refusal: the bridge did not accept this session. It is transient while
             // a previous session is still closing, so the caller retries until the start deadline. A refused frame, by
             // contrast, arrives as a well-formed refusal and is not retried.
-            if (exception is SocketException or IOException && !cancellationToken.IsCancellationRequested)
+            if (!cancellationToken.IsCancellationRequested)
             {
                 return new StartAttempt(null);
             }
 
-            throw new PiRpcStartException(
-                RuntimeErrorCodes.AdapterUnavailable,
-                $"The Pi bridge at {options.BridgeEndpoint} did not accept the session: {exception.Message}",
-                exception);
+            throw;
         }
     }
 
@@ -227,7 +240,12 @@ internal sealed class PiBridgeTransport : PiTransport
         }
     }
 
-    private static async Task<byte[]> ReadAcknowledgedAsync(
+    /// <summary>
+    /// Reads the one-line acknowledgement. A connection that closes before it is not a refusal: the bridge refused this
+    /// session on accept because another was live, and the caller retries until the start timeout. <see langword="null"/>
+    /// is that transient close. ADR-0045.
+    /// </summary>
+    private static async Task<byte[]?> ReadAcknowledgedAsync(
         NetworkStream network,
         string requestId,
         CancellationToken cancellationToken)
@@ -240,9 +258,7 @@ internal sealed class PiBridgeTransport : PiTransport
             var read = await network.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
-                throw new PiRpcStartException(
-                    RuntimeErrorCodes.AdapterUnavailable,
-                    "The Pi bridge closed the connection before acknowledging the session.");
+                return null;
             }
 
             var newline = Array.IndexOf(buffer, (byte)'\n', 0, read);
@@ -315,20 +331,34 @@ internal sealed class PiBridgeTransport : PiTransport
         socket.Dispose();
     }
 
-    private static bool TryResolveLoopback(string? endpoint, out string host, out int port)
+    /// <summary>
+    /// Resolves the endpoint to an IPv4 loopback socket address. The transport is a plain IPv4 TCP socket and the frame
+    /// is written in clear text, so <c>https</c>, a non-IPv4 loopback (<c>[::1]</c>), and a host name are refused here
+    /// rather than accepted by a validator and then failing — or, worse, silently sent without TLS. ADR-0045.
+    /// </summary>
+    private static bool TryResolveLoopback(string? endpoint, out IPAddress host, out int port)
     {
-        host = string.Empty;
+        host = IPAddress.None;
         port = 0;
         if (string.IsNullOrWhiteSpace(endpoint)
             || !Uri.TryCreate(endpoint, UriKind.Absolute, out var parsed)
-            || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps)
-            || !parsed.IsLoopback
-            || parsed.IsDefaultPort)
+            || parsed.Scheme != Uri.UriSchemeHttp
+            || parsed.IsDefaultPort
+            || parsed.UserInfo.Length != 0
+            || parsed.Query.Length != 0
+            || parsed.Fragment.Length != 0)
         {
             return false;
         }
 
-        host = parsed.Host;
+        if (!IPAddress.TryParse(parsed.Host, out var address)
+            || address.AddressFamily != AddressFamily.InterNetwork
+            || !IPAddress.IsLoopback(address))
+        {
+            return false;
+        }
+
+        host = address;
         port = parsed.Port;
         return true;
     }

@@ -139,16 +139,16 @@ no kubeconfig, and no provider key — and every external request it makes is fi
 
 ## Core components
 
-| Component                  | Where          | Responsibility                                                                                       |
-| -------------------------- | -------------- | ---------------------------------------------------------------------------------------------------- |
-| `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                                  |
+| Component                  | Where          | Responsibility                                                                                                                   |
+| -------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                                                              |
 | `ForgeFleet.Console`       | Browser        | React operator console: project task list and task detail with run timeline, events, commands, and permission-driven steer/kill. |
-| `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.         |
-| `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, provisions the attempt namespace, pulls commands, drains and deregisters. |
-| `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                                 |
-| `ForgeFleet.Workspace.Cli` | Cluster        | Agent-facing CLI. *(stub)*                                                                           |
-| `ForgeFleet.Integrations`  | Cloud          | GitHub App JWT → short-lived, allowlisted installation tokens.                                       |
-| `ForgeFleet.Contracts`     | Shared library | Domain model, state machine, budget arithmetic, adapter interface. No I/O, no package references.    |
+| `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.                                     |
+| `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, provisions the attempt namespace, pulls commands, drains and deregisters.                             |
+| `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                                                             |
+| `ForgeFleet.Workspace.Cli` | Cluster        | Agent-facing CLI. *(stub)*                                                                                                       |
+| `ForgeFleet.Integrations`  | Cloud          | GitHub App JWT → short-lived, allowlisted installation tokens.                                                                   |
+| `ForgeFleet.Contracts`     | Shared library | Domain model, state machine, budget arithmetic, adapter interface. No I/O, no package references.                                |
 
 ## What runs today
 
@@ -156,17 +156,17 @@ This repository is a **skeleton plus the M0 proof of concept**. The specificatio
 platform; the table below is the honest snapshot, kept in sync with
 [SPEC §27](SPEC.md#27-contract-status) and [M0 evidence](docs/m0-poc.md).
 
-| Area                | State                                                                                                                                                                                                      |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                                                                   |
-| Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed.                                        |
+| Area                | State                                                                                                                                                                                                                                                                                                         |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                                                                                                                                                                      |
+| Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed.                                                                                                                                           |
 | Operator console    | **PoC** — React/TypeScript SPA: JWT sign-in from configured credentials, project task list, and task detail with run timeline, event history, command delivery status, permission-driven steer/kill, offline lease state. Served by the Control Plane image as one origin; tested with Vitest; polls the API. |
-| LLM Gateway         | **PoC** — `POST /v1/chat/completions` proxy serving JSON and `stream: true` event streams, reservations, finalization credential, usage records. Tool-call fidelity against a real provider is unverified. |
-| Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command.                             |
-| GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                           |
-| Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                                                                     |
-| Deployment          | **P1 foundation only** — Helm namespaces, Pod Security, quotas, default-deny networking, and an asserted egress chart. Nothing is deployed or verified.                                                    |
-| Workspace API / CLI | Stub.                                                                                                                                                                                                      |
+| LLM Gateway         | **PoC** — `POST /v1/chat/completions` proxy serving JSON and `stream: true` event streams, reservations, finalization credential, usage records. Tool-call fidelity against a real provider is unverified.                                                                                                    |
+| Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command.                                                                                                                                |
+| GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                                                                                                                              |
+| Images and sandbox  | **PoC** — digest-pinned multi-arch gateway image; rootless BuildKit profile with isolation assertions.                                                                                                                                                                                                        |
+| Deployment          | **P1 foundation only** — Helm namespaces, Pod Security, quotas, default-deny networking, and an asserted egress chart. Nothing is deployed or verified.                                                                                                                                                       |
+| Workspace API / CLI | Stub.                                                                                                                                                                                                                                                                                                         |
 
 What the M0 gates did and did not demonstrate is recorded in [docs/m0-poc.md](docs/m0-poc.md) — read it
 before assuming a real provider or a real GitHub installation was exercised.
@@ -292,9 +292,12 @@ The base also carries the `@forge-fleet/agent` app at `images/agent-pi/agent`: o
 process roles. The **bridge** starts Pi as its child and exposes the adapter's JSONL protocol on the Pod's
 loopback, so a sidecar Supervisor with a separate PID namespace can drive it
 ([ADR-0045](docs/adr/0045-lease-owner-and-supervisor-transport.md)); the **steering extension** is the module
-Pi loads with `-e` ([ADR-0043](docs/adr/0043-pi-immediate-steering-extension-channel.md)). The two share the
-loopback address, the environment allowlist, and the process-group reaper, and stay separate processes
-because one is Pi's parent and the other runs inside Pi.
+Pi loads with `-e` ([ADR-0043](docs/adr/0043-pi-immediate-steering-extension-channel.md)). The two are one
+package because they are one image's code with one loopback constant (`loopback.mjs`) between them, but they
+stay separate modules and separate processes: the bridge is Pi's parent and owns the start-frame allowlist and the
+process-group reaper, and the extension runs inside Pi and imports only the loopback constant. The C# `PiEnvironment`
+allowlist and the bridge's `BASE_ENVIRONMENT` are two lists of the same shape, not one shared value, because they
+govern two different processes.
 
 The **Supervisor** is a separate image, [images/supervisor](images/supervisor), and the agent images do
 not contain it. It runs as its own container beside the agent in the attempt Pod, so the untrusted agent
@@ -359,7 +362,7 @@ of these are required — there is no default endpoint or model:
 | `PI_API_KEY`                          | Provider key. Required only when generating.                                       |
 | `PI_BASE_URL`                         | OpenAI-compatible base URL. Required only when generating.                         |
 | `PI_MODEL`                            | Model id. Required only when generating.                                           |
-| `PI_CONTEXT_WINDOW`                   | Context window in tokens. Optional; unset leaves Pi's default of 128000.            |
+| `PI_CONTEXT_WINDOW`                   | Context window in tokens. Optional; unset leaves Pi's default of 128000.           |
 | `PI_MAX_OUTPUT_TOKENS`                | Maximum output tokens. Optional; unset leaves Pi's default of 16384.               |
 | `PI_PROVIDER_ID`                      | Provider id written into the generated `models.json`. Defaults to `forge-fleet`.   |
 | `PI_CODING_AGENT_DIR`                 | Use this config directory instead of generating one.                               |
@@ -454,17 +457,17 @@ tests/unit/                    xUnit suites, one per host project
 
 ## Documentation map
 
-| Start here                                                                                       | For                                                                         |
-| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| [SPEC.md](SPEC.md)                                                                               | Every requirement, invariant, and contract. **Authoritative.**              |
-| [docs/adr](docs/adr/README.md)                                                                   | Why the code is shaped this way, decision by decision.                      |
-| [docs/dev-setup.md](docs/dev-setup.md)                                                           | Building, running, and configuring each host locally.                       |
-| [docs/m0-poc.md](docs/m0-poc.md)                                                                 | What the PoC actually proved, and what it did not.                          |
-| [docs/architecture/component-map.md](docs/architecture/component-map.md)                        | What runs where, how each arrow authenticates, and what is built versus designed. |
-| [docs/security/threat-model.md](docs/security/threat-model.md)                                   | Threat model, trust boundaries, and which controls are still design only.   |
-| [docs/egress-profiles.md](docs/egress-profiles.md)                                               | How outbound access is catalogued and enforced.                             |
-| [docs/architecture/infrastructure-management.md](docs/architecture/infrastructure-management.md) | Cluster installation, GitOps, and ownership.                                |
-| [AGENTS.md](AGENTS.md)                                                                           | How work is done here: build gate, non-negotiable rules, design principles. |
+| Start here                                                                                       | For                                                                               |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| [SPEC.md](SPEC.md)                                                                               | Every requirement, invariant, and contract. **Authoritative.**                    |
+| [docs/adr](docs/adr/README.md)                                                                   | Why the code is shaped this way, decision by decision.                            |
+| [docs/dev-setup.md](docs/dev-setup.md)                                                           | Building, running, and configuring each host locally.                             |
+| [docs/m0-poc.md](docs/m0-poc.md)                                                                 | What the PoC actually proved, and what it did not.                                |
+| [docs/architecture/component-map.md](docs/architecture/component-map.md)                         | What runs where, how each arrow authenticates, and what is built versus designed. |
+| [docs/security/threat-model.md](docs/security/threat-model.md)                                   | Threat model, trust boundaries, and which controls are still design only.         |
+| [docs/egress-profiles.md](docs/egress-profiles.md)                                               | How outbound access is catalogued and enforced.                                   |
+| [docs/architecture/infrastructure-management.md](docs/architecture/infrastructure-management.md) | Cluster installation, GitOps, and ownership.                                      |
+| [AGENTS.md](AGENTS.md)                                                                           | How work is done here: build gate, non-negotiable rules, design principles.       |
 
 ## Roadmap
 

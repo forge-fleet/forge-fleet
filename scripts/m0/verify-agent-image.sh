@@ -535,16 +535,19 @@ if $bridge_up; then
 else
     fail "the bridge did not begin listening: $(docker logs forgefleet-bridge-verify 2>&1 | tr '\n' ';')"
 fi
+# Probe the bridge container's routable address, not 127.0.0.1: from another network namespace loopback is that
+# container's own loopback and refuses for a 0.0.0.0 bind too, so it proves nothing. A wildcard bind answers here.
+bridge_address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' forgefleet-bridge-verify 2>/dev/null)"
 outside="$(docker run --rm --entrypoint node "$image_pi" -e "
     const net = require('node:net');
-    const socket = net.connect($bridge_port, '127.0.0.1');
+    const socket = net.connect($bridge_port, '$bridge_address');
     socket.on('connect', () => { console.log('reachable'); socket.destroy(); process.exit(1); });
     socket.on('error', () => { console.log('unreachable'); process.exit(0); });
 " 2>/dev/null || true)"
-if [[ "$outside" == "unreachable" ]]; then
-    pass "a container outside the Pod's network namespace cannot reach the bridge"
+if [[ -n "$bridge_address" && "$outside" == "unreachable" ]]; then
+    pass "a container outside the Pod's network namespace cannot reach ${bridge_address}:${bridge_port}"
 else
-    fail "the bridge answered from another network namespace, so it is not loopback-bound"
+    fail "the bridge answered on ${bridge_address:-<no address>}:${bridge_port} from another namespace, so it is not loopback-bound"
 fi
 docker rm -f forgefleet-bridge-verify >/dev/null 2>&1 || true
 

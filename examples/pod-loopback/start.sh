@@ -26,6 +26,7 @@ image=forgefleet/agent-pi:local
 agent=forge-fleet-bridge-example
 port="${BRIDGE_PORT:-43124}"
 mode="${1:-up}"
+state="${STATE_DIR:-$repo_root/artifacts/pod-loopback-agent}"
 
 build() {
     echo "== building $image"
@@ -34,11 +35,16 @@ build() {
 
 start_bridge() {
     docker rm -f "$agent" >/dev/null 2>&1 || true
+    # The attempt state the Supervisor writes is on a volume both containers mount. Here that volume is a host directory
+    # bind-mounted at the same path in the bridge container, so the path the probe names resolves to the file the
+    # Supervisor wrote — the same contract the Pod's two mounts give. ADR-0045.
+    rm -rf "$state" && mkdir -m 0700 "$state"
     # The bridge entrypoint bypasses the image's default entrypoint: that one prepares Pi for a model call, and this
     # recipe proves the transport, not the model. The bridge starts Pi itself, so it must be the container's process.
     docker run -d --name "$agent" \
         -e "FORGEFLEET_BRIDGE_PORT=$port" \
         -e FORGEFLEET_BRIDGE_SHUTDOWN_GRACE_MS=1000 \
+        -v "$state:/var/run/forge-fleet/agent" \
         --entrypoint /usr/local/bin/forge-fleet-agent \
         "$image" bridge >/dev/null
 
@@ -54,6 +60,7 @@ start_bridge() {
 }
 
 probe() {
+    mkdir -p "$state"
     # A second container in the same network namespace. The probe sends the start frame the adapter sends and reads the
     # reply the real `pi` in the image produces, so a pass means the bridge started Pi and relayed its records.
     docker run --rm --network "container:$agent" \
@@ -62,13 +69,22 @@ probe() {
 }
 
 negative() {
-    # A container with its own network namespace is what any Pod other than this one looks like. It must not answer on
-    # the bridge's loopback port, and the address the bridge reports must be 127.0.0.1 rather than 0.0.0.0.
+    # A container with its own network namespace is what any Pod other than this one looks like, and a wildcard bind
+    # would answer on its own eth0 address. Probing 127.0.0.1 there proves only that loopback is per-namespace: it
+    # refuses for a 0.0.0.0 bind too. So this dials the bridge container's routable address instead, which is reachable
+    # only if the listener is not loopback-bound. ADR-0045.
+    local address
+    address="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$agent" 2>/dev/null)"
+    if [[ -z "$address" ]]; then
+        echo "could not read the bridge container's address" >&2
+        return 1
+    fi
+
     docker run --rm --entrypoint node "$image" -e "
         const net = require('node:net');
-        const socket = net.connect($port, '127.0.0.1');
-        socket.on('connect', () => { console.log('REACHABLE'); socket.destroy(); process.exit(1); });
-        socket.on('error', (error) => { console.log('unreachable: ' + error.code); process.exit(0); });
+        const socket = net.connect($port, '$address');
+        socket.on('connect', () => { console.log('REACHABLE on $address'); socket.destroy(); process.exit(1); });
+        socket.on('error', (error) => { console.log('unreachable on $address: ' + error.code); process.exit(0); });
     "
 }
 
@@ -94,6 +110,7 @@ case "$mode" in
         ;;
     delete)
         docker rm -f "$agent" >/dev/null
+        rm -rf "$state"
         ;;
     up)
         build

@@ -14,6 +14,9 @@ namespace ForgeFleet.Supervisor.Tests;
 /// </summary>
 public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<BridgeFixture>
 {
+    // One instance: CA1861 objects to a fresh constant array at each call site, and the frame does not mutate it.
+    private static readonly string[] ShellArguments = ["-c", "exit 0"];
+
     [Fact]
     public async Task TheBridgeListensOnLiteralLoopback_AndNotOnAWildcardAddress()
     {
@@ -46,6 +49,72 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
     }
 
     [Fact]
+    public async Task AStartedSession_WritesTheAttemptFile_WhereTheFrameSaidPgWouldFindIt()
+    {
+        // The Supervisor writes models.json under its own mount of the shared volume; the frame names the path the agent
+        // container sees. Here both are the same directory, so the assertion is that the frame named a path the process
+        // that reads it can open, with the file already there — the property that was wrong when the frame carried the
+        // Supervisor's temp directory. ADR-0045.
+        var shared = SharedTemp();
+        using var pi = new FakePiExecutable();
+        var options = new SupervisorRuntimeOptions
+        {
+            Adapter = SupervisorRuntimeOptions.PiAdapter,
+            Transport = SupervisorRuntimeOptions.TransportBridge,
+            BridgeEndpoint = Endpoint(),
+            Executable = pi.ExecutablePath,
+            SharedVolumePath = shared,
+            AgentDirectoryPath = shared,
+            WorkspacePath = pi.Workspace,
+            GatewayBaseUrl = "http://gateway.test/v1",
+            Model = "test-model",
+            StartTimeout = TimeSpan.FromSeconds(5),
+        };
+        var runtime = new PiRpcAgentRuntime(options, NullLogger<PiRpcAgentRuntime>.Instance);
+
+        RuntimeSession session;
+        try
+        {
+            session = await runtime.StartAsync(
+                new AgentTask
+                {
+                    RunId = 1,
+                    TaskId = 2,
+                    AttemptId = "attempt-1",
+                    RequirementsRevision = 1,
+                    RepositoryUrl = "https://example.invalid/repository.git",
+                    Branch = "task/124",
+                    Instruction = "do the work",
+                    AttemptToken = "attempt-token",
+                    WorkspacePath = pi.Workspace,
+                },
+                CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException(
+                $"start failed: {exception.Message}. bridge log:\n{Bridge().ErrorText()}",
+                exception);
+        }
+
+        try
+        {
+            // Pi recorded the directory the frame named. That path is under the shared volume, and it holds the
+            // credential file the Supervisor wrote — the two mounts name the same directory.
+            var named = pi.AgentDirectory();
+            Assert.StartsWith(shared, named, StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(named, "models.json")));
+
+            // The token reached that file, and only there.
+            Assert.Contains("attempt-token", pi.ModelsJson(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task AStartFrameThatNamesACredentialVariable_IsRefused_AndPiIsNotStarted()
     {
         // The frame carries per-session paths, never the attempt token. A frame that tries to pass a credential by
@@ -56,7 +125,7 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
             id = "credential-frame",
             type = "start",
             executable = "/bin/sh",
-            arguments = new[] { "-c", "exit 0" },
+            arguments = ShellArguments,
             workingDirectory = Path.GetTempPath(),
             environment = new Dictionary<string, string>
             {
@@ -73,31 +142,31 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
     [Fact]
     public async Task AStartFrameWithNoWorkingDirectory_IsRefused()
     {
-        var refusal = await RawStartAsync(Endpoint(), new
+        var (_, Success, Error, _) = await RawStartAsync(Endpoint(), new
         {
             id = "no-workspace",
             type = "start",
             executable = "/bin/sh",
-            arguments = new[] { "-c", "exit 0" },
+            arguments = ShellArguments,
             environment = new Dictionary<string, string>(),
         });
 
-        Assert.False(refusal.Success);
-        Assert.Contains("working directory", refusal.Error, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Success);
+        Assert.Contains("working directory", Error, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public async Task AStartFrameThatIsNotTheFirstRecord_IsRefused()
     {
-        var refusal = await RawStartAsync(Endpoint(), new
+        var (_, Success, Error, _) = await RawStartAsync(Endpoint(), new
         {
             id = "not-a-start",
             type = "prompt",
             arguments = Array.Empty<string>(),
         });
 
-        Assert.False(refusal.Success);
-        Assert.Contains("start frame", refusal.Error, StringComparison.Ordinal);
+        Assert.False(Success);
+        Assert.Contains("start frame", Error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -111,6 +180,8 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
                 Adapter = SupervisorRuntimeOptions.PiAdapter,
                 Transport = SupervisorRuntimeOptions.TransportBridge,
                 BridgeEndpoint = $"http://127.0.0.1:{BridgeProcess.FreePort()}",
+                SharedVolumePath = SharedTemp(),
+                AgentDirectoryPath = Path.GetTempPath(),
                 WorkspacePath = Path.GetTempPath(),
                 GatewayBaseUrl = "http://gateway.test/v1",
                 Model = "test-model",
@@ -146,6 +217,8 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
                 Adapter = SupervisorRuntimeOptions.PiAdapter,
                 Transport = SupervisorRuntimeOptions.TransportBridge,
                 BridgeEndpoint = "http://10.0.0.1:43124",
+                SharedVolumePath = SharedTemp(),
+                AgentDirectoryPath = Path.GetTempPath(),
                 WorkspacePath = Path.GetTempPath(),
                 GatewayBaseUrl = "http://gateway.test/v1",
                 Model = "test-model",
@@ -189,7 +262,7 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
             id = "probe",
             type = "start",
             executable = "/bin/sh",
-            arguments = new[] { "-c", "exit 0" },
+            arguments = ShellArguments,
             workingDirectory = Path.GetTempPath(),
             environment = new Dictionary<string, string>(),
         });
@@ -242,6 +315,13 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
             Assert.NotEqual(0, read);
             await buffer.WriteAsync(chunk.AsMemory(0, read), deadline.Token).ConfigureAwait(false);
         }
+    }
+
+    private static string SharedTemp()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"forge-fleet-shared-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(path);
+        return path;
     }
 
     private static IPAddress? LocalNonLoopbackAddress()

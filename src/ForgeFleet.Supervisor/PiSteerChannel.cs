@@ -70,7 +70,12 @@ internal sealed class PiSteerChannel
         // A missing package is not a channel: Pi would not load it, but the adapter would still export the port and
         // key-file path and probe whatever loopback listener happens to answer. Leave the session queue-only before a
         // key file exists. SPEC §16.3, ADR-0043.
-        if (!PiExtensionPackage.Exists(options.Steering.ExtensionPath))
+        //
+        // Over the bridge the extension is Pi's, in the agent container: this host's filesystem has no such path, so
+        // checking it here would always be false and steering could never be enabled. The `-e` path is resolved when Pi
+        // starts, and a package that is absent there makes Pi refuse the start rather than leaving the session silently
+        // queue-only. ADR-0045.
+        if (!options.UsesBridge && !PiExtensionPackage.Exists(options.Steering.ExtensionPath))
         {
             logger.LogWarning(
                 "Supervisor:Runtime:Steering is enabled but its extension package is missing; immediate steering stays unavailable for this session.");

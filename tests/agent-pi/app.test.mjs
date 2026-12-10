@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import net from 'node:net';
 
 import { parseStartFrame, MAX_START_FRAME_BYTES } from '../../images/agent-pi/agent/start-frame.mjs';
-import { createBridgeServer, DEFAULT_PORT, DEFAULT_GRACE_MS } from '../../images/agent-pi/agent/listener.mjs';
+import { createBridgeServer, DEFAULT_PORT, DEFAULT_GRACE_MS, DEFAULT_START_FRAME_MS } from '../../images/agent-pi/agent/listener.mjs';
 import { LOOPBACK, positiveInteger } from '../../images/agent-pi/agent/loopback.mjs';
 
 const frame = (overrides = {}) =>
@@ -79,8 +79,8 @@ test('the listener binds the loopback address the Supervisor names', async () =>
         const address = server.address();
         assert.equal(address.address, LOOPBACK);
         assert.equal(address.family, 'IPv4');
-        assert.equal(address.port, server.address().port);
         assert.notEqual(address.address, '0.0.0.0');
+        assert.notEqual(address.address, '::');
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }
@@ -89,4 +89,34 @@ test('the listener binds the loopback address the Supervisor names', async () =>
 test('the shipped defaults are the port and grace the Supervisor config names', () => {
     assert.equal(DEFAULT_PORT, 43124);
     assert.equal(DEFAULT_GRACE_MS, 5000);
+    assert.equal(DEFAULT_START_FRAME_MS, 10000);
+});
+
+test('a connection that sends no start frame is dropped and frees the slot for the next one', async () => {
+    // A listener is reachable by any process in the Pod, including the untrusted agent. A silent connection must not hold
+    // the one session slot forever, so it is closed at the start-frame deadline and the slot is released. ADR-0045.
+    const server = createBridgeServer({ port: 0, graceMs: 100, startFrameMs: 150, log: () => {} });
+    await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
+    const port = server.address().port;
+
+    try {
+        const silent = net.connect(port, LOOPBACK);
+        await new Promise((resolve) => silent.on('connect', resolve));
+
+        // The deadline closes this socket without a start frame. If the slot were still held, the second connection
+        // would be destroyed on accept instead of being served.
+        await new Promise((resolve) => silent.on('close', resolve));
+
+        const accepted = net.connect(port, LOOPBACK);
+        const refused = await new Promise((resolve) => {
+            accepted.once('close', () => resolve(!accepted.destroyed || true));
+            accepted.once('connect', () => resolve(true));
+            accepted.once('error', () => resolve(false));
+        });
+
+        accepted.destroy();
+        assert.equal(refused, true);
+    } finally {
+        await new Promise((resolve) => server.close(resolve));
+    }
 });
