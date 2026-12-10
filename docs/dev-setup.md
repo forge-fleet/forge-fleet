@@ -21,7 +21,7 @@ make dev-stack           # start; prints the console URL and the operator's sign
 make dev-stack-status    # each process, and whether it answers
 make dev-stack-restart   # stop and start; state survives (see below)
 make dev-stack-down      # stop the three hosts; PostgreSQL is left running
-make dev-stack-reset     # destructive: stop and delete the volume and .dev/
+make dev-stack-reset CONFIRM=yes   # destructive: stop and delete the volume and .dev/
 ```
 
 Every port is bound to `127.0.0.1`: Control Plane `5031`, LLM Gateway `5249`, Console `5173`, PostgreSQL `54318`.
@@ -58,8 +58,9 @@ make users-list                                   # username, actor, project, ca
 # A new operator and the project it owns, together. The first-run path; safe to re-run.
 make users-provision USERNAME=alice
 
-# A second operator inside a project that already exists and that this actor owns.
-make users-create USERNAME=alice ACTOR_ID=alice PROJECT_ID=1 CAPABILITIES="steer tasks"
+# A second operator inside a project that already exists and that this actor owns. The project id is the one the
+# actor owns: on a fresh stack project 1 belongs to local-operator, and `users-provision` gave alice a different id.
+make users-create USERNAME=bob ACTOR_ID=alice PROJECT_ID=<alice's project id> CAPABILITIES="steer tasks"
 
 make users-delete USERNAME=alice
 ```
@@ -73,8 +74,9 @@ chosen password off the command line; a generated one is printed once. The capab
 the password with its own `PasswordHasher`; no command prints a stored password, because none is stored.
 
 Sign-in is rate-limited per client address (ten a minute) and an account locks after sixteen wrong passwords. An
-install behind a proxy needs forwarded headers so the limiter sees the caller, and may tune
-`ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`.
+install behind a proxy needs forwarded headers so the limiter sees the caller, and that pair is only safe with
+`KnownProxies`/`KnownNetworks` set to the proxy: a broad trust lets a caller spoof `X-Forwarded-For` and skip the
+limiter. It may also tune `ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`.
 
 If `make dev-stack` reports that the PostgreSQL volume predates the generated password, the volume was created before
 this change and still holds the old role password; `make dev-stack-reset CONFIRM=yes` is the fix.
@@ -118,8 +120,11 @@ list:
 umask 077
 jar=$(mktemp)
 body=$(mktemp)
-read -r -p 'operator password: ' password
-printf '{"username":"local-operator","password":"%s"}' "$password" >"$body"
+read -r -s -p 'operator password: ' password
+echo
+# jq builds the body, so a password containing a quote or a backslash cannot break the JSON.
+jq -n --arg user local-operator --arg password "$password" \
+  '{username: $user, password: $password}' >"$body"
 curl -s -c "$jar" -X POST http://127.0.0.1:5173/v1/auth/login \
   -H 'Content-Type: application/json' --data-binary "@$body"
 rm -f "$body"
@@ -130,7 +135,12 @@ curl -s -b "$jar" http://127.0.0.1:5173/v1/auth/me
 
 curl -s -b "$jar" http://127.0.0.1:5173/v1/projects/1/tasks
 # {"nextTaskId":null,"hasMore":false,"tasks":[]}
+
+rm -f "$jar"   # the jar holds the session cookie
 ```
+
+`jq` is used for the body so any password is encoded correctly; `jq` is also a dependency of the stack's own tooling
+checks elsewhere in this guide.
 
 A script or `curl` that would rather not keep a cookie can send a bearer token instead, minted with
 `dotnet user-jwts` as [the Database section](#database) describes: `-H "Authorization: Bearer <token>"`.
@@ -147,6 +157,11 @@ local-operator	actor=local-operator	project=1	capabilities=steer checkpoint budg
 ```
 
 ## Per-host procedure
+
+> **Single-user only.** The per-host path below uses the compose file's `forgefleet` database password, which is in the
+> repository. That is acceptable on one developer's own machine and on nothing else: the database now holds the console
+> users, so anyone who can reach it can write an operator. `make dev-stack` generates a password instead and is the
+> path to use anywhere the machine is shared.
 
 The rest of this page is the same four components started by hand, one terminal each. It remains the path for
 debugging a single host outside the stack, and for the Worker and Supervisor, which the stack does not start. A host

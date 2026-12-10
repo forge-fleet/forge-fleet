@@ -108,6 +108,24 @@ public sealed class UserStoreTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Sixteen_failures_lock_the_account_and_the_right_password_is_then_refused()
+    {
+        // CheckPasswordAsync alone counts nothing, so before this the Identity lockout columns were dead and a guess
+        // could run forever. The store counts each failure and honours the lock; the HTTP limiter keeps a burst from
+        // reaching sixteen inside one window, which is why this is asserted here rather than through the endpoint.
+        // ADR-0047.
+        var store = await StoreAsync();
+        await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        for (var attempt = 0; attempt < 16; attempt++)
+        {
+            Assert.Null(await store.AuthenticateAsync("alice", "wrong-test-password", CancellationToken.None));
+        }
+
+        Assert.Null(await store.AuthenticateAsync("alice", "a-real-test-password", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Delete_removes_the_user_and_is_false_for_an_unknown_name()
     {
         var store = await StoreAsync();

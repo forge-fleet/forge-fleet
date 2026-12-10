@@ -137,7 +137,11 @@ DEV_PASSWORD_FILE ?= $(ROOT)/.dev/postgres-password
 # The documented default when no stack has run: the throwaway password a bare `docker compose up -d` uses.
 DEV_PASSWORD ?= $(if $(wildcard $(DEV_PASSWORD_FILE)),$(shell cat $(DEV_PASSWORD_FILE)),forgefleet)
 DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefleet;Password=$(DEV_PASSWORD)
-DEV_ENV := env DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
+# FORGEFLEET_DEV_STACK=1 is what the host's settings loader reads to skip appsettings.local.json. Without it, a
+# developer's per-host file wins over DEV_CONNECTION and `make users-provision` writes a user into a different database
+# than the stack reads — which reopens the known-credential path this branch closes. The stack script exports the same
+# marker for its own CLI calls. ADR-0046, ADR-0047.
+DEV_ENV := env FORGEFLEET_DEV_STACK=1 DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
 # --no-launch-profile: the command needs no launch profile, and `dotnet run` otherwise prints "Using launch settings
 # from …" before the table.
 DEV_USERS := $(DEV_ENV) dotnet run --project $(ROOT)/src/ForgeFleet.ControlPlane --no-launch-profile -- users

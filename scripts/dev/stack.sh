@@ -208,9 +208,13 @@ start_postgres() {
       # Postgres only applies POSTGRES_PASSWORD when it creates the data directory. A volume from before this stack
       # generated one still has the old role password, and then every CLI call fails to authenticate. Say so here, where
       # the fix is obvious, instead of leaving it to the first command that connects.
+      #
+      # The probe must be a TCP connection. On the Unix socket the image's pg_hba.conf trusts `local all all`, so
+      # `PGPASSWORD` is never consulted and a wrong password would pass; only the `host ... scram-sha-256` line that the
+      # entrypoint appends applies to TCP. 127.0.0.1 inside the container is that TCP path.
       if ! PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" \
         docker compose -f "$REPO_ROOT/docker-compose.yml" exec -T -e PGPASSWORD \
-          postgres psql -U forgefleet -d forgefleet -tAc 'select 1' >/dev/null 2>&1; then
+          postgres psql -h 127.0.0.1 -U forgefleet -d forgefleet -tAc 'select 1' >/dev/null 2>&1; then
         fail "The PostgreSQL volume predates this stack's generated password; run 'make dev-stack-reset CONFIRM=yes'."
       fi
       log "postgres ready on 127.0.0.1:$POSTGRES_PORT"

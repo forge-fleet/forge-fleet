@@ -1,10 +1,8 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ForgeFleet.ControlPlane.Auth;
-using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -18,8 +16,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// store against PostgreSQL. ADR-0003, ADR-0047.
 /// </summary>
 [Collection(ConsoleAuthCollection.Name)]
-public sealed class LoginEndpointTests(PostgresFixture fixture)
-    : IClassFixture<PostgresFixture>, IAsyncLifetime
+public sealed class LoginEndpointTests(PostgresFixture fixture) : IAsyncLifetime
 {
     private const string Username = "local-operator";
     private const string Password = "correct-horse-battery-staple";
@@ -45,7 +42,8 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
     private Dictionary<string, string?> Settings(
         bool enabled = true,
         IReadOnlyList<string>? capabilities = null,
-        int? rateLimitPermitLimit = null)
+        int? rateLimitPermitLimit = null,
+        string? rateLimitWindow = null)
     {
         var granted = capabilities ?? ["steer", "tasks"];
         var settings = new Dictionary<string, string?>
@@ -75,6 +73,11 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
                 settings["ControlPlane:Auth:RateLimitPermitLimit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
             }
 
+            if (rateLimitWindow is { } window)
+            {
+                settings["ControlPlane:Auth:RateLimitWindow"] = window;
+            }
+
             settings["Authentication:Schemes:Bearer:SigningKeys:0:Issuer"] = Issuer;
             settings["Authentication:Schemes:Bearer:SigningKeys:0:Value"] = SigningSecret;
         }
@@ -88,10 +91,11 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
         IReadOnlyList<string>? capabilities = null,
         bool useRealJwtBearer = false,
         Audit.IAuthorizationAudit? authorizationAudit = null,
-        int? rateLimitPermitLimit = null) =>
+        int? rateLimitPermitLimit = null,
+        string? rateLimitWindow = null) =>
         new(
             fixture.ConnectionString,
-            extraSettings: Settings(enabled, capabilities, rateLimitPermitLimit),
+            extraSettings: Settings(enabled, capabilities, rateLimitPermitLimit, rateLimitWindow),
             scoping: ProjectScopingOptions.NoClaim,
             environment: environment,
             useRealJwtBearer: useRealJwtBearer,
@@ -100,14 +104,15 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
     /// <summary>The JWT the login cookie carries, read from the response the way a browser would store it.</summary>
     private static string SessionToken(HttpResponseMessage response)
     {
-        var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"), header =>
+        var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"), static header =>
             header.StartsWith(OperatorCookieAuthentication.CookieName, StringComparison.Ordinal));
 
-        // HttpOnly is the point: the cookie is not script-readable, and SameSite=Lax is the cross-site defense. Secure
-        // follows the request scheme, and this client speaks http, so it is asserted where it is set: over https.
+        // HttpOnly is the point: the cookie is not script-readable. SameSite=Lax is the cross-site defense, and Secure is
+        // unconditional — safe on the http loopback because a browser waives the https requirement for 127.0.0.1.
         // ADR-0048.
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
 
         var value = cookie[(cookie.IndexOf('=', StringComparison.Ordinal) + 1)..];
         return value[..value.IndexOf(';', StringComparison.Ordinal)];
@@ -283,29 +288,29 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task The_account_locks_after_the_configured_failures_even_with_the_right_password()
+    public async Task The_limiter_refuses_the_attempt_that_would_have_locked_the_account()
     {
-        // Identity's AccessFailedCount and LockoutEnd were dead columns before this: CheckPasswordAsync alone counts
-        // nothing, so a guess could run forever. Sixteen wrong passwords lock the user; the threshold is above the
-        // limiter's ten-a-minute budget so one caller cannot lock an account inside one window. This test raises the
-        // budget so it can reach sixteen, because it is asserting the lock, not the limiter — the limiter has its own
-        // test above. The right password is then refused until the lock expires. ADR-0047.
-        using var factory = Factory(rateLimitPermitLimit: 100);
+        // The lockout threshold is the permit limit plus six, so inside one window the limiter always refuses before the
+        // lock can be reached: the lock is the slow-guess control, and the limiter is what keeps a burst from turning it
+        // into a denial of service. This asserts that invariant over HTTP. The lock itself, which needs failures across
+        // windows to reach, is asserted against the store in UserStoreTests. ADR-0047.
+        const int permitLimit = 5;
+        using var factory = Factory(rateLimitPermitLimit: permitLimit);
         using var client = factory.CreateClient();
 
-        for (var attempt = 0; attempt < 16; attempt++)
+        var statuses = new List<HttpStatusCode>();
+        for (var attempt = 0; attempt < permitLimit + 6; attempt++)
         {
-            var wrong = await client.PostAsync(
+            var response = await client.PostAsync(
                 "/v1/auth/login",
                 Json(new { username = Username, password = "wrong-test-password" }));
-            Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+            statuses.Add(response.StatusCode);
         }
 
-        var locked = await client.PostAsync(
-            "/v1/auth/login",
-            Json(new { username = Username, password = Password }));
-
-        Assert.Equal(HttpStatusCode.Unauthorized, locked.StatusCode);
+        // The first permits are the ordinary 401, and the attempt after the budget is refused rather than counted
+        // toward the lock.
+        Assert.All(statuses.Take(permitLimit), status => Assert.Equal(HttpStatusCode.Unauthorized, status));
+        Assert.Equal(HttpStatusCode.TooManyRequests, statuses[permitLimit]);
     }
 
     [Fact]
