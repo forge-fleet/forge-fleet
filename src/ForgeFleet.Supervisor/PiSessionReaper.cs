@@ -104,7 +104,7 @@ internal sealed class PiSessionReaper(
         // retain only a bounded history of ids. A process handle is disposed by the cleanup, so neither the table nor
         // the handle grows with each exit.
         var cleanup = session.RunCleanupAsync(() => CleanupAsync(session, reason));
-        registry.RemoveIfCurrentAndRemember(session, cleanup);
+        var published = registry.RemoveIfCurrentAndRemember(session, cleanup);
 
         try
         {
@@ -118,8 +118,12 @@ internal sealed class PiSessionReaper(
         {
             // The first snapshot was published before cleanup so status never sees the id as unknown mid-exit.
             // Refresh it after the pumps stop; records drained in that window belong in the tail, not only in the
-            // channel that is about to be released.
-            registry.RememberFinished(session.Id, cleanup, session.SnapshotRetainedEvents());
+            // channel that is about to be released. A session that never reached registry.Add (a failed start whose
+            // child exits during the handshake) must not consume a finished-history slot for an id no caller saw.
+            if (published)
+            {
+                registry.RememberFinished(session.Id, cleanup, session.SnapshotRetainedEvents());
+            }
         }
     }
 
