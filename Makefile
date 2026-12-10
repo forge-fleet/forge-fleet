@@ -12,7 +12,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
         k8s-status k8s-pods k8s-events k8s-ready doctor \
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
         egress-chart-check gateway-chart-check crds catalog-check crd-schema crd-schema-check \
-        frontmatter-check agent-image-check
+        frontmatter-check agent-image-check supervisor-image-check
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -77,11 +77,17 @@ crd-schema:
 crd-schema-check:
 	./scripts/local/render-crd-schema.py --check
 
-# Build the agent base and both flavours, then assert their claims: pinned Pi version, non-root, no
-# credential or provider reference (with a negative control), private or supplied config, an
-# unwritable entrypoint, and a workspace reused rather than re-cloned. Docker only; no registry.
+# Build the Supervisor, the agent base, and both flavours, then assert their claims: pinned Pi version,
+# non-root, no credential or provider reference (with a negative control), private or supplied config, an
+# unwritable entrypoint, a workspace reused rather than re-cloned, and a Supervisor installed from its own
+# image rather than compiled into an agent layer. Docker only; no registry.
 agent-image-check:
 	./scripts/m0/verify-agent-image.sh
+
+# Build the Supervisor image and assert its claims: non-root, no credential (with a negative control), the shipped
+# settings select Pi, and a Control Plane it cannot reach makes it fail closed. Docker only; no registry.
+supervisor-image-check:
+	./scripts/m0/verify-supervisor-image.sh
 
 # Parse every agent and skill frontmatter block. The same command runs in ci.yml before restore:
 # an unquoted `: ` in a description is a YAML error that otherwise only shows up as a skill that

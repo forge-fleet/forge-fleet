@@ -28,6 +28,8 @@ images=(
   "images/gateway/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
   "images/gateway/Dockerfile|mcr.microsoft.com/dotnet/aspnet|11.0"
   "images/agent-pi/Dockerfile|node|24-bookworm-slim"
+  "images/supervisor/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
+  "images/supervisor/Dockerfile|mcr.microsoft.com/dotnet/runtime-deps|11.0"
   "images/agent-pi-dotnet/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
   "images/agent-pi-java/Dockerfile|docker.io/library/eclipse-temurin|25-jdk-jammy"
 )

@@ -1,3 +1,4 @@
+using System.Text;
 using ForgeFleet.ControlPlaneClients;
 
 namespace ForgeFleet.Supervisor;
@@ -20,7 +21,17 @@ public static class SupervisorControlPlaneOptions
     {
         ArgumentNullException.ThrowIfNull(configuration);
 
-        return configuration.GetSection(SectionName).Get<WorkerControlPlaneOptions>()
+        var options = configuration.GetSection(SectionName).Get<WorkerControlPlaneOptions>()
             ?? new WorkerControlPlaneOptions();
+
+        // A token file wins over an environment variable: it is the path the image documents, and a caller that sets
+        // both is asking for the file. A path that does not exist throws here rather than starting with no credential,
+        // because a Supervisor that cannot authenticate must not start (SPEC §19 LC-09).
+        if (!string.IsNullOrWhiteSpace(options.TokenFile))
+        {
+            options.Token = File.ReadAllText(options.TokenFile, Encoding.UTF8).Trim();
+        }
+
+        return options;
     }
 }

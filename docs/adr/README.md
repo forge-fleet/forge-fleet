@@ -54,6 +54,7 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0041](0041-pi-rpc-runtime-adapter.md)                     | The Pi RPC adapter is the first real runtime, with a per-session Gateway credential            | Accepted (PoC), superseded in part by 0043                             |
 | [0042](0042-event-retention-by-run-age.md)                  | Event retention prunes terminal runs by age and records what expired                         | Accepted (PoC)                                                         |
 | [0043](0043-pi-immediate-steering-extension-channel.md)     | Immediate steering reaches a live Pi session through a pinned extension channel              | Accepted (PoC, deployment evidence pending)                            |
+| [0044](0044-supervisor-is-a-separate-image.md)             | The Supervisor is its own image, run beside the agent                                        | Accepted (PoC)                                                         |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

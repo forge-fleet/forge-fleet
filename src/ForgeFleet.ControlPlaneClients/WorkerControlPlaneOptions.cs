@@ -25,6 +25,14 @@ public sealed class WorkerControlPlaneOptions
     /// <summary>Bearer token presented to the Control Plane. Development only; see the remarks. Never logged.</summary>
     public string? Token { get; set; }
 
+    /// <summary>
+    /// A file whose contents are the bearer token, read once at startup and assigned to <see cref="Token"/>. A mounted
+    /// Kubernetes Secret projected as a file is the supported way to hand the Supervisor its credential: unlike an
+    /// environment variable, it is not visible in <c>/proc/&lt;pid&gt;/environ</c>, cannot be inherited by a child, and
+    /// appears in no <c>docker inspect</c> output. Left unset, <see cref="Token"/> is used as given. SPEC §17 SEC-06.
+    /// </summary>
+    public string? TokenFile { get; set; }
+
     /// <summary>How often to ask for work when the queue is empty.</summary>
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(10);
 

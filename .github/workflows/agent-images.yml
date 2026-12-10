@@ -11,6 +11,9 @@ name: Agent images
 #
 # Rebuild only what changed. `dorny/paths-filter` decides which images a change actually affects:
 #
+#   supervisor changed (images/supervisor/** or the Supervisor source) -> rebuild supervisor,
+#                                                           then base and both flavours, because they
+#                                                           install the binary it publishes
 #   base changed (images/agent-pi/** or the entrypoint)  -> rebuild base, then dotnet and java,
 #                                                           because both FROM it
 #   only images/agent-pi-dotnet/** changed               -> rebuild dotnet only
@@ -31,6 +34,14 @@ on:
       - images/agent-pi/**
       - images/agent-pi-dotnet/**
       - images/agent-pi-java/**
+      - images/supervisor/**
+      - src/ForgeFleet.Supervisor/**
+      - src/ForgeFleet.ControlPlaneClients/**
+      - src/ForgeFleet.Contracts/**
+      - src/Shared/**
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
       - scripts/m0/verify-agent-image.sh
       - .github/workflows/agent-images.yml
   push:
@@ -39,6 +50,14 @@ on:
       - images/agent-pi/**
       - images/agent-pi-dotnet/**
       - images/agent-pi-java/**
+      - images/supervisor/**
+      - src/ForgeFleet.Supervisor/**
+      - src/ForgeFleet.ControlPlaneClients/**
+      - src/ForgeFleet.Contracts/**
+      - src/Shared/**
+      - Directory.Build.props
+      - Directory.Packages.props
+      - global.json
       - scripts/m0/verify-agent-image.sh
       - .github/workflows/agent-images.yml
   workflow_dispatch:
@@ -62,6 +81,7 @@ permissions:
 env:
   REGISTRY: ghcr.io
   BASE_IMAGE_NAME: agent-pi-base
+  SUPERVISOR_IMAGE_NAME: supervisor
 
 jobs:
   # One change detector, so the decision is made in a single place rather than repeated per job.
@@ -73,6 +93,7 @@ jobs:
     # force-rebuild must invalidate everything. Reading the raw filter would publish a flavour against
     # a base that changed underneath it.
     outputs:
+      supervisor: ${{ steps.effective.outputs.supervisor }}
       base: ${{ steps.effective.outputs.base }}
       dotnet: ${{ steps.effective.outputs.dotnet }}
       java: ${{ steps.effective.outputs.java }}
@@ -87,6 +108,17 @@ jobs:
           # A manual run with force-rebuild reports everything changed, so the rest of the workflow
           # needs no special case for it.
           filters: |
+            supervisor:
+              - 'images/supervisor/**'
+              # The binary inside the Supervisor image is built from this source, so a change to it must
+              # republish that image — and, through it, every agent image that installs the binary.
+              - 'src/ForgeFleet.Supervisor/**'
+              - 'src/ForgeFleet.ControlPlaneClients/**'
+              - 'src/ForgeFleet.Contracts/**'
+              - 'src/Shared/**'
+              - 'Directory.Build.props'
+              - 'Directory.Packages.props'
+              - 'global.json'
             base:
               - 'images/agent-pi/**'
               # The verify script IS the gate for these images. A change to it that is not in this
@@ -102,11 +134,13 @@ jobs:
         id: effective
         env:
           FORCE: ${{ inputs.force-rebuild }}
+          SUPERVISOR: ${{ steps.filter.outputs.supervisor }}
           BASE: ${{ steps.filter.outputs.base }}
           DOTNET: ${{ steps.filter.outputs.dotnet }}
           JAVA: ${{ steps.filter.outputs.java }}
         run: |
-          # A base change invalidates every flavour, because each one FROMs it.
+          # A base change invalidates every flavour, because each one FROMs it. The Supervisor image is
+          # independent: it publishes on its own, and no agent image contains it.
           if [ "$FORCE" = "true" ] || [ "$BASE" = "true" ]; then
             echo "base=true"   >> "$GITHUB_OUTPUT"
             echo "dotnet=true" >> "$GITHUB_OUTPUT"
@@ -116,11 +150,12 @@ jobs:
             echo "dotnet=$DOTNET" >> "$GITHUB_OUTPUT"
             echo "java=$JAVA"     >> "$GITHUB_OUTPUT"
           fi
+          echo "supervisor=$SUPERVISOR" >> "$GITHUB_OUTPUT"
 
   verify:
     name: Build and verify
     needs: changes
-    if: needs.changes.outputs.base == 'true' || needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.java == 'true'
+    if: needs.changes.outputs.supervisor == 'true' || needs.changes.outputs.base == 'true' || needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.java == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -135,6 +170,11 @@ jobs:
       - name: Verify the agent images
         run: ./scripts/m0/verify-agent-image.sh
 
+      # The Supervisor image is independent of the agent images, so it has its own gate: it must run as
+      # non-root and fail closed with no Control Plane configured (SPEC §19 LC-09, ADR-0029).
+      - name: Verify the Supervisor image
+        run: ./scripts/m0/verify-supervisor-image.sh
+
       - name: Run one real completion
         if: ${{ inputs.with-completion }}
         env:
@@ -142,6 +182,82 @@ jobs:
           PI_BASE_URL: ${{ vars.PI_BASE_URL }}
           PI_MODEL: ${{ vars.PI_MODEL }}
         run: ./scripts/m0/verify-agent-image.sh --with-completion
+
+  # The Supervisor is published before any agent image because every agent image installs its binary. Like the
+  # flavours, it always runs so a skipped job cannot skip its dependants; the first step is what decides.
+  publish-supervisor:
+    name: Publish supervisor
+    needs: [changes, verify]
+    if: always() && needs.verify.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Skip when nothing changed
+        if: needs.changes.outputs.supervisor != 'true'
+        run: echo "::notice::supervisor inputs did not change; nothing is published."
+
+      - name: Checkout
+        if: needs.changes.outputs.supervisor == 'true'
+        uses: actions/checkout@v7
+
+      - name: Compute the image namespace
+        if: needs.changes.outputs.supervisor == 'true'
+        id: namespace
+        run: echo "prefix=${REGISTRY}/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        if: needs.changes.outputs.supervisor == 'true'
+        uses: docker/setup-qemu-action@v4.4.0
+
+      - name: Set up buildx
+        if: needs.changes.outputs.supervisor == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ${{ env.REGISTRY }}
+        if: needs.changes.outputs.supervisor == 'true'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The repository is a named build context: the image directory is the default one, and the SDK stage needs
+      # the source tree. `contexts:` is the action's syntax for exactly this.
+      - name: Build and push the Supervisor
+        if: needs.changes.outputs.supervisor == 'true'
+        id: build
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: images/supervisor
+          file: images/supervisor/Dockerfile
+          contexts: |
+            repo=${{ github.workspace }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.namespace.outputs.prefix }}/${{ env.SUPERVISOR_IMAGE_NAME }}:${{ github.sha }}
+            ${{ steps.namespace.outputs.prefix }}/${{ env.SUPERVISOR_IMAGE_NAME }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.description=Forge Fleet Supervisor image
+
+      - name: Attest the Supervisor image provenance
+        if: needs.changes.outputs.supervisor == 'true'
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-name: ${{ steps.namespace.outputs.prefix }}/${{ env.SUPERVISOR_IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
 
   publish-base:
     name: Publish base

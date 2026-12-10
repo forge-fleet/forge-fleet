@@ -2,10 +2,11 @@
 # Verify the PoC image builds for linux/amd64 and linux/arm64 and that the published manifest
 # lists both (SPEC §3 "AMD64 and ARM64 are equal, verifiable targets", §21 M0 gate 3).
 #
-# Three modes:
+# Modes:
 #   ./scripts/m0/verify-multiarch.sh                  build the gateway locally, inspect the index
-#   ./scripts/m0/verify-multiarch.sh                 build images/agent-pi (the base) for both
-#   ./scripts/m0/verify-multiarch.sh --flavour java  build images/agent-pi-java for both
+#   ./scripts/m0/verify-multiarch.sh --agent          build images/agent-pi (the base) for both
+#   ./scripts/m0/verify-multiarch.sh --supervisor     build images/supervisor for both
+#   ./scripts/m0/verify-multiarch.sh --flavour java   build images/agent-pi-java for both
 #   ./scripts/m0/verify-multiarch.sh --push ghcr.io/owner/repo:tag
 #                                                     build, push, then inspect the registry
 #                                                     manifest the way a pulling node sees it
@@ -13,7 +14,7 @@
 # Every mode refuses to pass unless the produced index really contains one image manifest per
 # architecture; the extra entries buildx adds are attestation manifests and are not counted.
 #
-# --push applies to the gateway only. The agent images are pushed by
+# --push applies to the gateway only. The agent and Supervisor images are pushed by
 # .github/workflows/agent-images.yml, which builds whichever image changed for both architectures.
 
 set -euo pipefail
@@ -27,15 +28,27 @@ trap 'rm -rf "$workdir"' EXIT
 
 if [[ "${1:-}" == "--push" && -n "${2:-}" ]]; then
   push_ref="$2"
+elif [[ "${1:-}" == "--agent" ]]; then
+  target="agent-pi"
+  image="forgefleet/${target}:$(date -u +%Y%m%d)-m0"
+elif [[ "${1:-}" == "--supervisor" ]]; then
+  target="supervisor"
+  image="forgefleet/${target}:$(date -u +%Y%m%d)-m0"
 elif [[ "${1:-}" == "--flavour" && -n "${2:-}" ]]; then
   target="agent-pi-$2"
   image="forgefleet/${target}:$(date -u +%Y%m%d)-m0"
 fi
 
-if [[ -n "${target:-}" ]]; then
+if [[ "${target:-}" == "supervisor" ]]; then
+  # The Supervisor compiles for both architectures from the SDK on the build platform; the repository is a named
+  # context because this directory is the default one and the SDK stage needs the source tree.
+  dockerfile="$repo_root/images/supervisor/Dockerfile"
+  context="$repo_root/images/supervisor"
+  image_args=()
+  build_context=(--build-context "repo=$repo_root")
+elif [[ -n "${target:-}" ]]; then
   dockerfile="$repo_root/images/${target}/Dockerfile"
   context="$repo_root/images/${target}"
-  target_args=()
   # A flavour FROMs the base, so a base that covers both platforms must exist in the local store. A
   # single-architecture base cannot satisfy a two-platform build ("no match for platform in
   # manifest"), so it is built with the same --platform as the flavour, through `--load`. An OCI
@@ -46,11 +59,12 @@ if [[ -n "${target:-}" ]]; then
   docker buildx build --file "$repo_root/images/agent-pi/Dockerfile" \
     --platform linux/amd64,linux/arm64 --tag "$base_ref" --load \
     "$repo_root/images/agent-pi" >/dev/null
+  build_context=()
   image_args=(--build-arg "BASE_IMAGE=$base_ref")
 else
   dockerfile="$repo_root/images/gateway/Dockerfile"
   context="$repo_root"
-  target_args=()
+  build_context=()
   image_args=()
 fi
 
@@ -58,6 +72,7 @@ echo "== building for linux/amd64,linux/arm64"
 if [[ -n "$push_ref" ]]; then
   docker buildx build \
     --file "$dockerfile" \
+    ${build_context[@]+"${build_context[@]}"} \
     ${image_args[@]+"${image_args[@]}"} \
     --platform linux/amd64,linux/arm64 \
     --tag "$image" \
@@ -74,6 +89,7 @@ else
 
   docker buildx build \
     --file "$dockerfile" \
+    ${build_context[@]+"${build_context[@]}"} \
     ${image_args[@]+"${image_args[@]}"} \
     --platform linux/amd64,linux/arm64 \
     --tag "$image" \
