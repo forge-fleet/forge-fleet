@@ -9,6 +9,7 @@ import type {
   AgentEvent,
   AgentRunSummary,
   CommandAccepted,
+  CommandInspection,
   CommandPermission,
   CommandPermissions,
   CommandSummary,
@@ -22,6 +23,15 @@ import { OutcomeBadge, StateBadge } from '../components/Badges';
 import { RunTimeline } from '../components/RunTimeline';
 
 const POLL_INTERVAL_MS = 5000;
+
+// A command in one of these states can still move. Applied, Rejected, Expired, and Superseded are
+// terminal answers; polling those would add requests without changing the row. SPEC §16.4.
+const ACTIVE_DELIVERY_STATUSES: ReadonlySet<CommandSummary['deliveryStatus']> = new Set([
+  'Accepted',
+  'Delivered',
+  'Acknowledged',
+  'Failed',
+]);
 
 interface Refusal {
   title: string;
@@ -37,54 +47,90 @@ function refusalFrom(error: ApiError): Refusal {
   };
 }
 
-async function readAllRuns(api: ConsoleApi, taskId: number): Promise<AgentRunSummary[]> {
-  const runs: AgentRunSummary[] = [];
-  let after: number | undefined;
-
-  while (true) {
-    const page = await api.listRuns(taskId, after);
-    runs.push(...page.runs);
-    if (!page.hasMore || page.nextRunId === null || page.nextRunId === after) {
-      return runs;
-    }
-
-    after = page.nextRunId;
+function mergeRuns(
+  current: AgentRunSummary[],
+  incoming: AgentRunSummary[],
+): AgentRunSummary[] {
+  const byId = new Map(current.map((run) => [run.runId, run]));
+  for (const run of incoming) {
+    byId.set(run.runId, run);
   }
+
+  return [...byId.values()].sort((left, right) => right.runId - left.runId);
 }
 
-async function readAllEvents(
+function mergeEvents(current: AgentEvent[], incoming: AgentEvent[]): AgentEvent[] {
+  const byId = new Map(current.map((event) => [event.eventId, event]));
+  for (const event of incoming) {
+    byId.set(event.eventId, event);
+  }
+
+  return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
+}
+
+function mergeCommands(
+  current: CommandSummary[],
+  incoming: CommandSummary[],
+): CommandSummary[] {
+  const byId = new Map(current.map((command) => [command.commandId, command]));
+  for (const command of incoming) {
+    byId.set(command.commandId, command);
+  }
+
+  return [...byId.values()].sort((left, right) => left.sequence - right.sequence);
+}
+
+function applyInspections(
+  commands: CommandSummary[],
+  inspections: CommandInspection[],
+): CommandSummary[] {
+  const byId = new Map(
+    inspections.map((inspection) => [inspection.commandId, inspection]),
+  );
+
+  return commands.map((command) => {
+    const inspection = byId.get(command.commandId);
+    return inspection
+      ? {
+          ...command,
+          deliveryStatus: inspection.deliveryStatus,
+          leaseEpoch: inspection.leaseEpoch,
+        }
+      : command;
+  });
+}
+
+async function inspectActiveCommands(
   api: ConsoleApi,
   runId: number,
-): Promise<{ events: AgentEvent[]; historyExpired: boolean }> {
-  const events: AgentEvent[] = [];
-  let historyExpired = false;
-  let after: number | undefined;
-
-  while (true) {
-    const page = await api.listEvents(runId, after);
-    events.push(...page.events);
-    historyExpired ||= page.historyExpired;
-    if (!page.hasMore || page.nextSequence === after) {
-      return { events, historyExpired };
-    }
-
-    after = page.nextSequence;
+  commands: CommandSummary[],
+): Promise<CommandInspection[]> {
+  const active = commands.filter((command) =>
+    ACTIVE_DELIVERY_STATUSES.has(command.deliveryStatus),
+  );
+  if (active.length === 0) {
+    return [];
   }
-}
 
-async function readAllCommands(api: ConsoleApi, runId: number): Promise<CommandSummary[]> {
-  const commands: CommandSummary[] = [];
-  let after: number | undefined;
+  const inspections = await Promise.all(
+    active.map(async (command) => {
+      try {
+        return await api.getCommand(runId, command.commandId);
+      } catch (error) {
+        if (error instanceof UnauthorizedError) {
+          throw error;
+        }
 
-  while (true) {
-    const page = await api.listCommands(runId, after);
-    commands.push(...page.commands);
-    if (!page.hasMore || page.nextSequence === after) {
-      return commands;
-    }
+        // A command that vanished or is momentarily unreadable must not break the run detail;
+        // the next poll retries it.
+        return null;
+      }
+    }),
+  );
 
-    after = page.nextSequence;
-  }
+  return inspections.filter(
+    (inspection): inspection is CommandInspection => inspection !== null,
+  );
 }
 
 export function TaskDetailPage() {
@@ -94,16 +140,29 @@ export function TaskDetailPage() {
   const { session, signOut } = useAuth();
   const [task, setTask] = useState<Task | null>(null);
   const [runs, setRuns] = useState<AgentRunSummary[]>([]);
+  const [runsHasMore, setRunsHasMore] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [historyExpired, setHistoryExpired] = useState(false);
+  const [eventsHasMore, setEventsHasMore] = useState(false);
   const [commands, setCommands] = useState<CommandSummary[]>([]);
+  const [commandsHasMore, setCommandsHasMore] = useState(false);
   const [permissions, setPermissions] = useState<CommandPermissions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [accepted, setAccepted] = useState<CommandAccepted | null>(null);
   const [loading, setLoading] = useState(true);
+
   const selectedRunIdRef = useRef<number | null>(null);
+  const runsRef = useRef<AgentRunSummary[]>([]);
+  const runsCursorRef = useRef<number | null>(null);
+  const eventsRef = useRef<AgentEvent[]>([]);
+  const eventsCursorRef = useRef<number | null>(null);
+  const commandsRef = useRef<CommandSummary[]>([]);
+  const commandsCursorRef = useRef<number | null>(null);
+  const runsRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
+  const initializedRef = useRef(false);
 
   const selectedRun = runs.find((run) => run.runId === selectedRunId) ?? null;
 
@@ -136,52 +195,132 @@ export function TaskDetailPage() {
       return;
     }
 
+    const requestId = ++runsRequestRef.current;
+
     try {
-      const [loadedTask, allRuns] = await Promise.all([
+      const [loadedTask, runPage] = await Promise.all([
         api.getTask(taskId),
-        readAllRuns(api, taskId),
+        api.listRuns(taskId),
       ]);
 
+      // A poll started before the submission must not overwrite the post-submit read with the
+      // older run page. The newest request is the one allowed to write. SPEC §16.10.
+      if (requestId !== runsRequestRef.current) {
+        return;
+      }
+
       setTask(loadedTask);
-      setRuns(allRuns);
+      const merged = mergeRuns(runsRef.current, runPage.runs);
+      runsRef.current = merged;
+      setRuns(merged);
+
+      // The first page is newest-first, so polling re-reads it without walking older pages. The
+      // cursor is only advanced by an explicit "load more", never by a poll. ADR-0032.
+      if (!initializedRef.current) {
+        runsCursorRef.current = runPage.nextRunId;
+        setRunsHasMore(runPage.hasMore);
+        initializedRef.current = true;
+      }
+
       setSelectedRunId((current) => {
         const next =
-          current !== null && allRuns.some((run) => run.runId === current)
+          current !== null && merged.some((run) => run.runId === current)
             ? current
-            : allRuns[0]?.runId ?? null;
+            : runPage.runs[0]?.runId ?? null;
         selectedRunIdRef.current = next;
         return next;
       });
       setError(null);
     } catch (loadError) {
-      handleError(loadError);
+      if (requestId === runsRequestRef.current) {
+        handleError(loadError);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === runsRequestRef.current) {
+        setLoading(false);
+      }
     }
   }, [api, handleError, taskId]);
 
+  const loadMoreRuns = useCallback(async () => {
+    const cursor = runsCursorRef.current;
+    if (cursor === null) {
+      return;
+    }
+
+    try {
+      const page = await api.listRuns(taskId, cursor);
+      const merged = mergeRuns(runsRef.current, page.runs);
+      runsRef.current = merged;
+      setRuns(merged);
+      runsCursorRef.current = page.nextRunId;
+      setRunsHasMore(page.hasMore);
+    } catch (loadError) {
+      handleError(loadError);
+    }
+  }, [api, handleError, taskId]);
+
+  const resetRunDetail = useCallback(() => {
+    detailRequestRef.current += 1;
+    eventsRef.current = [];
+    commandsRef.current = [];
+    eventsCursorRef.current = null;
+    commandsCursorRef.current = null;
+    setEvents([]);
+    setCommands([]);
+    setPermissions(null);
+    setHistoryExpired(false);
+    setEventsHasMore(false);
+    setCommandsHasMore(false);
+    setAccepted(null);
+    setRefusal(null);
+  }, []);
+
   const loadRunDetail = useCallback(
     async (runId: number) => {
+      const requestId = ++detailRequestRef.current;
+      const isCurrent = () =>
+        requestId === detailRequestRef.current && selectedRunIdRef.current === runId;
+
       try {
-        const [eventHistory, allCommands, permissionRead] = await Promise.all([
-          readAllEvents(api, runId),
-          readAllCommands(api, runId),
+        // This is either the first page for a newly selected run or the next page after the
+        // per-stream cursor. It never walks the full history on a poll. ADR-0032, ADR-0042.
+        const [eventPage, commandPage, permissionRead] = await Promise.all([
+          api.listEvents(runId, eventsCursorRef.current ?? undefined),
+          api.listCommands(runId, commandsCursorRef.current ?? undefined),
           api.getCommandPermissions(runId),
         ]);
 
-        // A selection change while these reads were in flight must not paint the old run's
-        // evidence under the new run's heading. SPEC §16.10.
-        if (selectedRunIdRef.current !== runId) {
+        if (!isCurrent()) {
           return;
         }
 
-        setEvents(eventHistory.events);
-        setHistoryExpired(eventHistory.historyExpired);
-        setCommands(allCommands);
+        // Delivery status is not part of the command's sequence cursor, so inspect live commands
+        // to let Accepted advance to Applied without re-reading the whole list. SPEC §16.4.
+        let mergedCommands = mergeCommands(commandsRef.current, commandPage.commands);
+        const inspections = await inspectActiveCommands(api, runId, mergedCommands);
+
+        if (!isCurrent()) {
+          return;
+        }
+
+        mergedCommands = applyInspections(mergedCommands, inspections);
+        const mergedEvents = mergeEvents(eventsRef.current, eventPage.events);
+
+        eventsRef.current = mergedEvents;
+        commandsRef.current = mergedCommands;
+        eventsCursorRef.current = eventPage.nextSequence;
+        commandsCursorRef.current = commandPage.nextSequence;
+
+        setEvents(mergedEvents);
+        setHistoryExpired((current) => current || eventPage.historyExpired);
+        setEventsHasMore(eventPage.hasMore);
+        setCommands(mergedCommands);
+        setCommandsHasMore(commandPage.hasMore);
         setPermissions(permissionRead);
         setError(null);
       } catch (loadError) {
-        if (selectedRunIdRef.current === runId) {
+        if (isCurrent()) {
           handleError(loadError);
         }
       }
@@ -193,36 +332,29 @@ export function TaskDetailPage() {
     void loadTaskAndRuns();
   }, [loadTaskAndRuns]);
 
-  const selectRun = useCallback((runId: number) => {
-    if (selectedRunIdRef.current === runId) {
-      return;
-    }
+  const selectRun = useCallback(
+    (runId: number) => {
+      if (selectedRunIdRef.current === runId) {
+        return;
+      }
 
-    selectedRunIdRef.current = runId;
-    setSelectedRunId(runId);
-    setEvents([]);
-    setCommands([]);
-    setPermissions(null);
-    setHistoryExpired(false);
-    setAccepted(null);
-    setRefusal(null);
-  }, []);
+      selectedRunIdRef.current = runId;
+      setSelectedRunId(runId);
+      resetRunDetail();
+    },
+    [resetRunDetail],
+  );
 
   useEffect(() => {
     selectedRunIdRef.current = selectedRunId;
-    setEvents([]);
-    setCommands([]);
-    setPermissions(null);
-    setHistoryExpired(false);
-    setAccepted(null);
-    setRefusal(null);
+    resetRunDetail();
 
     if (selectedRunId === null) {
       return;
     }
 
     void loadRunDetail(selectedRunId);
-  }, [loadRunDetail, selectedRunId]);
+  }, [loadRunDetail, resetRunDetail, selectedRunId]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -240,26 +372,37 @@ export function TaskDetailPage() {
       return;
     }
 
+    const submittedRunId = selectedRun.runId;
     setRefusal(null);
 
     try {
-      const result = await api.submitCommand(selectedRun.runId, {
+      const result = await api.submitCommand(submittedRunId, {
         type: permission.type,
         expectedRunVersion: selectedRun.version,
         ...values,
       });
 
-      if (selectedRunIdRef.current === selectedRun.runId) {
-        setAccepted(result);
+      if (selectedRunIdRef.current !== submittedRunId) {
+        return;
       }
+
+      setAccepted(result);
 
       // Commands apply synchronously to the run row (Kill moves Running to Terminating), so a
       // re-read is what makes the state visible without a page reload. Polling keeps it current.
       await loadTaskAndRuns();
-      await loadRunDetail(selectedRun.runId);
+      if (selectedRunIdRef.current === submittedRunId) {
+        await loadRunDetail(submittedRunId);
+      }
     } catch (submitError) {
       if (submitError instanceof UnauthorizedError) {
         signOut();
+        return;
+      }
+
+      // A refusal belongs to the run the command was submitted against. If the operator moved
+      // to another run while the POST was in flight, it must not appear under the new heading.
+      if (selectedRunIdRef.current !== submittedRunId) {
         return;
       }
 
@@ -327,6 +470,11 @@ export function TaskDetailPage() {
           selectedRunId={selectedRunId}
           onSelect={selectRun}
         />
+        {runsHasMore ? (
+          <button type="button" onClick={() => void loadMoreRuns()}>
+            Load more runs
+          </button>
+        ) : null}
       </section>
 
       {selectedRun ? (
@@ -399,6 +547,15 @@ export function TaskDetailPage() {
             <h3>Events</h3>
             <EventHistory events={events} historyExpired={historyExpired} />
           </section>
+
+          {eventsHasMore || commandsHasMore ? (
+            <button
+              type="button"
+              onClick={() => void loadRunDetail(selectedRun.runId)}
+            >
+              Load more history
+            </button>
+          ) : null}
         </section>
       ) : null}
     </section>

@@ -146,6 +146,25 @@ export interface CommandListPage {
   commands: CommandSummary[];
 }
 
+export interface CommandInspection {
+  commandId: number;
+  runId: number;
+  sequence: number;
+  type: AgentCommandType;
+  mode: DeliveryMode;
+  actorId: string;
+  createdAt: string;
+  expiresAt: string;
+  expectedRunVersion: number;
+  deliveryStatus: CommandDeliveryStatus;
+  leaseEpoch: number | null;
+  deliveryAttempt: number;
+  deliveredAt: string | null;
+  acknowledgedAt: string | null;
+  result: string | null;
+  errorCode: string | null;
+}
+
 export interface CommandPermission {
   type: AgentCommandType;
   allowed: boolean;

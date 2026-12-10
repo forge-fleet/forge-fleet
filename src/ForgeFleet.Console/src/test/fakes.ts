@@ -5,6 +5,7 @@ import type {
   AgentEvent,
   AgentRunSummary,
   CommandPermission,
+  CommandInspection,
   CommandPermissions,
   CommandSummary,
   Task,
@@ -66,6 +67,28 @@ export function makeCommand(overrides: Partial<CommandSummary> = {}): CommandSum
     expiresAt: new Date(Date.now() + 900_000).toISOString(),
     deliveryStatus: 'Accepted',
     leaseEpoch: null,
+    ...overrides,
+  };
+}
+
+export function makeInspection(overrides: Partial<CommandInspection> = {}): CommandInspection {
+  return {
+    commandId: 1,
+    runId: 10,
+    sequence: 1,
+    type: 'Steer',
+    mode: 'Enqueue',
+    actorId: 'operator-42',
+    createdAt: new Date(Date.now() - 10_000).toISOString(),
+    expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    expectedRunVersion: 5,
+    deliveryStatus: 'Accepted',
+    leaseEpoch: null,
+    deliveryAttempt: 0,
+    deliveredAt: null,
+    acknowledgedAt: null,
+    result: null,
+    errorCode: null,
     ...overrides,
   };
 }
@@ -136,6 +159,9 @@ export function fakeApi(overrides: Partial<ConsoleApi> = {}): ConsoleApi {
       hasMore: false,
       commands: [],
     })),
+    getCommand: vi.fn(async (_runId: number, commandId: number) =>
+      makeInspection({ commandId }),
+    ),
     getCommandPermissions: vi.fn(async () => makePermissions()),
     submitCommand: vi.fn(async () => ({
       commandId: 99,

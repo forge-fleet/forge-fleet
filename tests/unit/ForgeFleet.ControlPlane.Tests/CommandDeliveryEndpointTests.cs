@@ -199,6 +199,7 @@ public sealed class CommandDeliveryEndpointTests(PostgresFixture fixture)
 
         var afterPull = await (await InspectAsync(runId, commandId)).Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal("Delivered", afterPull!["deliveryStatus"]!.GetValue<string>());
+        Assert.Equal(epoch, afterPull["leaseEpoch"]!.GetValue<long>());
         Assert.Equal(1, afterPull["deliveryAttempt"]!.GetValue<int>());
 
         var acknowledged = await AcknowledgeAsync(runId, commandId, new

@@ -49,11 +49,13 @@ describe('createHttpApi', () => {
     await api.listRuns(3, 10);
     await api.listEvents(10, 5);
     await api.listCommands(10, 7);
+    await api.getCommand(10, 99);
 
     expect(fetchImpl.mock.calls.map(([input]) => String(input))).toEqual([
       '/v1/agent-runs?taskId=3&max=50&after=10',
       '/v1/agent-runs/10/events?max=200&after=5',
       '/v1/agent-runs/10/commands?max=200&after=7',
+      '/v1/agent-runs/10/commands/99',
     ]);
   });
 
