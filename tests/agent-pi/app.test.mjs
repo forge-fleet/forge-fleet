@@ -94,45 +94,65 @@ test('the shipped defaults are the port and grace the Supervisor config names', 
 
 test('a connection that sends no start frame is dropped and frees the slot for the next one', async () => {
     // A listener is reachable by any process in the Pod, including the untrusted agent. A silent connection must not hold
-    // the one session slot forever, so it is closed at the start-frame deadline and the slot is released. The release is
-    // proven by the *next* connection receiving a record, which a connection destroyed on accept cannot produce.
-    // ADR-0045.
+    // the one session slot forever: it is closed at the start-frame deadline and the slot is released, which the *next*
+    // connection proves by receiving a record (a connection destroyed on accept yields no line). ADR-0045.
     const server = createBridgeServer({ graceMs: 100, startFrameMs: 150, log: () => {} });
     await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
     const port = server.address().port;
 
+    // Bound the whole test. `net.Server` has no `closeAllConnections`, so a session that never released its slot leaves
+    // both the next connection and `server.close()` pending; a hard timeout turns that into a failure with a message
+    // rather than a file that never finishes.
+    const clients = [];
+    let timer;
     try {
-        const silent = net.connect(port, LOOPBACK);
-        await new Promise((resolve) => silent.on('connect', resolve));
-        await new Promise((resolve) => silent.on('close', resolve));
+        const result = await Promise.race([
+            (async () => {
+                const silent = net.connect(port, LOOPBACK);
+                clients.push(silent);
+                await new Promise((resolve, reject) => {
+                    silent.on('connect', resolve);
+                    silent.on('error', reject);
+                });
+                await new Promise((resolve) => silent.on('close', resolve));
 
-        const next = net.connect(port, LOOPBACK);
-        next.setEncoding('utf8');
-        let received = '';
-        next.on('data', (chunk) => {
-            received += chunk;
-        });
-        await new Promise((resolve) => next.on('connect', resolve));
+                const next = net.connect(port, LOOPBACK);
+                clients.push(next);
+                next.setEncoding('utf8');
 
-        // A frame the bridge answers as a refusal: no working directory. A destroyed-on-accept socket yields no line, so a
-        // JSON reply here proves the slot was released and this session is being served.
-        next.write(`${JSON.stringify({ id: 'slot-check', type: 'start', executable: '/bin/sh', arguments: ['-c', 'exit 0'], environment: {} })}\n`);
+                let received = '';
+                const answered = new Promise((resolve) => {
+                    next.on('data', (chunk) => {
+                        received += chunk;
+                        const newline = received.indexOf('\n');
+                        if (newline >= 0) {
+                            resolve(JSON.parse(received.slice(0, newline)));
+                        }
+                    });
+                });
 
-        await new Promise((resolve, reject) => {
-            const deadline = setTimeout(() => reject(new Error('no reply within the deadline')), 3000);
-            next.on('data', () => {
-                if (received.includes('\n')) {
-                    clearTimeout(deadline);
-                    resolve();
-                }
-            });
-        });
+                await new Promise((resolve, reject) => {
+                    next.on('connect', resolve);
+                    next.on('error', reject);
+                });
+                next.write(`${JSON.stringify({ id: 'slot-check', type: 'start', executable: '/bin/sh', arguments: ['-c', 'exit 0'], environment: {} })}\n`);
+                return answered;
+            })(),
+            new Promise((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error('the slot was not released: the next connection received no record')),
+                    4000);
+            }),
+        ]);
 
-        const reply = JSON.parse(received.split('\n')[0]);
-        assert.equal(reply.id, 'slot-check');
-        assert.equal(reply.success, false);
-        next.destroy();
+        assert.equal(result.id, 'slot-check');
+        assert.equal(result.success, false);
     } finally {
-        await new Promise((resolve) => server.close(resolve));
+        clearTimeout(timer);
+        for (const client of clients) {
+            client.destroy();
+        }
+
+        server.close();
     }
 });
