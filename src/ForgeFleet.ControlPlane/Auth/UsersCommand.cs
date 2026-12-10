@@ -48,6 +48,16 @@ public static class UsersCommand
 
     private const string DefaultProjectDisplayName = "local";
 
+    /// <summary>
+    /// Whether the process was started as the verb. The host dispatches on this before it builds its middleware, so the
+    /// check lives here rather than in <c>Program.cs</c>, where it would be another branch in the composition root.
+    /// </summary>
+    public static bool IsInvocation(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        return Array.IndexOf(args, Verb) is var at && at >= 0 && args[at..].Length > 1;
+    }
+
     public static async Task<int> RunAsync(string[] args, IServiceProvider services)
     {
         ArgumentNullException.ThrowIfNull(args);

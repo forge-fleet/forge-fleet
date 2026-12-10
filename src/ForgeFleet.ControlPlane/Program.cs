@@ -19,7 +19,6 @@ using ForgeFleet.Integrations;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -36,37 +35,9 @@ builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
-// Development uses locally issued JWTs so command identity still comes from a signed token. The console receives one
-// as an HttpOnly cookie rather than a body field, so script cannot read it; the bearer handler validates it either way.
-// Other environments stay fail-closed until a trusted production issuer is configured. SPEC §9.1, ADR-0048.
-if (builder.Environment.IsDevelopment())
-{
-    builder.Services
-        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-        .AddJwtBearer(options => options.UseOperatorCookieSession());
-}
-else
-{
-    builder.Services.AddAuthentication();
-}
-
-// Capabilities are named policies, so a missing one is refused by the authorization pipeline with 403
-// and an endpoint never keeps its own capability `if` that the next endpoint has to remember. SPEC §9.1, ADR-0031.
-builder.Services.AddAuthorization(options =>
-{
-    foreach (var capability in ControlPlaneCapabilities.All)
-    {
-        options.AddPolicy(capability, policy =>
-            policy.RequireAuthenticatedUser().AddRequirements(new CapabilityRequirement(capability)));
-    }
-});
-builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHandler>();
-
-// A capability refusal keeps its name in the body: the framework's default 403 has none, and a client
-// branches on `reason`/`capability` rather than on prose. The decision stays the pipeline's; this only
-// decorates a failed CapabilityRequirement. SPEC §9.1, ADR-0031, ADR-0033.
-builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, CapabilityAuthorizationResultHandler>();
-builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
+// Authentication and authorization: the Development bearer scheme, the named capability policies, and the refusal body
+// a client branches on. ADR-0003, ADR-0031, ADR-0048.
+builder.AddControlPlaneAuthorization();
 
 // The console sign-in: the Identity user store, its policy, and the limiter. The registration is a block of its own so
 // this file stays the wiring a reader can scan; the reasons live where the types are. ADR-0003, ADR-0047, ADR-0048.
@@ -74,48 +45,10 @@ builder.AddConsoleSignIn();
 
 builder.Services.AddSingleton(TimeProvider.System);
 
-// Minting a GitHub App installation token is a library call, not a spawned CLI (ADR-0039). Enabled means
-// every coordinate is required and is validated at startup, so a host that cannot mint refuses to start
-// rather than answering every claim with a 503; disabled means a claim simply carries no installation token.
-// The client is chosen once from configuration, which cannot change after startup, so a scoped factory is
-// enough — and the disabled branch is a singleton that never touches the database context.
-builder.Services.AddGitHubIntegration(builder.Configuration);
-builder.Services.AddScoped<GitHubCredentialService>();
-builder.Services.AddScoped<IGitHubCredentialClient>(sp =>
-    sp.GetRequiredService<GitHubCredentialService>().Enabled
-        ? new GitHubCredentialClient(sp.GetRequiredService<GitHubCredentialService>())
-        : DisabledGitHubCredentialClient.Instance);
+// The two outbound credential clients. Each owns its options, its client, and the disabled branch, so the composition
+// root names the part rather than describing how it is built. ADR-0039, ADR-0026.
+builder.AddTrustedClients();
 
-// Bind and validate at startup rather than reading configuration at the top level: a Control Plane
-// configured to mint must refuse to start when its Gateway coordinates are absent or unusable, instead
-// of starting and answering every claim with 503 because each mint is unauthorized. ValidateOnStart
-// fails host construction, before the first request. SPEC §19.
-builder.Services
-    .AddOptions<GatewayOptions>()
-    .Bind(builder.Configuration.GetSection(GatewayOptions.SectionName))
-    .Validate(
-        options => !options.Enabled
-            || (!string.IsNullOrWhiteSpace(options.OperatorToken)
-                && Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out _)),
-        "LlmGateway:Enabled=true requires LlmGateway:OperatorToken and an absolute LlmGateway:BaseUrl.")
-    .ValidateOnStart();
-builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<GatewayOptions>>().Value);
-builder.Services.AddSingleton(sp =>
-{
-    var options = sp.GetRequiredService<GatewayOptions>();
-    var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-    // With minting disabled the concrete client is never used, so BaseAddress stays unset; when it is
-    // enabled, startup validation has already proved the URL absolute.
-    if (options.Enabled)
-    {
-        client.BaseAddress = new Uri(options.BaseUrl!, UriKind.Absolute);
-    }
-
-    return client;
-});
-builder.Services.AddScoped<ILifecycleGatewayClient>(sp => sp.GetRequiredService<GatewayOptions>().Enabled
-    ? new HttpLifecycleGatewayClient(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<GatewayOptions>())
-    : new DisabledLifecycleGatewayClient());
 builder.Services.AddDbContext<ControlPlaneDbContext>(options =>
     options
         .UseNpgsql(
@@ -189,46 +122,10 @@ builder.Services.AddScoped<ICommandDeliveryStore, PostgresCommandDeliveryStore>(
 // in-process buffer. The writers in this service append to it in their own transaction. ADR-0011, ADR-0023.
 builder.Services.AddScoped<IAgentEventStore, PostgresAgentEventStore>();
 
-// The event log would otherwise grow without bound. The sweep is policy-driven, bounded per pass, and
-// safe with two instances because it locks candidate rows with SKIP LOCKED. SPEC §19, ADR-0042.
-builder.Services
-    .AddOptions<EventRetentionOptions>()
-    .Bind(builder.Configuration.GetSection(EventRetentionOptions.SectionName))
-    .Validate(
-        options => options.Window > TimeSpan.Zero && options.Interval > TimeSpan.Zero && options.MaxEventsPerPass > 0,
-        "ControlPlane:EventRetention needs a positive Window, Interval, and MaxEventsPerPass, or a sweep could delete nothing or never stop.")
-    .Validate(
-        options => options.ExemptEventTypes is { } exempt
-            && exempt.All(type => !string.IsNullOrWhiteSpace(type)),
-        "ControlPlane:EventRetention:ExemptEventTypes cannot be null or contain a blank event name.")
-    .ValidateOnStart();
-builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<EventRetentionOptions>>().Value);
-builder.Services.AddScoped<IEventRetentionStore, PostgresEventRetentionStore>();
-if (builder.Configuration.GetValue($"{EventRetentionOptions.SectionName}:Enabled", true))
-{
-    builder.Services.AddHostedService<EventRetentionService>();
-}
-
-// The deadline reconciler: enforces every run's absolute deadline, drives a stopped run to Finished,
-// and records its cleanup. It is the background pass SPEC §3 ("every attempt has a bounded lifetime")
-// needs, without which a run that reaches Terminating sits there forever. SPEC §11.2, §16.5, ADR-0027.
-builder.Services
-    .AddOptions<ReconcilerOptions>()
-    .Bind(builder.Configuration.GetSection(ReconcilerOptions.SectionName))
-    .Validate(
-        options => options.Interval > TimeSpan.Zero && options.MaxRunsPerPass > 0,
-        "ControlPlane:Reconciler needs a positive Interval and MaxRunsPerPass, or the deadline would never be enforced.")
-    .ValidateOnStart();
-builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<ReconcilerOptions>>().Value);
-builder.Services.AddScoped<IRunReconcilerStore>(sp => new PostgresRunReconcilerStore(
-    sp.GetRequiredService<ControlPlaneDbContext>(),
-    sp.GetRequiredService<ILifecycleGatewayClient>(),
-    sp.GetRequiredService<IGitHubCredentialClient>(),
-    sp.GetRequiredService<ILogger<PostgresRunReconcilerStore>>()));
-if (builder.Configuration.GetValue($"{ReconcilerOptions.SectionName}:Enabled", true))
-{
-    builder.Services.AddHostedService<RunReconcilerService>();
-}
+// The two background passes: the event-retention sweep and the run reconciler. Each is policy with its own option bag,
+// its own store, and its own on/off switch, so a host that disables one does not lose the registration of the other.
+// ADR-0027, ADR-0042.
+builder.AddBackgroundSweeps();
 
 // The Worker creates the per-attempt namespace and deletes it; the Control Plane records what it reports,
 // so WorkspaceId and CleanupStatus are the platform's record rather than an assumption. A provisioned
@@ -292,16 +189,10 @@ app.MapFallback(
         statusCode: StatusCodes.Status404NotFound));
 app.MapFallbackToFile("index.html");
 
-// The `users` verb runs before the host starts: it is a developer command over the credential file the host reads,
-// not an endpoint. It needs the built container (for the project store) and the host's own configuration, so it is
-// dispatched here rather than from a separate executable that would have to repeat both. ADR-0046.
-if (args.Contains(UsersCommand.Verb, StringComparer.Ordinal))
+// The `users` verb runs before the host starts; it is a developer command, not an endpoint. ADR-0046, ADR-0047.
+if (UsersCommand.IsInvocation(args))
 {
-    // `create`, `delete`, and `list` are file operations; only `provision` and a `create` without --project-id
-    // need the database, and that command migrates on demand. Migrating here would make a credential command
-    // require a running PostgreSQL for work it does not do.
-    var verbAt = Array.IndexOf(args, UsersCommand.Verb);
-    return await UsersCommand.RunAsync(args[verbAt..], app.Services);
+    return await UsersCommand.RunAsync(args, app.Services);
 }
 
 app.InitializeDatabase();
