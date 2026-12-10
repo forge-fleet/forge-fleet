@@ -328,6 +328,44 @@ public sealed class PiRpcAgentRuntimeTests
     }
 
     [Fact]
+    public async Task Immediate_WithANonDefaultKeyHeader_PassesTheHeaderToTheExtension()
+    {
+        const string header = "X-Test-Steer-Key";
+        var key = SteerKey.Create();
+        using var extension = new FakeSteerExtension(key, keyHeader: header);
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = package.Path;
+        options.Steering.KeyHeader = header;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: key), CancellationToken.None);
+
+        try
+        {
+            // The extension must read the same header the adapter sends. A hardcoded name in the package would make
+            // every health probe answer 401 for a configured value and silently leave the session queue-only.
+            Assert.True(session.Capabilities.SupportsImmediateSteering);
+            Assert.Contains($"FORGEFLEET_STEER_KEY_HEADER={header}", pi.Environment(), StringComparison.Ordinal);
+
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("change course", DeliveryMode.Immediate, "operator", key),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Applied, result.Status);
+            var sent = Assert.Single(extension.Requests, request => request.Path == "/steer");
+            Assert.Equal(key, sent.Key);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Immediate_WhenTheExtensionIsUnreachable_IsRejected_AndNeverFallsBackToStdin()
     {
         var key = SteerKey.Create();

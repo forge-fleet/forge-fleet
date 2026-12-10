@@ -205,5 +205,10 @@ public sealed class AgentSupervisor(
             $"The Supervisor does not apply '{command.Type}' yet.");
 
     /// <summary>The live session plus the attempt key the lease carried, so a delivery can present it unchanged.</summary>
-    private sealed record SessionHandle(string SessionId, string? SteerKey);
+    private sealed record SessionHandle(string SessionId, string? SteerKey)
+    {
+        /// <summary>Never renders the attempt credential. SPEC §16.3, ADR-0043.</summary>
+        public override string ToString() =>
+            $"SessionHandle(sessionId={SessionId}, steerKey={(SteerKey is null ? "none" : "present")})";
+    }
 }

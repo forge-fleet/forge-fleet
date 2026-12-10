@@ -1,17 +1,18 @@
 // Forge Fleet Pi steering extension.
 //
-// The Supervisor starts Pi with this package loaded by an explicit `-e` path and with two non-secret environment
-// values: the loopback HTTP port and the path to a 0600 file holding the attempt's steer key. The extension reads the
-// key once, unlinks the file, and serves only /healthz and /steer on 127.0.0.1. A missing or wrong key is refused
-// before pi.sendUserMessage(), so it cannot arrive as a silently queued turn. This is the extension channel
-// ADR-0043 chose; it deliberately has no dependency on the Supervisor's .NET types.
+// The Supervisor starts Pi with this package loaded by an explicit `-e` path and with three non-secret environment
+// values: the loopback HTTP port, the path to a 0600 file holding the attempt's steer key, and the header carrying
+// that key. The extension reads the key once, unlinks the file, and serves only /healthz and /steer on 127.0.0.1. A
+// missing or wrong key is refused before pi.sendUserMessage(), so it cannot arrive as a silently queued turn. This is
+// the extension channel ADR-0043 chose; it deliberately has no dependency on the Supervisor's .NET types.
 
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import { createServer } from "node:http";
 
 const MAX_BODY_BYTES = 64 * 1024;
-const KEY_HEADER = "x-forgefleet-steer-key";
+const DEFAULT_KEY_HEADER = "x-forgefleet-steer-key";
+const KEY_HEADER = (process.env.FORGEFLEET_STEER_KEY_HEADER || DEFAULT_KEY_HEADER).toLowerCase();
 const VERSION = "1.0.0";
 
 function readAttemptKey() {

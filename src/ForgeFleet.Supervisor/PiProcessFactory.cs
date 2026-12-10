@@ -8,8 +8,8 @@ namespace ForgeFleet.Supervisor;
 /// Starts the Pi child with the protocol arguments and a deliberately small environment. An inherited environment is
 /// not a credential boundary: only non-credential variables a child needs cross into the process, plus the
 /// token-bearing agent directory. The attempt credential itself travels in <c>models.json</c>, not the environment;
-/// the extension channel receives a non-secret port and a key-file path, and reads the key from that 0600 file.
-/// SPEC §16.7, LLM-01, ADR-0043.
+/// the extension channel receives a non-secret port, key-file path, and header name, and reads the key from that
+/// 0600 file. SPEC §16.7, LLM-01, ADR-0043.
 /// </summary>
 internal sealed class PiProcessFactory(SupervisorRuntimeOptions options)
 {
@@ -71,6 +71,9 @@ internal sealed class PiProcessFactory(SupervisorRuntimeOptions options)
         {
             startInfo.Environment["FORGEFLEET_STEER_PORT"] = steering.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
             startInfo.Environment["FORGEFLEET_STEER_KEY_FILE"] = steering.KeyFile;
+            // The header name is not a secret, and the extension must read the same one the adapter sends. Keeping
+            // it in the environment means the setting has one source rather than a hardcoded copy in the package.
+            startInfo.Environment["FORGEFLEET_STEER_KEY_HEADER"] = options.Steering.KeyHeader;
         }
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
