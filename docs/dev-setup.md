@@ -262,11 +262,20 @@ dotnet ef migrations add <Name> --project src/ForgeFleet.ControlPlane   --output
 bound to exactly one task revision instead of deleting the row or guessing:
 
 - `TaskId` is not a positive minted key, the task does not exist, or the task belongs to another project.
-  The migration reports how many rows are affected and writes nothing.
-- More than one legacy run resolves to the same `(TaskId, RequirementsRevision)` at its claim time
-  (`StartedAt`, or `CreatedAt` when it never started). The new rule is one run per revision, so the
-  migration refuses rather than pairing a run with a revision it did not execute or letting the unique
-  index fail after the backfill.
+  The migration reports how many rows are affected and writes nothing. A value that is too large for
+  `bigint` is reported here too, rather than failing with a raw `22003` during the cast.
+- More than one legacy run resolves to the same `(TaskId, RequirementsRevision)` at its claim time.
+  The claim time is the latest `RunLeased` event's `OccurredAt`, falling back to `CreatedAt` when the
+  run was never claimed. `StartedAt` is the later `Running` transition, after credentials are minted,
+  so the migration does not use it as the claim.
+- No task revision existed at the run's claim time. The migration refuses rather than binding the run
+  to the earliest revision it could not have executed.
+- A run has no `RunLeased` event but did start, and a revision was created between `CreatedAt` and
+  `StartedAt`. The claim could have happened on either side of that revision, so the migration refuses
+  instead of guessing which one the run executed.
+
+The new rule is one run per revision, so the migration refuses duplicate bindings rather than pairing a
+run with a revision it did not execute or letting the unique index fail after the backfill.
 
 Inspect the rows before changing anything:
 
@@ -274,11 +283,16 @@ Inspect the rows before changing anything:
 SELECT r."RunId", r."ProjectId", r."TaskId", r."CreatedAt", r."StartedAt"
 FROM control_plane.agent_runs r
 WHERE r."TaskId" !~ '^[1-9][0-9]*$'
+   OR NOT pg_input_is_valid(r."TaskId", 'bigint')
    OR NOT EXISTS (
        SELECT 1
        FROM control_plane.tasks t
        JOIN control_plane.task_revisions tr ON tr."TaskId" = t."TaskId"
-       WHERE t."TaskId" = CASE WHEN r."TaskId" ~ '^[1-9][0-9]*$' THEN r."TaskId"::bigint END
+       WHERE t."TaskId" = CASE
+             WHEN r."TaskId" ~ '^[1-9][0-9]*$'
+                  AND pg_input_is_valid(r."TaskId", 'bigint')
+             THEN r."TaskId"::bigint
+           END
          AND t."ProjectId" = r."ProjectId");
 ```
 
