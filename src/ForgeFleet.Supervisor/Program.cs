@@ -38,7 +38,7 @@ builder.Services.AddHttpClient<IRunStartClient, ControlPlaneRunStartClient>();
 SupervisorRuntimeAdapterCatalog.Register(builder.Services, runtimeOptions.Adapter);
 builder.Services.AddSingleton<IAgentRunHost, AgentSupervisor>();
 
-builder.Services.AddHostedService(sp => new SupervisorLoop(
+builder.Services.AddHostedService(static sp => new SupervisorLoop(
     sp.GetRequiredService<ILeaseClient>(),
     sp.GetRequiredService<IRunStartClient>(),
     sp.GetRequiredService<ICommandClient>(),

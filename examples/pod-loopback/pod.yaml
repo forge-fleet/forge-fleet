@@ -1,0 +1,75 @@
+# Two containers in one Pod, the shape ADR-0045 chose: the agent runs the bridge and Pi, and the Supervisor runs its own
+# image beside it. They share a network namespace, so the Supervisor's `127.0.0.1:43124` is the agent container's bridge.
+#
+# This is the Kubernetes shape, not the platform Job. Attempt namespaces come from the Worker's fixed template
+# (ADR-0028), so a Pod in the chart would make every attempt a Git change. SPEC §22 reserves `examples/` for exactly
+# this kind of hand-run recipe.
+#
+# `start.sh` is the runnable equivalent: it proves the same two-container, one-network-namespace transport with Docker,
+# because a `docker-desktop` cluster does not see locally built images. This manifest is what the same shape looks like
+# under a scheduler; `start.sh check` renders and lints it so it cannot drift from the running recipe.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-loopback
+  labels:
+    app.kubernetes.io/name: pod-loopback-example
+spec:
+  restartPolicy: Never
+  # Neither container needs an API token. Mounting one the agent could read widens the blast radius of a command the
+  # model runs, for nothing. SPEC §17 minimum security from day one.
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: agent
+      image: forgefleet/agent-pi:local
+      imagePullPolicy: Never
+      # The bridge is the entrypoint, because it must be Pi's parent. `start.sh` runs the probe in a second container that
+      # shares this one's network namespace, so the probe and the bridge sit where the Supervisor container would.
+      command: ["/usr/local/bin/forge-fleet-agent"]
+      args: ["bridge"]
+      env:
+        # Loopback only: this port reaches the Supervisor container and nothing outside the Pod.
+        - { name: FORGEFLEET_BRIDGE_PORT, value: "43124" }
+        # Pi needs a configuration directory; the workspace is where the probe starts it.
+        - { name: PI_CODING_AGENT_DIR, value: "/tmp/agent" }
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
+      # Storage is requested and bounded: a mounted emptyDir and Pi's own scratch files are ephemeral, and an unbounded
+      # emptyDir lets a runaway tool fill the node. The workspace is the same volume the agent image uses.
+      resources:
+        requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 256Mi }
+        limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi }
+      volumeMounts:
+        - { name: workspace, mountPath: /workspace }
+        - { name: agent-config, mountPath: /tmp/agent }
+    - name: supervisor
+      image: forgefleet/supervisor:local
+      imagePullPolicy: Never
+      # A Control Plane is required for the host to start at all (SPEC §19 LC-09). This recipe starts none, so the
+      # container is expected to refuse and exit; it is here to show the two images side by side on one network
+      # namespace. The assigned-mode wiring is the sibling slice, not this one.
+      env:
+        - { name: Supervisor__ControlPlane__BaseUrl, value: "http://127.0.0.1:9" }
+        - { name: Supervisor__ControlPlane__Token, value: "not-used-by-this-recipe" }
+        - { name: Supervisor__Runtime__Transport, value: "Bridge" }
+        - { name: Supervisor__Runtime__BridgeEndpoint, value: "http://127.0.0.1:43124" }
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: { drop: ["ALL"] }
+      resources:
+        requests: { cpu: 50m, memory: 64Mi, ephemeral-storage: 64Mi }
+        limits: { cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi }
+  volumes:
+    # An emptyDir is sized by the container's ephemeral-storage limit above; sizeLimit here would also work, and a
+    # missing one is what lets a runaway write fill the node.
+    - name: workspace
+      emptyDir: { sizeLimit: 1Gi }
+    - name: agent-config
+      emptyDir: { sizeLimit: 64Mi }

@@ -288,11 +288,20 @@ will not do, and a Python *project* still gets its own flavour image the way .NE
 own work — both are offline and need no cluster. It is pinned by version and per-architecture
 checksum, like `gh`, and the build fails if the resolved version drifts.
 
+The base also carries the `@forge-fleet/agent` app at `images/agent-pi/agent`: one Node package with two
+process roles. The **bridge** starts Pi as its child and exposes the adapter's JSONL protocol on the Pod's
+loopback, so a sidecar Supervisor with a separate PID namespace can drive it
+([ADR-0045](docs/adr/0045-lease-owner-and-supervisor-transport.md)); the **steering extension** is the module
+Pi loads with `-e` ([ADR-0043](docs/adr/0043-pi-immediate-steering-extension-channel.md)). The two share the
+loopback address, the environment allowlist, and the process-group reaper, and stay separate processes
+because one is Pi's parent and the other runs inside Pi.
+
 The **Supervisor** is a separate image, [images/supervisor](images/supervisor), and the agent images do
 not contain it. It runs as its own container beside the agent in the attempt Pod, so the untrusted agent
 process never shares a PID namespace — or an environment — with the process that holds the Control Plane
 credential. It compiles once, as a self-contained single-file binary on a digest-pinned `runtime-deps`
-base, so no .NET SDK enters an agent image.
+base, so no .NET SDK enters an agent image. Its `Supervisor:Runtime:Transport` selects `Process` (Pi as its
+own child, the in-container shape) or `Bridge` (the agent container's loopback bridge).
 
 ```bash
 # The Supervisor, built on its own. The repository is a named context: this directory is the
@@ -410,8 +419,10 @@ docker run --rm --entrypoint dotnet ghcr.io/forge-fleet/forge-fleet/agent-pi-dot
 
 The image runs the agent, not a Forge Fleet task: the Supervisor is its own image, not a layer here, so
 nothing in an agent image has a Control Plane client or a lease. What you can exercise is the image
-contract — Pi answering a prompt, and the .NET SDK building a project in a mounted workspace. The sidecar
-shape and the lease hand-over are [#87](https://github.com/forge-fleet/forge-fleet/issues/87).
+contract — Pi answering a prompt, the .NET SDK building a project in a mounted workspace, and the bridge
+carrying a JSONL exchange from a second container in the same network namespace
+([examples/pod-loopback](examples/pod-loopback)). The assigned-mode lease hand-over and the Kubernetes Job
+are [#87](https://github.com/forge-fleet/forge-fleet/issues/87) and [#74](https://github.com/forge-fleet/forge-fleet/issues/74).
 
 ### Local cluster
 

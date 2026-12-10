@@ -1,4 +1,4 @@
-// Forge Fleet Pi steering extension.
+// Forge Fleet Pi steering extension — one role of the `@forge-fleet/agent` package.
 //
 // The Supervisor starts Pi with this package loaded by an explicit `-e` path and with three non-secret environment
 // values: the loopback HTTP port, the path to a 0600 file holding the attempt's steer key, and the header carrying
@@ -9,6 +9,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import { createServer } from "node:http";
+import { LOOPBACK } from "./loopback.mjs";
 
 const MAX_BODY_BYTES = 64 * 1024;
 const DEFAULT_KEY_HEADER = "x-forgefleet-steer-key";
@@ -114,6 +115,6 @@ export default function forgeFleetSteer(pi) {
   // A port already held by another session is not a reason to crash Pi: the health check fails and that session is
   // queue-only. The first steerable session owns the configured port; per-session ports are a separate change.
   server.on("error", () => {});
-  server.listen(port, "127.0.0.1");
+  server.listen(port, LOOPBACK);
   pi.on("session_shutdown", () => server.close());
 }

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using ForgeFleet.Contracts.Runtime;
 
@@ -25,6 +24,16 @@ internal sealed class PiSteerChannel
     private readonly string _keyHeader;
     private int _reachable;
 
+    /// <summary>
+    /// The only constructor is private so a channel cannot be built without the loopback and key checks in
+    /// <see cref="Create"/>. S3453 reads a nullable factory return as "never instantiated", but the type is
+    /// constructed here and nowhere else; a public constructor would let a caller skip those checks, which is the
+    /// property the private one protects. SPEC §16.3, ADR-0043.
+    /// </summary>
+    [SuppressMessage(
+        "Minor Code Smell",
+        "S3453:Classes should not have only \"private\" constructors",
+        Justification = "The private constructor is the guard: Create is the only path that validates the loopback endpoint and the steer key.")]
     private PiSteerChannel(Uri endpoint, string key, string keyHeader)
     {
         // A trailing slash makes the relative paths append to a configured prefix instead of replacing its last
@@ -112,7 +121,7 @@ internal sealed class PiSteerChannel
 
             var body = await response.Content.ReadFromJsonAsync<HealthReply>(PiRpcJson.SerializerOptions, cancellationToken)
                 .ConfigureAwait(false);
-            var ok = body?.Ok == true;
+            var ok = body is { Ok: true };
             Interlocked.Exchange(ref _reachable, ok ? 1 : 0);
             return ok;
         }
@@ -166,7 +175,7 @@ internal sealed class PiSteerChannel
 
             var body = await response.Content.ReadFromJsonAsync<SteerReply>(PiRpcJson.SerializerOptions, deadline.Token)
                 .ConfigureAwait(false);
-            if (body?.Accepted != true)
+            if (body is not { Accepted: true })
             {
                 return new DeliveryResult(
                     DeliveryStatus.Failed,

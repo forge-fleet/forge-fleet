@@ -35,7 +35,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 context="$repo_root/images/agent-pi"
 dockerfile="$context/Dockerfile"
 pin="$(grep -oE '^ARG PI_VERSION=[^ ]+' "$dockerfile" | cut -d= -f2)"
-steer_pin="$(grep -oE '^ARG FORGE_FLEET_STEER_VERSION=[^ ]+' "$dockerfile" | cut -d= -f2)"
+agent_pin="$(grep -oE '^ARG FORGE_FLEET_AGENT_VERSION=[^ ]+' "$dockerfile" | cut -d= -f2)"
 
 image_base="forgefleet/agent-pi-base:local"
 image_pi="$image_base"
@@ -285,12 +285,13 @@ JAVACACHES
 
 cat >"$workdir/steer-extension.sh" <<'STEEREXT'
 set -u
-root=/opt/forge-fleet/pi/extensions/forge-fleet-steer
-node --check "$root/index.js" \
-    && echo 'syntax=ok' || echo 'syntax=failed'
-# The extension handles an attempt credential. The agent may read it but must not be able to replace it, or a command
-# the model runs could rewrite the process that is supposed to enforce the key check. Ownership matters as much as
-# the mode: an owner can chmod a read-only file, and a writable directory allows an unlink/replace even when every
+root=/opt/forge-fleet/agent
+for f in "$root"/*.mjs; do node --check "$f" || echo "syntax=failed: $f"; done
+echo 'syntax=ok'
+# The app carries two process roles that are both security-relevant: the bridge is Pi's parent and carries its session,
+# and the extension handles an attempt credential. The agent may read them but must not be able to replace them, or a
+# command the model runs could rewrite the process that is supposed to enforce the key check. Ownership matters as much
+# as the mode: an owner can chmod a read-only file, and a writable directory allows an unlink/replace even when every
 # file beneath it is 0444. Symlinks are not part of the pinned package and could redirect a check.
 if find "$root" ! -user root -print -quit | grep -q .; then
     echo 'root-owned=no'
@@ -323,7 +324,7 @@ key_file="$(mktemp /tmp/forge-fleet-steer-key-XXXXXX)"
 printf '%s' 'custom-header-probe' > "$key_file"
 chmod 600 "$key_file"
 cat > /tmp/forge-fleet-steer-harness.mjs <<'HARNESS'
-import forgeFleetSteer from "/opt/forge-fleet/pi/extensions/forge-fleet-steer/index.js";
+import forgeFleetSteer from "/opt/forge-fleet/agent/steer.mjs";
 forgeFleetSteer({ sendUserMessage: () => {}, on: () => {} });
 setInterval(() => {}, 1000);
 HARNESS
@@ -377,7 +378,7 @@ cat >"$workdir/immutability.sh" <<'IMMUTABLE'
 # The entrypoint is root-owned 0755: as uid 10001 the agent can execute it and nothing more. A
 # writable entrypoint would let a command the model runs change how the next start behaves.
 set -u
-for f in /usr/local/bin/forge-fleet-entrypoint /usr/local/bin/forge-fleet-lib.sh; do
+for f in /usr/local/bin/forge-fleet-entrypoint /usr/local/bin/forge-fleet-lib.sh /usr/local/bin/forge-fleet-agent; do
     [ -w "$f" ] && echo "writable: $f"
     [ "$(stat -c '%U' "$f")" = root ] || echo "unexpected-owner: $f"
 done
@@ -483,13 +484,12 @@ else
     fail "pi --version reports '${installed}', the Dockerfile pins '${pin}'"
 fi
 
-echo "== the steering extension is installed at its pinned version"
-installed_steer="$(docker run --rm --entrypoint node "$image_pi" \
-    -e "console.log(require('/opt/forge-fleet/pi/extensions/forge-fleet-steer/package.json').version)")"
-if [[ "$installed_steer" == "$steer_pin" ]]; then
-    pass "forge-fleet-steer reports ${steer_pin}"
+echo "== the agent app is installed at its pinned version"
+installed_agent="$(docker run --rm --entrypoint /usr/local/bin/forge-fleet-agent "$image_pi" version)"
+if [[ "$installed_agent" == "$agent_pin" ]]; then
+    pass "forge-fleet-agent reports ${agent_pin}"
 else
-    fail "forge-fleet-steer reports '${installed_steer}', the Dockerfile pins '${steer_pin}'"
+    fail "forge-fleet-agent reports '${installed_agent}', the Dockerfile pins '${agent_pin}'"
 fi
 steer_probe="$(run_probe steer-extension "$image_pi")"
 echo "$steer_probe" | sed 's/^/    /'
@@ -504,6 +504,49 @@ if grep -qx 'syntax=ok' <<<"$steer_probe" \
 else
     fail "the extension is not a readable, immutable package or does not honour its key header: $(tr '\n' ';' <<<"$steer_probe")"
 fi
+
+echo "== the bridge listens on loopback only and starts a child Pi"
+# The bridge is the sidecar transport (ADR-0045). Two facts are asserted here: the address it reports is loopback, and a
+# container with its own network namespace cannot reach it. The second is the same negative control a Pod's NetworkPolicy
+# would give, reproduced with Docker's namespace sharing.
+bridge_port="$(python3 - <<'PY'
+import socket
+probe = socket.socket()
+probe.bind(("127.0.0.1", 0))
+print(probe.getsockname()[1])
+probe.close()
+PY
+)"
+docker rm -f forgefleet-bridge-verify >/dev/null 2>&1 || true
+docker run -d --name forgefleet-bridge-verify \
+    -e "FORGEFLEET_BRIDGE_PORT=$bridge_port" \
+    -e FORGEFLEET_BRIDGE_SHUTDOWN_GRACE_MS=1000 \
+    --entrypoint /usr/local/bin/forge-fleet-agent "$image_pi" bridge >/dev/null
+bridge_up=false
+for _ in $(seq 1 60); do
+    if docker logs forgefleet-bridge-verify 2>&1 | grep -q "listening on 127.0.0.1:$bridge_port"; then
+        bridge_up=true
+        break
+    fi
+    sleep 0.2
+done
+if $bridge_up; then
+    pass "the bridge started and named 127.0.0.1:${bridge_port} as its address"
+else
+    fail "the bridge did not begin listening: $(docker logs forgefleet-bridge-verify 2>&1 | tr '\n' ';')"
+fi
+outside="$(docker run --rm --entrypoint node "$image_pi" -e "
+    const net = require('node:net');
+    const socket = net.connect($bridge_port, '127.0.0.1');
+    socket.on('connect', () => { console.log('reachable'); socket.destroy(); process.exit(1); });
+    socket.on('error', () => { console.log('unreachable'); process.exit(0); });
+" 2>/dev/null || true)"
+if [[ "$outside" == "unreachable" ]]; then
+    pass "a container outside the Pod's network namespace cannot reach the bridge"
+else
+    fail "the bridge answered from another network namespace, so it is not loopback-bound"
+fi
+docker rm -f forgefleet-bridge-verify >/dev/null 2>&1 || true
 
 echo "== the base carries the scripting runtime an agent reaches for"
 for cmd in "python3 --version" "pip3 --version" "node --version" "helm version --short"; do

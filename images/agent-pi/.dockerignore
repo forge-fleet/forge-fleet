@@ -6,5 +6,5 @@
 !Dockerfile
 !entrypoint.sh
 !lib.sh
-!extensions
-!extensions/**
+!agent
+!agent/**

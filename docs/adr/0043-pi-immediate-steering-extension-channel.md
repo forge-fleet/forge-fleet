@@ -1,12 +1,12 @@
 # ADR-0043: Immediate steering reaches a live Pi session through a pinned extension channel
 
-|                    |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**         | Accepted (PoC, adapter-level); deployment evidence pending |
-| **Date**           | 2026-12-10                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| **Spec**           | [§16.3 Steering modes](../../SPEC.md#163-steering-modes) · [§16.7 Supervisor and runtime adapter](../../SPEC.md#167-agent-supervisor-and-runtime-adapter-net) · [§27 Contract status](../../SPEC.md#27-contract-status)                                                                                                                                                                                                                                                                                                                               |
-| **Related**        | [ADR-0041](0041-pi-rpc-runtime-adapter.md) the Pi RPC adapter · [ADR-0008](0008-attempt-scoped-llm-tokens.md) attempt-scoped credentials · [issue #110](https://github.com/forge-fleet/forge-fleet/issues/110) · [issue #117](https://github.com/forge-fleet/forge-fleet/issues/117) deployment evidence · [issue #94](https://github.com/forge-fleet/forge-fleet/issues/94)                                                                                                                                                                                                                                                                    |
-| **Verification**   | [PiRpcAgentRuntimeTests](../../tests/unit/ForgeFleet.Supervisor.Tests/PiRpcAgentRuntimeTests.cs) · [SteerKeyTests](../../tests/unit/ForgeFleet.Contracts.Tests/SteerKeyTests.cs) · [SupervisorRuntimeOptionsTests](../../tests/unit/ForgeFleet.Supervisor.Tests/SupervisorRuntimeOptionsTests.cs) · [verify-agent-image.sh](../../scripts/m0/verify-agent-image.sh) · [FakeSteerExtension](../../tests/unit/ForgeFleet.Supervisor.Tests/FakeSteerExtension.cs) |
+|                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**       | Accepted (PoC, adapter-level); deployment evidence pending                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **Date**         | 2026-12-10                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **Spec**         | [§16.3 Steering modes](../../SPEC.md#163-steering-modes) · [§16.7 Supervisor and runtime adapter](../../SPEC.md#167-agent-supervisor-and-runtime-adapter-net) · [§27 Contract status](../../SPEC.md#27-contract-status)                                                                                                                                                                                                                                        |
+| **Related**      | [ADR-0041](0041-pi-rpc-runtime-adapter.md) the Pi RPC adapter · [ADR-0008](0008-attempt-scoped-llm-tokens.md) attempt-scoped credentials · [issue #110](https://github.com/forge-fleet/forge-fleet/issues/110) · [issue #117](https://github.com/forge-fleet/forge-fleet/issues/117) deployment evidence · [issue #94](https://github.com/forge-fleet/forge-fleet/issues/94)                                                                                   |
+| **Verification** | [PiRpcAgentRuntimeTests](../../tests/unit/ForgeFleet.Supervisor.Tests/PiRpcAgentRuntimeTests.cs) · [SteerKeyTests](../../tests/unit/ForgeFleet.Contracts.Tests/SteerKeyTests.cs) · [SupervisorRuntimeOptionsTests](../../tests/unit/ForgeFleet.Supervisor.Tests/SupervisorRuntimeOptionsTests.cs) · [verify-agent-image.sh](../../scripts/m0/verify-agent-image.sh) · [FakeSteerExtension](../../tests/unit/ForgeFleet.Supervisor.Tests/FakeSteerExtension.cs) |
 
 ## Context
 
@@ -31,10 +31,10 @@ The repository evaluated the options named by the issue:
 - **`pi-remote` variants** expose a daemon, but their control surface is a browser/session app, not a small
   authenticated call that the Supervisor can make per instruction.
 
-The issue's own instruction is to choose and record the decision. This ADR chooses a **first-party, pinned extension
-package** at [`images/agent-pi/extensions/forge-fleet-steer`](../../images/agent-pi/extensions/forge-fleet-steer). It is
-Apache-2.0, the repository's license, contains no copied third-party code, and therefore adds no redistribution
-notice. `agit` (MIT) and Steermate (Apache-2.0) remain compatible reference implementations; the image does not
+The issue's own instruction is to choose and record the decision. This ADR chooses a **first-party, pinned extension**
+shipped inside the `@forge-fleet/agent` package at [`images/agent-pi/agent`](../../images/agent-pi/agent) as
+`steer.mjs`. It is Apache-2.0, the repository's license, contains no copied third-party code, and therefore adds no
+redistribution notice. `agit` (MIT) and Steermate (Apache-2.0) remain compatible reference implementations; the image does not
 redistribute either.
 
 ## Decision
@@ -46,8 +46,8 @@ contract. When it is true the adapter first requires the pinned package to exist
 loopback `http(s)` URL with an explicit port, requires a well-formed attempt steer key, writes that key to a `0600`
 file in the session's existing `0700` agent directory, and starts Pi with the package loaded by an explicit `-e`
 path. A missing package leaves the session queue-only before a key file or channel environment exists; the adapter
-does not probe a listener that Pi never loaded. The package is installed in the image at
-`/opt/forge-fleet/pi/extensions/forge-fleet-steer`, owned by root and not writable by the agent.
+does not probe a listener that Pi never loaded. The module is installed in the image at
+`/opt/forge-fleet/agent/steer.mjs` inside a root-owned package, and neither file nor directory is writable by the agent.
 
 The extension receives three non-secret values in its environment: `FORGEFLEET_STEER_PORT`,
 `FORGEFLEET_STEER_KEY_FILE`, and `FORGEFLEET_STEER_KEY_HEADER` (from `Steering:KeyHeader`). It reads the key file
@@ -166,6 +166,7 @@ port 80 or 443. The extension is loaded with `-e` rather than discovered from a 
   well-formed key on each claim and does not repeat it on a re-claim. `CredentialRecordRenderingTests` and
   `WorkerLeaseRenderingTests` assert neither lease record prints it; `RuntimeCredentialRenderingTests` covers
   `AgentTask` and `AgentRunAssignment`.
-- `scripts/m0/verify-agent-image.sh` asserts the image's `@forge-fleet/pi-steer` package version equals the Dockerfile
-  pin, `node --check` accepts `index.js`, every path is root-owned with no symlinks, and no file or directory is
-  writable by uid 10001. It also keeps the existing no-secret scan, so the extension cannot carry a key into the image.
+- `scripts/m0/verify-agent-image.sh` asserts the image's `@forge-fleet/agent` package version equals the Dockerfile
+  pin, `node --check` accepts every module in it (`steer.mjs` among them), every path is root-owned with no symlinks,
+  and no file or directory is writable by uid 10001. It also keeps the existing no-secret scan, so the extension
+  cannot carry a key into the image.

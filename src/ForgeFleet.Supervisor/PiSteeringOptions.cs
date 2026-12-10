@@ -23,7 +23,7 @@ public sealed class PiSteeringOptions
     /// The pinned Pi package loaded with <c>-e</c>. The image installs it at this path; a host that does not have
     /// the extension leaves <see cref="Enabled"/> false. A missing path makes the health check fail, not the run.
     /// </summary>
-    public string ExtensionPath { get; set; } = "/opt/forge-fleet/pi/extensions/forge-fleet-steer";
+    public string ExtensionPath { get; set; } = "/opt/forge-fleet/agent/steer.mjs";
 
     /// <summary>The header carrying the attempt-scoped steer key. The extension rejects a missing or wrong value.</summary>
     public string KeyHeader { get; set; } = "X-ForgeFleet-Steer-Key";

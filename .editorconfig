@@ -20,6 +20,11 @@ dotnet_diagnostic.CA1062.severity = none
 dotnet_diagnostic.CA1848.severity = none
 dotnet_diagnostic.CS8618.severity = error
 
+# S3453 asks why a class has only private constructors; it fires when the only factory returns a nullable, because that
+# reads as "never constructed". It is suppressed per type, where the private constructor is deliberate, rather than
+# disabled globally. The SonarAnalyzer.CSharp version the build pins does not ship the rule, so the suppression is inert
+# in CI and quiet in the IDE; it must not become a reason to make such a constructor public.
+
 # Sonar defaults many rules to Info, and `dotnet build -warnaserror` ignores Info. Elevating the
 # whole Sonar category to warning is what makes the build step fail on every Sonar finding, so
 # "SonarLint clean" means the same thing in CI as it does in the IDE. Non-Sonar analyzer rules
