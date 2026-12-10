@@ -139,11 +139,24 @@ public sealed class SupervisorRuntimeOptionsTests
     {
         // The bridge hands a path to a process in another container. A relative one names nothing Pi can open, so it is
         // refused before the host starts rather than at the first session. ADR-0045.
-        var exception = Assert.Throws<InvalidOperationException>(() =>
+        var relativeVolume = Assert.Throws<InvalidOperationException>(() =>
             SupervisorRuntimeOptions.Bind(Configured(
                 ("Supervisor:Runtime:Transport", "Bridge"),
                 ("Supervisor:Runtime:SharedVolumePath", "relative/path"))));
-        Assert.Contains("must be an absolute path", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("must be an absolute path", relativeVolume.Message, StringComparison.Ordinal);
+
+        // Both halves are checked, not just the volume: a relative agent root names nothing Pi can open either.
+        var relativeAgent = Assert.Throws<InvalidOperationException>(() =>
+            SupervisorRuntimeOptions.Bind(Configured(
+                ("Supervisor:Runtime:Transport", "Bridge"),
+                ("Supervisor:Runtime:SharedVolumePath", "/run/shared"),
+                ("Supervisor:Runtime:AgentDirectoryPath", "agent"))));
+        Assert.Contains("must be an absolute path", relativeAgent.Message, StringComparison.Ordinal);
+
+        // The shipped defaults are absolute and are what an unconfigured bridge host uses.
+        var defaults = SupervisorRuntimeOptions.Bind(Configured(("Supervisor:Runtime:Transport", "Bridge")));
+        Assert.Equal("/var/run/forge-fleet/agent", defaults.SharedVolumePath);
+        Assert.Equal("/var/run/forge-fleet/agent", defaults.AgentDirectoryPath);
 
         var options = SupervisorRuntimeOptions.Bind(Configured(
             ("Supervisor:Runtime:Transport", "Bridge"),
