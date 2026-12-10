@@ -3,6 +3,10 @@
 # Targets cover only the local VM; bootstrap-level targets are described in
 # docs/architecture/infrastructure-management.md §4 and are not implemented.
 
+# make finds this file by walking up, so a target may be invoked from a subdirectory. Everything below is relative to
+# the repository root, not to the caller's directory.
+ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+
 VM_NAME ?= forgefleet
 VM_CONFIG ?= infrastructure/local/lima.yaml
 LOCAL_PORT ?= 16443
@@ -102,21 +106,21 @@ supervisor-image-check:
 # bound to 127.0.0.1 and every credential is generated into .dev/ (gitignored) on the first start. Development only;
 # the real topology is K3s (SPEC §13). ADR-0046, docs/dev-setup.md.
 dev-stack:
-	./scripts/dev/stack.sh up
+	$(ROOT)/scripts/dev/stack.sh up
 
 dev-stack-down:
-	./scripts/dev/stack.sh down
+	$(ROOT)/scripts/dev/stack.sh down
 
 dev-stack-restart:
-	./scripts/dev/stack.sh restart
+	$(ROOT)/scripts/dev/stack.sh restart
 
 dev-stack-status:
-	./scripts/dev/stack.sh status
+	$(ROOT)/scripts/dev/stack.sh status
 
 # Destructive: stops the stack and deletes the PostgreSQL volume (runs, grants, projects, users), the signing key, the
 # Gateway operator token, and the operator password. `make dev-stack` then starts a fresh stack.
 dev-stack-reset:
-	./scripts/dev/stack.sh reset
+	$(ROOT)/scripts/dev/stack.sh reset
 
 # Console users, which are rows in the same PostgreSQL database the Control Plane reads at login, created and deleted
 # through the Control Plane's own `users` verb over the same ConnectionString. USERNAME is required for create and
@@ -127,7 +131,7 @@ DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefl
 DEV_ENV := env DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
 # --no-launch-profile: the command needs no launch profile, and `dotnet run` otherwise prints "Using launch settings
 # from …" before the table.
-DEV_USERS := $(DEV_ENV) dotnet run --project src/ForgeFleet.ControlPlane --no-build --no-launch-profile -- users
+DEV_USERS := $(DEV_ENV) dotnet run --project $(ROOT)/src/ForgeFleet.ControlPlane --no-build --no-launch-profile -- users
 
 # @-prefixed lines keep make from echoing the long command line; only the command's output is worth reading.
 users-list:
