@@ -121,6 +121,7 @@ export interface AgentEventPage {
   runId: number;
   nextSequence: number;
   hasMore: boolean;
+  historyExpired: boolean;
   events: AgentEvent[];
 }
 
@@ -134,7 +135,8 @@ export interface CommandSummary {
   createdAt: string;
   expiresAt: string;
   deliveryStatus: CommandDeliveryStatus;
-  leaseEpoch: number | null;
+  /** Omitted until a worker is handed the command; absence means not delivered. */
+  leaseEpoch?: number | null;
 }
 
 export interface CommandListPage {

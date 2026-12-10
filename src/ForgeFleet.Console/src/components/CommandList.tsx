@@ -20,7 +20,7 @@ export function CommandList({ commands }: { commands: CommandSummary[] }) {
             {formatInstant(command.createdAt)}
           </div>
           <div className="command-detail">
-            {command.leaseEpoch === null
+            {command.leaseEpoch == null
               ? 'Not delivered yet'
               : `Delivered at lease epoch ${command.leaseEpoch}`}
           </div>
