@@ -127,7 +127,7 @@ A change to an agent, a skill, or their frontmatter also runs
 skill that silently does not load.
 
 A change to the agent container's Node app ([images/agent-pi/agent](images/agent-pi/agent)) also runs
-`node --test tests/agent-pi/`. It needs Node and nothing else — no Docker, no cluster, no Pi — and it asserts
+`node --test tests/agent-pi/*.test.mjs`. An explicit glob, not the directory: Node 24 resolves a directory argument as a module path and fails with `MODULE_NOT_FOUND`. It needs Node and nothing else — no Docker, no cluster, no Pi — and it asserts
 what a .NET test cannot see: the start-frame environment allowlist and the address the bridge binds. CI runs
 it in the required job.
 
