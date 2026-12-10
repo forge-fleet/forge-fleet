@@ -228,7 +228,7 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
             subject: "owner-other",
             scoping: ProjectScopingOptions.For(projectId, "owner-other"));
         using var otherRunClient = otherRunFactory.CreateClient();
-        await CreateRunForAsync(otherRunClient);
+        await CreateRunForAsync(otherRunClient, projectId);
 
         // The caller's own project has none of them.
         var page = await (await ListAsync()).Content.ReadFromJsonAsync<JsonObject>();
@@ -307,10 +307,10 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
         return body!["projectId"]!.GetValue<long>();
     }
 
-    private static async Task<long> CreateTaskAsync(HttpClient client)
+    private static async Task<long> CreateTaskAsync(HttpClient client, long projectId)
     {
         var response = await client.PostAsync(
-            "/v1/tasks",
+            $"/v1/projects/{projectId.ToString(CultureInfo.InvariantCulture)}/tasks",
             JsonContent.Create(new
             {
                 instruction = "do the work",
@@ -323,13 +323,13 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
         return body!["taskId"]!.GetValue<long>();
     }
 
-    private static async Task CreateRunForAsync(HttpClient client)
+    private static async Task CreateRunForAsync(HttpClient client, long projectId)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = JsonContent.Create(new
             {
-                taskId = await CreateTaskAsync(client),
+                taskId = await CreateTaskAsync(client, projectId),
                 requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",

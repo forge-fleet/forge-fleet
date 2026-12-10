@@ -184,11 +184,13 @@ public sealed class PostgresCommandDeliveryStoreTests(PostgresFixture fixture)
         TimeSpan? commandLifetime = null)
     {
         var runs = new PostgresAgentRunStore(db, NullLogger<PostgresAgentRunStore>.Instance);
+        // A helper call is one run, and a revision accepts at most one run, so each call seeds its own task.
+        var taskId = await TestTasks.SeedAsync(db, _projectId);
         var created = Assert.IsType<CreateRunResult.Created>(await runs.CreateAsync(
             new NewAgentRun
             {
                 ProjectId = _projectId,
-                TaskId = 1,
+                TaskId = taskId,
                 RequirementsRevision = 1,
                 AgentId = "developer",
                 AttemptId = $"attempt-{Guid.NewGuid():n}",
