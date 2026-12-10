@@ -60,7 +60,8 @@ make users-provision USERNAME=alice
 
 # A second operator inside a project that already exists and that this actor owns. The project id is the one the
 # actor owns: on a fresh stack project 1 belongs to local-operator, and `users-provision` gave alice a different id.
-make users-create USERNAME=bob ACTOR_ID=alice PROJECT_ID=<alice's project id> CAPABILITIES="steer tasks"
+# Replace 2 with the id `users-provision` printed for alice; project 1 belongs to local-operator on a fresh stack.
+make users-create USERNAME=bob ACTOR_ID=alice PROJECT_ID=2 CAPABILITIES="steer tasks"
 
 make users-delete USERNAME=alice
 ```
@@ -139,8 +140,8 @@ curl -s -b "$jar" http://127.0.0.1:5173/v1/projects/1/tasks
 rm -f "$jar"   # the jar holds the session cookie
 ```
 
-`jq` is used for the body so any password is encoded correctly; `jq` is also a dependency of the stack's own tooling
-checks elsewhere in this guide.
+`jq` is used for the body so any password is encoded correctly. It is a prerequisite of this manual example, not of
+`make dev-stack`, which does not require it.
 
 A script or `curl` that would rather not keep a cookie can send a bearer token instead, minted with
 `dotnet user-jwts` as [the Database section](#database) describes: `-H "Authorization: Bearer <token>"`.
