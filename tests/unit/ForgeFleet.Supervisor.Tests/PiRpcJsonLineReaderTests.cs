@@ -33,12 +33,16 @@ public sealed class PiRpcJsonLineReaderTests
     }
 
     [Fact]
-    public async Task ARecordThatExceedsTheBound_IsRejectedInsteadOfBuffered()
+    public async Task ARecordThatExceedsTheBound_IsDiscardedThroughItsLf_AndTheNextRecordIsRead()
     {
-        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(new string('a', 64) + "\n"));
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(new string('a', 64) + "\n" + "after\n"));
         var reader = new PiRpcJsonLineReader(stream, maxRecordBytes: 16);
 
-        await Assert.ThrowsAsync<InvalidDataException>(() => reader.ReadLineAsync(CancellationToken.None).AsTask());
+        var exception = await Assert.ThrowsAsync<PiRpcRecordTooLargeException>(
+            () => reader.ReadLineAsync(CancellationToken.None).AsTask());
+        Assert.Equal(64, exception.RecordBytes);
+        Assert.Equal(16, exception.MaxRecordBytes);
+        Assert.Equal("after", await reader.ReadLineAsync(CancellationToken.None));
     }
 
     [Fact]

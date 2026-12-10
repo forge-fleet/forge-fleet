@@ -56,6 +56,13 @@ public sealed class SupervisorRuntimeOptions
     public TimeSpan ShutdownGrace { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    /// The largest single RPC record the adapter buffers. Pi truncates ordinary tool output, but image blocks and
+    /// extension payloads are larger, so this is a memory guard rather than a protocol ceiling. A record over the
+    /// bound is dropped and the reader resynchronizes at its LF; the session keeps running. SPEC §16.7.
+    /// </summary>
+    public int MaxRecordBytes { get; set; } = PiRpcJsonLineReader.DefaultMaxRecordBytes;
+
+    /// <summary>
     /// Reads <see cref="SectionName"/> and normalizes the adapter name. An unknown adapter throws here, before the
     /// host starts, so the refusal is testable without launching the Supervisor and there is no fallback to the fake.
     /// </summary>
