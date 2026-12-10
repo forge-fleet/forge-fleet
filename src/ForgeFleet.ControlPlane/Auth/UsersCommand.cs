@@ -54,6 +54,11 @@ public static class UsersCommand
         };
     }
 
+    /// <summary>
+    /// The users as a table, one row each. Column widths follow the content so a long actor or capability list widens
+    /// its column instead of wrapping mid-value, and the created instant is short (<c>yyyy-MM-dd HH:mm</c>) because a
+    /// developer reads it to tell one run from another, not to the second.
+    /// </summary>
     private static async Task<int> ListAsync(IUserStore users)
     {
         var all = await users.ListAsync(CancellationToken.None).ConfigureAwait(false);
@@ -63,12 +68,39 @@ public static class UsersCommand
             return 0;
         }
 
-        foreach (var user in all)
+        var rows = all
+            .Select(user => new[]
+            {
+                user.UserName ?? string.Empty,
+                user.ActorId,
+                user.ProjectId.ToString(CultureInfo.InvariantCulture),
+                string.Join(' ', user.Capabilities),
+                user.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+            })
+            .ToList();
+
+        string[] headers = ["USERNAME", "ACTOR", "PROJECT", "CAPABILITIES", "CREATED"];
+        var widths = headers
+            .Select((header, column) => Math.Max(header.Length, rows.Max(row => row[column].Length)))
+            .ToArray();
+
+        WriteRow(headers, widths);
+        WriteRow(widths.Select(width => new string('-', width)).ToArray(), widths);
+        foreach (var row in rows)
         {
-            Console.WriteLine(Describe(user));
+            WriteRow(row, widths);
         }
 
         return 0;
+    }
+
+    private static void WriteRow(string[] cells, int[] widths)
+    {
+        // Two spaces between columns; the last cell is not padded, so a trailing space never survives in a pipe.
+        var line = string.Join(
+            "  ",
+            cells.Select((cell, index) => index == cells.Length - 1 ? cell : cell.PadRight(widths[index])));
+        Console.WriteLine(line);
     }
 
     private static async Task<int> CreateAsync(IUserStore users, CommandLine options)
@@ -89,10 +121,9 @@ public static class UsersCommand
         }
 
         var created = await users.CreateAsync(user, CancellationToken.None).ConfigureAwait(false);
-        Console.WriteLine(Describe(created));
         // The plaintext exists only on this command's input: Identity stores a hash, so it can never be read back and
         // must be printed once, here, or the user is unusable. ADR-0047.
-        Console.WriteLine($"Password: {user.Password}");
+        Describe(created, user.Password);
         return 0;
     }
 
@@ -145,7 +176,9 @@ public static class UsersCommand
             await users.ResetPasswordAsync(provisioned, resolved.Password, CancellationToken.None).ConfigureAwait(false);
         }
 
-        Console.WriteLine(Describe(provisioned));
+        // A provision that did not rotate keeps the password that already worked, and this command cannot read it back;
+        // say so rather than printing an empty field.
+        Describe(provisioned, options.Bool("--reset-password") ? resolved.Password : null);
         return 0;
     }
 
@@ -253,11 +286,27 @@ public static class UsersCommand
     private static string GeneratePassword() =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private static string Describe(User user) =>
-        string.Create(
-            CultureInfo.InvariantCulture,
-            $"{user.UserName}\tactor={user.ActorId}\tproject={user.ProjectId}\t"
-            + $"capabilities={string.Join(' ', user.Capabilities)}\tcreated={user.CreatedAt:u}");
+    /// <summary>
+    /// Prints one user as labelled lines, so a name or a capability list never wraps a tab stop. <paramref name="password"/>
+    /// is present only when this command generated or set it. ADR-0047, ADR-0048.
+    /// </summary>
+    private static void Describe(User user, string? password)
+    {
+        Console.WriteLine($"Username      {user.UserName}");
+        Console.WriteLine($"Actor         {user.ActorId}");
+        Console.WriteLine($"Project       {user.ProjectId.ToString(CultureInfo.InvariantCulture)}");
+        Console.WriteLine($"Capabilities  {string.Join(' ', user.Capabilities)}");
+        Console.WriteLine($"Created       {user.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}");
+
+        if (password is not null)
+        {
+            Console.WriteLine($"Password      {password}");
+        }
+        else
+        {
+            Console.WriteLine("Password      unchanged (not shown; it is stored only as a hash)");
+        }
+    }
 
     private static int Success(string message)
     {
