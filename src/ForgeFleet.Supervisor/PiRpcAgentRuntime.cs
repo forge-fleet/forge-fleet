@@ -72,7 +72,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
         try
         {
-            await _agentDirectory.WriteModelsJsonAsync(agentDirectory, attemptToken, _configuration, cancellationToken)
+            await PiAgentDirectory.WriteModelsJsonAsync(agentDirectory, attemptToken, _configuration, cancellationToken)
                 .ConfigureAwait(false);
 
             var piSession = new PiSession(CreateSessionId(), agentDirectory);
