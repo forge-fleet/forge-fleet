@@ -1,43 +1,64 @@
 import { useState } from 'react';
+import { login } from '../api';
 import { useAuth } from '../auth';
 
 /**
- * The token is held in React state only, never in localStorage, sessionStorage, or a cookie.
- * The Control Plane stays the authority that validates it. SPEC §16.10, ADR-0003.
+ * The credentials are exchanged at POST /v1/auth/login for a project-scoped token. The token is held in React
+ * state only, never in localStorage, sessionStorage, or a cookie, the API remains the authority that validates
+ * it, and a 401 on any later read returns the operator here. SPEC §16.10, ADR-0003.
  */
 export function LoginPage() {
   const { signIn } = useAuth();
-  const [token, setToken] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   return (
     <main className="login-page">
       <h1>Forge Fleet Console</h1>
       <p className="muted">
-        Sign in with an operator JWT that carries your <code>project</code> claim. The token is
-        kept in memory for this tab and is discarded when the page is reloaded.
+        Sign in with the operator account configured on the Control Plane. The token is kept in memory for
+        this tab and is discarded when the page is reloaded.
       </p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          setSubmitting(true);
+          setError(null);
 
-          try {
-            signIn(token.trim());
-          } catch (signInError) {
-            setError(
-              signInError instanceof Error ? signInError.message : 'The token could not be read.',
-            );
-          }
+          void login(username.trim(), password)
+            .then((response) => signIn(response.token))
+            .catch((signInError: unknown) => {
+              setError(
+                signInError instanceof Error
+                  ? signInError.message
+                  : 'The Control Plane could not be reached.',
+              );
+            })
+            .finally(() => setSubmitting(false));
         }}
       >
-        <label htmlFor="operator-token">Operator token</label>
-        <textarea
-          id="operator-token"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
+        <label htmlFor="operator-username">Username</label>
+        <input
+          id="operator-username"
+          autoComplete="username"
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
           required
         />
-        <button type="submit">Sign in</button>
+        <label htmlFor="operator-password">Password</label>
+        <input
+          id="operator-password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          required
+        />
+        <button type="submit" disabled={submitting}>
+          {submitting ? 'Signing in…' : 'Sign in'}
+        </button>
       </form>
       {error ? (
         <p className="form-error" role="alert">
@@ -45,8 +66,8 @@ export function LoginPage() {
         </p>
       ) : null}
       <p className="muted">
-        Mint one locally with <code>dotnet user-jwts create</code> and the <code>project</code>,
-        <code>capabilities</code> claims described in the README.
+        The token carries only the project and capabilities the Control Plane assigns. This page derives no
+        authorization.
       </p>
     </main>
   );

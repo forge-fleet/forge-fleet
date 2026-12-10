@@ -27,7 +27,8 @@ public sealed class ControlPlaneFactory(
     Authorization.ICommandCapabilityPolicy? commandPolicy = null,
     string environment = "Development",
     IGitHubCredentialClient? gitHubCredentials = null,
-    IList<string>? logs = null)
+    IList<string>? logs = null,
+    string? webRoot = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -57,6 +58,13 @@ public sealed class ControlPlaneFactory(
         // Production boots the real "no authentication scheme" wiring of ADR-0003, which is the only way to
         // reach a challenge that has no scheme to delegate to. Every other test stays in Development.
         builder.UseEnvironment(environment);
+
+        // A console-serving test needs an index.html the static-file middleware can find. The production image
+        // copies Vite's dist there; the repository does not commit that build output.
+        if (webRoot is not null)
+        {
+            builder.UseWebRoot(webRoot);
+        }
 
         // The fixture created the schema already; migrating again per host is wasted work.
         builder.ConfigureAppConfiguration((_, config) =>

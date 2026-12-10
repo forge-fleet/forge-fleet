@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError, createHttpApi } from '../api';
+import { ApiError, createHttpApi, login } from '../api';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -84,5 +84,44 @@ describe('createHttpApi', () => {
     await expect(
       api.submitCommand(10, { type: 'Kill', expectedRunVersion: 5 }),
     ).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe('login', () => {
+  it('posts the configured credentials and returns the minted token', async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({ token: 'signed-token', expiresAt: '2026-12-10T16:00:00Z' }),
+    );
+
+    const response = await login('local-operator', 'secret', fetchImpl as typeof fetch);
+
+    expect(response.token).toBe('signed-token');
+    expect(fetchImpl).toHaveBeenCalledWith('/v1/auth/login', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'local-operator', password: 'secret' }),
+    });
+  });
+
+  it('keeps a 401 as an ApiError rather than a signed-in session', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(
+        {
+          title: 'Authentication failed',
+          detail: 'The username or password is not valid.',
+          reason: 'InvalidCredentials',
+        },
+        401,
+      ),
+    );
+
+    await expect(
+      login('local-operator', 'wrong', fetchImpl as typeof fetch),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        status: 401,
+        problem: expect.objectContaining({ reason: 'InvalidCredentials' }),
+      }),
+    );
   });
 });

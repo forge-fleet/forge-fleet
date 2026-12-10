@@ -5,6 +5,7 @@ import type {
   CommandInspection,
   CommandListPage,
   CommandPermissions,
+  LoginResponse,
   ProblemDetails,
   SubmitCommand,
   Task,
@@ -118,4 +119,30 @@ export function createHttpApi(
         body: JSON.stringify(command),
       }),
   };
+}
+
+/**
+ * Exchanges configured operator credentials for a project-scoped token. The request carries no project or
+ * capability; the server takes both from its configuration, and every later call is authorized from the token.
+ * The token is returned to the caller and held in React state only. ADR-0003.
+ */
+export async function login(
+  username: string,
+  password: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LoginResponse> {
+  const response = await fetchImpl('/v1/auth/login', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ username, password }),
+  });
+
+  if (!response.ok) {
+    throw new ApiError(response.status, await readProblem(response));
+  }
+
+  return (await response.json()) as LoginResponse;
 }

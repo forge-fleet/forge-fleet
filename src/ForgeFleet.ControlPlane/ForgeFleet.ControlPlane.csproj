@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
+  <PropertyGroup>
+    <!-- dotnet user-jwts stores the Development signing key here; the login issuer reads the same key. ADR-0003. -->
+    <UserSecretsId>50759b91-256e-47d1-87e8-e7a25d017b92</UserSecretsId>
+  </PropertyGroup>
+
   <!--
     The two src/Shared sources are compiled into every host, and the Integrations reference below brings a
     second compiled copy of them into this assembly's closure. Two public types with one name would make

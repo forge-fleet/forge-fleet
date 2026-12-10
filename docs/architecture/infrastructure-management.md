@@ -14,8 +14,9 @@ picture in [SPEC §6](../../SPEC.md#6-system-context) and
 [§7](../../SPEC.md#7-deployment-topology-and-sizing); it does not redefine anything there.
 
 **Read the status caveat first.** [AGENTS.md](../../AGENTS.md) records the P1 foundation as
-built: the Helm charts in `charts/forgefleet`, `charts/forgefleet-egress`, and
-`charts/forgefleet-gateway`, the EgressProfile CRD and profile manifests in `deploy/`, and the Lima
+built: the Helm charts in `charts/forgefleet`, `charts/forgefleet-egress`,
+`charts/forgefleet-gateway`, and `charts/forgefleet-control-plane`, the EgressProfile CRD and profile
+manifests in `deploy/`, and the Lima
 VM + nftables egress in `infrastructure/local/` all exist as concrete files. The rest of this
 document — the Worker chart, registry, GitOps controller wiring, and every Make target below — is
 still design. Command names, CRD names, namespaces, and Make targets for not built components are
@@ -510,6 +511,21 @@ allow nobody stated before a cluster sees them (SPEC §6.2, §17 SEC-03;
 directly, not through the egress proxy; its own outbound path is the §6.2 exception this chart
 renders, because the platform namespace's default-deny would otherwise leave it without DNS or a
 provider.
+
+### 9.1.3 Control Plane and console chart (vertical slice)
+
+[charts/forgefleet-control-plane](../../charts/forgefleet-control-plane/README.md) is the
+in-cluster form of the cloud Control Plane. It runs **one image** — the API and the console SPA's
+Vite build in `wwwroot` — behind one Service, so the browser and the API share an origin and no CORS
+policy or second static host is needed. The cloud deployment remains free to use Compose or systemd
+([§2](#2-architecture-and-trust-boundaries)); this chart is the Kubernetes path, not a second trust domain.
+
+The chart requires an existing Secret in ASP.NET Core's `__` environment form: the PostgreSQL
+connection string, the Development signing key, and the configured console credential. Passwords and
+keys never enter `values.yaml`. Login is the Development issuer
+([ADR-0003](../adr/0003-development-jwt-authentication.md)); an install with login enabled but no
+credential or no single signing key fails startup validation rather than accepting every caller.
+The SPA holds the minted token in memory only.
 
 ## 10. Worker reconciler design (.NET)
 

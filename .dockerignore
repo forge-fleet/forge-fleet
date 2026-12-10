@@ -1,0 +1,19 @@
+# Build inputs only. The gateway and Control Plane images both use the repository root as their
+# context, so this file keeps the local workspace (.git, build output, test projects) out of the
+# image build without changing either Dockerfile.
+**/bin
+**/obj
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+artifacts
+.git
+.github
+.vscode
+docs
+tests
+deploy
+charts
+infrastructure
+examples
+scripts
