@@ -144,6 +144,31 @@ printf '%s' "$d" > /tmp/generated-dir-path
 exit 0
 GENERATED
 
+cat >"$workdir/model-window.sh" <<'WINDOW'
+# The model entry must carry the declared window and must not invent one when it was not set: Pi's
+# schema defaults `contextWindow` to 128000 and `maxTokens` to 16384, so an absent key is a
+# deliberate statement and a present `0` or `null` would be read as a real ceiling.
+#
+# Every line is an explicit `key=value`: the entrypoint logs to stderr and the probe output is
+# captured with 2>&1, so an emptiness check over the whole output would read its own log lines.
+set -u
+d="$PI_CODING_AGENT_DIR"
+found=0
+if grep -qE '"contextWindow": [0-9]+' "$d/models.json"; then
+    echo "context-window=$(grep -oE '"contextWindow": [0-9]+' "$d/models.json" | grep -oE '[0-9]+')"
+    found=1
+fi
+if grep -qE '"maxTokens": [0-9]+' "$d/models.json"; then
+    echo "max-tokens=$(grep -oE '"maxTokens": [0-9]+' "$d/models.json" | grep -oE '[0-9]+')"
+    found=1
+fi
+[ "$found" -eq 0 ] && echo 'window-declared=no'
+if grep -qE '"(contextWindow|maxTokens)": (null|0)[,} ]' "$d/models.json"; then
+    echo 'invalid-window-value'
+fi
+exit 0
+WINDOW
+
 cat >"$workdir/cleanup.sh" <<'CLEANUP'
 # The entrypoint names its own temporary directory, so the check plants a sentinel and asserts every
 # other `/tmp/forge-fleet-pi-*` is gone. The sentinel proves the search looked in the right parent.
@@ -477,6 +502,27 @@ else
     fail "models.json does not contain the key the entrypoint was given"
 fi
 
+echo "== the model window is declared only when it was supplied"
+window_default="$(run_through_entrypoint model-window "$image_pi" \
+    -e PI_API_KEY=verify-key -e PI_BASE_URL=https://verify.invalid/v1 -e PI_MODEL=verify-model)"
+echo "  unset  $(tr '\n' ' ' <<<"$window_default")"
+if grep -qx 'window-declared=no' <<<"$window_default"; then
+    pass "an unset window leaves Pi's defaults in place, and nothing invalid is written"
+else
+    fail "models.json invented a window for a model that supplied none"
+fi
+window_set="$(run_through_entrypoint model-window "$image_pi" \
+    -e PI_API_KEY=verify-key -e PI_BASE_URL=https://verify.invalid/v1 -e PI_MODEL=verify-model \
+    -e PI_CONTEXT_WINDOW=262144 -e PI_MAX_OUTPUT_TOKENS=32768)"
+echo "  set    $(tr '\n' ' ' <<<"$window_set")"
+if grep -qx 'context-window=262144' <<<"$window_set" \
+    && grep -qx 'max-tokens=32768' <<<"$window_set" \
+    && ! grep -qx 'invalid-window-value' <<<"$window_set"; then
+    pass "a supplied window reached models.json as a number"
+else
+    fail "a supplied window did not reach models.json as a number"
+fi
+
 echo "== a supplied config directory is honoured and left untouched"
 mounted_probe="$(run_probe mounted-config "$image_pi")"
 echo "$mounted_probe" | sed 's/^/    /'
@@ -554,6 +600,15 @@ if docker run --rm "$image_pi" pi --print hi >/dev/null 2>&1; then
     fail "the entrypoint started without PI_API_KEY"
 else
     pass "refused to start without PI_API_KEY"
+fi
+
+echo "== a malformed model window fails closed rather than reaching models.json"
+if docker run --rm -e PI_API_KEY=verify-key -e PI_BASE_URL=https://verify.invalid/v1 \
+    -e PI_MODEL=verify-model -e PI_CONTEXT_WINDOW=256k \
+    "$image_pi" pi --print hi >/dev/null 2>&1; then
+    fail "the entrypoint accepted a non-numeric PI_CONTEXT_WINDOW"
+else
+    pass "refused a non-numeric PI_CONTEXT_WINDOW"
 fi
 
 echo "== the workspace checkout is reused, not re-cloned"

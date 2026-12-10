@@ -86,7 +86,7 @@ configure_github_token() {
     #
     # The default is fail-closed for SPEC §19 LC-09 ("refuse, never idle"): without a token,
     # `git push` blocks on a username prompt and `gh` starts the OAuth device flow, which prints a
-    # code and waits for a human. An unattended agent then stalls, or asks an operator to authorise
+    # code and waits for a human. An unattended agent then stalls, or asks an operator to authorize
     # a login it should never have requested.
     #
     # AGENT_ALLOW_INTERACTIVE_AUTH=1 is the explicit opt-out, for a local debugging session whose
@@ -117,6 +117,18 @@ configure_github_token() {
     gh auth status >/dev/null 2>&1 \
         && log "gh authenticated from GITHUB_TOKEN" \
         || log "gh could not verify GITHUB_TOKEN; repository operations will fail closed"
+}
+
+# positive_int NAME VALUE fails closed on a value that is not a positive integer, and accepts empty.
+# A malformed context window would otherwise reach models.json as a JSON syntax error Pi rejects at
+# startup with a message naming the file rather than the variable.
+positive_int() {
+    local name="$1" value="${2:-}"
+    [ -n "$value" ] || return 0
+    case "$value" in
+        ''|*[!0-9]*) die "${name} must be a positive integer, got '${value}'" ;;
+        0) die "${name} must be greater than zero, got '${value}'" ;;
+    esac
 }
 
 # scrub_secret_env removes provider and GitHub credentials from the process environment before the

@@ -56,6 +56,12 @@ spec:
         # Docker Desktop only. On Lima/K3s this is the VM's host gateway instead; see the README.
         - { name: PI_BASE_URL, value: "http://host.docker.internal:11434/v1" }
         - { name: PI_MODEL,    value: "deepseek-v4.1-flash:cloud" }
+        # Pi defaults to 128000 context and 16384 output tokens. Declare the served model's real
+        # window when it is larger: nothing detects it, and an over-declared window fails at the
+        # provider instead of compacting. `ollama show <model>` reports the value for a local model.
+        # This is a model capability, not a budget grant — the Gateway still caps the attempt.
+        - { name: PI_CONTEXT_WINDOW, value: "262144" }
+        - { name: PI_MAX_OUTPUT_TOKENS, value: "32768" }
       # Both identities come from Secrets, never from this file, so the example carries no
       # personal data. Create them from your own git config and gh token:
       #

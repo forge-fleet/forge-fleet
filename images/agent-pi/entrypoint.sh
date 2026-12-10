@@ -20,6 +20,10 @@
 #   PI_API_KEY        provider key; required only when a config file must be generated
 #   PI_BASE_URL       OpenAI-compatible base URL; required only when generating
 #   PI_MODEL          model id; required only when generating
+#   PI_CONTEXT_WINDOW context window in tokens for that model; optional. Unset means Pi's own
+#                     default (128000), which is wrong for any model with a larger window
+#   PI_MAX_OUTPUT_TOKENS
+#                     maximum output tokens; optional. Unset means Pi's own default (16384)
 #   PI_PROVIDER_ID    provider id written into models.json (default `forge-fleet`)
 #   PI_CODING_AGENT_DIR
 #                     a config directory to use instead of generating one (see "Config sources")
@@ -62,6 +66,8 @@ provider_id="${PI_PROVIDER_ID:-forge-fleet}"
 # Decide where Pi's configuration comes from before anything is written, so a supplied directory is
 # never touched and a generated one is only removed if this script created it.
 generated_dir=""
+context_window=""
+max_tokens=""
 
 if [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
     agent_dir="$PI_CODING_AGENT_DIR"
@@ -80,6 +86,16 @@ else
     require_env PI_API_KEY PI_BASE_URL PI_MODEL
     base_url="$PI_BASE_URL"
     model="$PI_MODEL"
+
+    # Pi's own defaults are 128000 context and 16384 output, which are safe only for a model that
+    # actually has a 128k window. A larger window is not autodetected: neither the Gateway nor an
+    # OpenAI-compatible endpoint returns one in a discovery call Pi could read, so it must be
+    # declared. Left unset, Pi's defaults apply and nothing below is emitted — the image stays
+    # provider-agnostic and does not invent a window for a model it has never seen.
+    context_window="${PI_CONTEXT_WINDOW:-}"
+    max_tokens="${PI_MAX_OUTPUT_TOKENS:-}"
+    positive_int PI_CONTEXT_WINDOW "$context_window"
+    positive_int PI_MAX_OUTPUT_TOKENS "$max_tokens"
 fi
 
 # A supplied directory belongs to whoever mounted it, so its permissions are reported rather than
@@ -94,6 +110,16 @@ if [ -z "$generated_dir" ]; then
 fi
 
 write_agent_config() {
+    # The model entry carries only what was supplied. An unset key must be absent, not emitted as
+    # null or 0: Pi reads `contextWindow` as a number and would take 0 as a real ceiling.
+    local model_entry="\"id\": \"${model}\""
+    if [ -n "$context_window" ]; then
+        model_entry="${model_entry}, \"contextWindow\": ${context_window}"
+    fi
+    if [ -n "$max_tokens" ]; then
+        model_entry="${model_entry}, \"maxTokens\": ${max_tokens}"
+    fi
+
     # models.json declares one OpenAI-compatible provider, so the same configuration serves Ollama,
     # LM Studio, vLLM, or any other compatible endpoint without an image change.
     cat >"$agent_dir/models.json" <<JSON
@@ -105,7 +131,7 @@ write_agent_config() {
       "api": "openai-completions",
       "apiKey": "${PI_API_KEY}",
       "models": [
-        { "id": "${model}" }
+        { ${model_entry} }
       ]
     }
   }
