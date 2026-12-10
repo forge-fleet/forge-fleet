@@ -11,7 +11,15 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// </summary>
 public sealed class CreateAgentRunRequest
 {
-    public string? TaskId { get; init; }
+    /// <summary>The minted task key this run executes. SPEC §10.</summary>
+    public long? TaskId { get; init; }
+
+    /// <summary>
+    /// The immutable requirements revision the run must execute. It must be the task's current revision;
+    /// a superseded revision is refused rather than silently upgraded. SPEC §11.1, §11.4.
+    /// </summary>
+    public long? RequirementsRevision { get; init; }
+
     public string? AgentId { get; init; }
 
     /// <summary>

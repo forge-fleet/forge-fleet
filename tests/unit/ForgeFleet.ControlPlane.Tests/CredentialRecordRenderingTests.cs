@@ -27,7 +27,7 @@ public sealed class CredentialRecordRenderingTests
                 ExpiresAt = DateTimeOffset.UnixEpoch,
                 HeartbeatAt = DateTimeOffset.UnixEpoch,
             },
-            TaskId: "1",
+            TaskId: 1,
             CredentialToken: AttemptToken,
             InstallationToken: InstallationToken);
 

@@ -100,10 +100,12 @@ curl -s -i http://localhost:5031/v1/agent-runs \
   -H "Authorization: Bearer $OPERATOR_TOKEN" \
   -H "Idempotency-Key: create-task42-001" \
   -H 'Content-Type: application/json' \
-  -d '{"taskId":"task-42","agentId":"dotnet-developer","attemptId":"attempt-42","durationMinutes":90}'
+  -d '{"taskId":42,"requirementsRevision":1,"agentId":"dotnet-developer","attemptId":"attempt-42","durationMinutes":90}'
 ```
 
-The `201` carries `Location: /v1/agent-runs/<id>`, where `<id>` is an integer: the run id is assigned by
+The body names the task by its minted integer id and pins the immutable requirements revision the run
+executes. A superseded revision or a second run for the same revision answers `409` with a machine-readable
+reason and writes nothing. The `201` carries `Location: /v1/agent-runs/<id>`, where `<id>` is an integer: the run id is assigned by
 the database, so a create body never contains one and an id in the body is a `400` for an unknown field. Repeating the same request with the same
 `Idempotency-Key` answers `200` with the original run and creates nothing; reusing the attempt id
 under a different key is `409`, and so is a retry of a run that has already passed its deadline.

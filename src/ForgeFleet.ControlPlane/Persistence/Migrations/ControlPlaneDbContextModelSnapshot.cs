@@ -16,14 +16,14 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261208171245_AddGitHubInstallationCredential";
+    public override string LastMigrationId => "20261210000644_BindAgentRunToTaskRevision";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
         modelBuilder
             .HasDefaultSchema("control_plane")
-            .HasAnnotation("ProductVersion", "11.0.0")
+            .HasAnnotation("ProductVersion", "11.0.1")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -84,6 +84,11 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(200)
                     .HasColumnType("character varying(200)");
 
+                b.Property<string>("Branch")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
                 b.Property<DateTimeOffset?>("CleanupCompletedAt")
                     .HasColumnType("timestamp with time zone");
 
@@ -130,6 +135,10 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset?>("GraceExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<string>("Instruction")
+                    .IsRequired()
+                    .HasColumnType("text");
+
                 b.Property<long>("LeaseEpoch")
                     .HasColumnType("bigint");
 
@@ -138,6 +147,14 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("character varying(32)");
 
                 b.Property<long>("ProjectId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("RepositoryUrl")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<long>("RequirementsRevision")
                     .HasColumnType("bigint");
 
                 b.Property<string>("RuntimeSessionId")
@@ -151,10 +168,8 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
 
-                b.Property<string>("TaskId")
-                    .IsRequired()
-                    .HasMaxLength(200)
-                    .HasColumnType("character varying(200)");
+                b.Property<long>("TaskId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("TerminationReason")
                     .HasMaxLength(48)
@@ -184,6 +199,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("ProjectId", "RunId");
 
                 b.HasIndex("State", "CleanupStatus");
+
+                b.HasIndex("TaskId", "RequirementsRevision")
+                    .IsUnique();
 
                 b.ToTable("agent_runs", "control_plane");
             });
@@ -548,6 +566,12 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.HasOne("ForgeFleet.ControlPlane.Persistence.ProjectRecord", null)
                     .WithMany()
                     .HasForeignKey("ProjectId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("ForgeFleet.ControlPlane.Persistence.TaskRevisionRecord", null)
+                    .WithMany()
+                    .HasForeignKey("TaskId", "RequirementsRevision")
                     .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
             });

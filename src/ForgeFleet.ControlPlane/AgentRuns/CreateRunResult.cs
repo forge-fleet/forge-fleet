@@ -32,6 +32,12 @@ public abstract record CreateRunResult
     public sealed record Conflicted(CreateRunConflictReason Reason) : CreateRunResult;
 
     /// <summary>
+    /// The task is unknown in the caller's project. Nothing was persisted. Reported as <c>404</c> so a
+    /// task in another project is indistinguishable from one that does not exist. SPEC §12.3, ADR-0030.
+    /// </summary>
+    public sealed record TaskNotFound : CreateRunResult;
+
+    /// <summary>
     /// The request is well formed but cannot be honoured as sent — today only a fresh run whose
     /// deadline is not in the future. Nothing was persisted. SPEC §3, §16.3.
     /// </summary>

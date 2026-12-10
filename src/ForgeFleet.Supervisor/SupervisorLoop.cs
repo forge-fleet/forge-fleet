@@ -164,6 +164,10 @@ public sealed class SupervisorLoop(
                 TaskId = held.TaskId,
                 AttemptId = held.AttemptId,
                 LeaseEpoch = held.LeaseEpoch,
+                RequirementsRevision = held.RequirementsRevision,
+                RepositoryUrl = held.RepositoryUrl,
+                Branch = held.Branch,
+                Instruction = held.Instruction,
                 AttemptToken = held.AttemptToken,
             },
             stoppingToken);

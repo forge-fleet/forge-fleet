@@ -190,6 +190,17 @@ public sealed class ControlPlaneFactory(
     }
 
     /// <summary>
+    /// Seeds a task and its first revision and returns the minted task id. A run row now references the
+    /// revision it executes, so a test that seeds a run directly needs a real task. SPEC §11.1.
+    /// </summary>
+    public long SeedTask()
+    {
+        using var scope = Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        return TestTasks.SeedAsync(db, ProjectId).GetAwaiter().GetResult();
+    }
+
+    /// <summary>
     /// Seeds a run directly through the database, bypassing the create endpoint. Only the command
     /// tests use this; the create tests go through HTTP so the insert path is covered. The attempt id
     /// derives from the run id because a run is now unique per attempt.
@@ -200,11 +211,18 @@ public sealed class ControlPlaneFactory(
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
 
         var now = DateTimeOffset.UtcNow;
+        // Each seeded run gets its own task so a test can seed more than one: a revision is executed at
+        // most once, and these runs are fixtures rather than revisions of one another. SPEC §11.1.
+        var taskId = TestTasks.SeedAsync(db, ProjectId).GetAwaiter().GetResult();
         var run = new Contracts.Lifecycle.AgentRun
         {
             RunId = runId,
             ProjectId = this.ProjectId,
-            TaskId = "task-1",
+            TaskId = taskId,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = now.AddHours(1),

@@ -48,7 +48,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         using var readerB = FactoryFor(projectB, "owner-b");
         using var readerBClient = readerB.CreateClient();
 
-        var runA = await CreateRunAsync(readerAClient);
+        var runA = await CreateRunAsync(readerAClient, readerA);
         var commandA = await SubmitSteerAsync(readerA, runA);
 
         // Project A reads its own run.
@@ -148,7 +148,7 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         using var ownerB = FactoryFor(projectB, "owner-b");
         using var clientB = ownerB.CreateClient();
 
-        var runA = await CreateRunAsync(clientA);
+        var runA = await CreateRunAsync(clientA, ownerA);
         MoveToRunning(ownerA, runA);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, $"/v1/agent-runs/{runA}/commands")
@@ -225,9 +225,13 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         return body!["projectId"]!.GetValue<long>();
     }
 
-    private static async Task<long> CreateRunAsync(HttpClient client)
+    private static async Task<long> CreateRunAsync(HttpClient client, ControlPlaneFactory factory)
     {
-        var response = await PostRunAsync(client);
+        var response = await PostRunAsync(
+            client,
+            $"attempt-{Guid.NewGuid():n}",
+            $"key-{Guid.NewGuid():n}",
+            factory.SeedTask());
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
 
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
@@ -281,14 +285,21 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     private static Task<HttpResponseMessage> PostRunAsync(HttpClient client) =>
         PostRunAsync(client, $"attempt-{Guid.NewGuid():n}", $"key-{Guid.NewGuid():n}");
 
-    private static Task<HttpResponseMessage> PostRunAsync(HttpClient client, string attemptId, string key)
+    private static Task<HttpResponseMessage> PostRunAsync(
+        HttpClient client,
+        string attemptId,
+        string key,
+        // Positive so validation passes and the project refusal, not a bad body, is what these tests see.
+        // The store is never reached when the project is refused.
+        long taskId = long.MaxValue)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = new StringContent(
                 JsonSerializer.Serialize(new
                 {
-                    taskId = "task-1",
+                    taskId,
+                    requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                     agentId = "developer",
                     attemptId,
                     durationMinutes = 30,

@@ -32,6 +32,7 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
         await using var db = await fixture.CreateDbContextAsync();
         _projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, _projectId);
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
@@ -44,7 +45,7 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         using var factory = new ControlPlaneFactory(fixture.ConnectionString);
         using var client = factory.CreateClient();
 
-        var runId = await CreateRunAsync(client);
+        var runId = await CreateRunAsync(client, factory.SeedTask());
         await ExpireAsync(runId);
 
         // Drive one sweep through the host's own store, as the background service would.
@@ -122,7 +123,11 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         {
             RunId = runId,
             ProjectId = _projectId,
-            TaskId = "task-1",
+            TaskId = 1,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = Now.AddSeconds(-1),
@@ -137,13 +142,14 @@ public sealed class RunReconcilerAcceptanceTests(PostgresFixture fixture)
         return run;
     }
 
-    private static async Task<long> CreateRunAsync(HttpClient client)
+    private static async Task<long> CreateRunAsync(HttpClient client, long taskId)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = JsonContent.Create(new
             {
-                taskId = "task-1",
+                taskId,
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 30,

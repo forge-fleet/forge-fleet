@@ -247,10 +247,12 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, projectId);
 
         for (var i = 1; i <= runs; i++)
         {
-            var run = Run(i, projectId, AgentRunState.Running);
+            var taskId = await TestTasks.SeedAsync(db, projectId);
+            var run = Run(i, projectId, AgentRunState.Running, taskId);
             db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
 
             for (var e = 1; e <= (i == 1 ? events : 0); e++)
@@ -315,6 +317,7 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, projectId);
 
         // The host's clock is the factory's MutableTimeProvider seeded at real UtcNow; CreatedAt is offset from
         // it by the requested age, so now - min(CreatedAt) is the largest age.
@@ -322,11 +325,16 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
         var runId = 1L;
         foreach (var age in ages)
         {
+            var taskId = await TestTasks.SeedAsync(db, projectId);
             var run = new AgentRun
             {
                 RunId = runId,
                 ProjectId = projectId,
-                TaskId = "task-1",
+                TaskId = taskId,
+                RequirementsRevision = 1,
+                RepositoryUrl = "https://github.com/acme/repo.git",
+                Branch = "main",
+                Instruction = "do the work",
                 AgentId = "developer",
                 AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
                 Deadline = now.AddHours(1),
@@ -344,6 +352,7 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, projectId);
 
         db.AgentRuns.Add(AgentRunRecord.FromDomain(Run(1, projectId, AgentRunState.Running)));
 
@@ -377,6 +386,7 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, projectId);
 
         db.AgentRuns.Add(AgentRunRecord.FromDomain(Run(1, projectId, AgentRunState.Running)));
 
@@ -414,11 +424,13 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, projectId);
         var runId = 100L;
 
         for (var i = 0; i < expired + released; i++)
         {
-            var run = Run(runId, projectId, AgentRunState.Running);
+            var taskId = await TestTasks.SeedAsync(db, projectId);
+            var run = Run(runId, projectId, AgentRunState.Running, taskId);
             db.AgentRuns.Add(AgentRunRecord.FromDomain(run));
 
             var expiresAt = Now.AddMinutes(-1);
@@ -447,9 +459,10 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
     {
         await using var db = await fixture.CreateDbContextAsync();
         var projectId = await TestProjects.SeedAsync(db);
+        var taskId = await TestTasks.SeedAsync(db, projectId);
 
         var next = (await db.AgentRuns.MaxAsync(r => (long?)r.RunId) ?? 200) + 1;
-        var run = Run(next, projectId, AgentRunState.Running);
+        var run = Run(next, projectId, AgentRunState.Running, taskId);
         run.TryTransition(AgentRunState.Terminating, Now);
         run.TryTransition(AgentRunState.Finished, Now.AddMinutes(-5));
 
@@ -472,13 +485,17 @@ public sealed class MetricsEndpointTests(PostgresFixture fixture)
         return run.RunId;
     }
 
-    private static AgentRun Run(long runId, long projectId, AgentRunState state)
+    private static AgentRun Run(long runId, long projectId, AgentRunState state, long taskId = 1)
     {
         var run = new AgentRun
         {
             RunId = runId,
             ProjectId = projectId,
-            TaskId = "task-1",
+            TaskId = taskId,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = Now.AddHours(1),

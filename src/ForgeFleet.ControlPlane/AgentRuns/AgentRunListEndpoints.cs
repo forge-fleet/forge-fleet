@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Projects;
@@ -88,11 +89,24 @@ public static class AgentRunListEndpoints
             parsedState = Enum.Parse<AgentRunState>(name);
         }
 
+        // The task id is a minted key, so a value that is not a positive integer cannot match any run.
+        // Refusing it is clearer than an empty page that looks like "no runs for that task". SPEC §10.
+        long? parsedTaskId = null;
+        if (taskId is not null)
+        {
+            if (!long.TryParse(taskId, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+                || parsed <= 0)
+            {
+                return Invalid("'taskId' must be a positive task id when supplied.");
+            }
+
+            parsedTaskId = parsed;
+        }
+
         // The identifier filters are bounded text columns and are validated like a create body, so a
         // value the database cannot compare is a 400 rather than an unhandled 500. SPEC §16.3.
         foreach (var (name, value) in new[]
         {
-            (nameof(taskId), taskId),
             (nameof(attemptId), attemptId),
             (nameof(agentId), agentId),
         })
@@ -118,7 +132,7 @@ public static class AgentRunListEndpoints
         var query = new AgentRunListQuery(
             project.ProjectId,
             parsedState,
-            taskId?.Trim(),
+            parsedTaskId,
             attemptId?.Trim(),
             agentId?.Trim(),
             createdAfter,

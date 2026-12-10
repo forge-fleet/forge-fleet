@@ -12,7 +12,8 @@ public interface IGitHubCredentialClient
     /// <summary>Whether this host mints at all. A claim consults it to decide whether to ask.</summary>
     bool Enabled { get; }
 
-    Task<GitHubCredentialOutcome> MintAsync(string taskId, CancellationToken cancellationToken);
+    /// <summary>Mints for the repository URL the run snapshotted; null means the run is unbound.</summary>
+    Task<GitHubCredentialOutcome> MintAsync(string? repositoryUrl, CancellationToken cancellationToken);
 
     Task<GitHubCredentialOutcome> RevokeAsync(
         GitHubInstallationCredential? sealedToken,

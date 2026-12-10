@@ -42,7 +42,14 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
         var attemptId = $"attempt-{Guid.NewGuid():n}";
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
-            Content = JsonContent.Create(new { taskId = "task-1", agentId = "developer", attemptId, durationMinutes = 30 }),
+            Content = JsonContent.Create(new
+            {
+                taskId = _factory.SeedTask(),
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
+                agentId = "developer",
+                attemptId,
+                durationMinutes = 30,
+            }),
         };
         request.Headers.Add("Idempotency-Key", $"key-{Guid.NewGuid():n}");
 

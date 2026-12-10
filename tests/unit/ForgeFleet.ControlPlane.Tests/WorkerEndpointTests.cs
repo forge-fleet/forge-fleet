@@ -37,14 +37,20 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
     }
 
     /// <summary>Puts one pending run in the queue, so a refused claim is refused for readiness, not emptiness.</summary>
-    private Task CreatePendingRunAsync() => CreatePendingRunViaAsync(_client);
+    private Task CreatePendingRunAsync() => CreatePendingRunViaAsync(_client, _factory.SeedTask());
 
-    private static async Task CreatePendingRunViaAsync(HttpClient client)
+    private static async Task CreatePendingRunViaAsync(HttpClient client, long taskId)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = new StringContent(
-                JsonSerializer.Serialize(new { taskId = "task-1", agentId = "developer", attemptId = $"attempt-{Guid.NewGuid():n}" }),
+                JsonSerializer.Serialize(new
+                {
+                    taskId,
+                    requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
+                    agentId = "developer",
+                    attemptId = $"attempt-{Guid.NewGuid():n}",
+                }),
                 System.Text.Encoding.UTF8,
                 "application/json"),
         };
@@ -337,7 +343,7 @@ public sealed class WorkerEndpointTests(PostgresFixture fixture)
         var padded = $" {TestAuthHandler.Subject} ";
         using var factory = new ControlPlaneFactory(fixture.ConnectionString, subject: padded);
         using var client = factory.CreateClient();
-        await CreatePendingRunViaAsync(client);
+        await CreatePendingRunViaAsync(client, factory.SeedTask());
 
         var response = await client.PostAsync($"/v1/workers/{Uri.EscapeDataString(padded)}/leases", content: null);
 

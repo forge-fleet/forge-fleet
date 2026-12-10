@@ -14,7 +14,11 @@ public sealed record AgentRunSnapshot
 {
     public required long RunId { get; init; }
     public required long ProjectId { get; init; }
-    public required string TaskId { get; init; }
+    public required long TaskId { get; init; }
+    public required long RequirementsRevision { get; init; }
+    public required string RepositoryUrl { get; init; }
+    public required string Branch { get; init; }
+    public required string Instruction { get; init; }
     public required string AgentId { get; init; }
     public required string AttemptId { get; init; }
     public string? WorkspaceId { get; init; }

@@ -90,9 +90,24 @@ public static class AgentRunEndpoints
         // explicit error rather than a 500: a value the database cannot store is a bad request, and
         // §16.3 rules out silently truncating it. That covers length, a control character such as a
         // NUL the text column cannot hold, and blankness. SPEC §16.3.
+        // The task id and requirements revision are minted keys, not external text identifiers: a
+        // non-positive value cannot name a task or revision, so it is refused before any lookup. SPEC §10.
+        if (request.TaskId is not { } taskId || taskId <= 0)
+        {
+            return Invalid(
+                "A positive 'taskId' is required.",
+                AgentRunErrorCode.RequiredFieldMissing);
+        }
+
+        if (request.RequirementsRevision is not { } requirementsRevision || requirementsRevision <= 0)
+        {
+            return Invalid(
+                "A positive 'requirementsRevision' is required.",
+                AgentRunErrorCode.RequiredFieldMissing);
+        }
+
         foreach (var (name, value) in new[]
         {
-            (nameof(request.TaskId), request.TaskId),
             (nameof(request.AgentId), request.AgentId),
             (nameof(request.AttemptId), request.AttemptId),
         })
@@ -111,11 +126,10 @@ public static class AgentRunEndpoints
         // Normalized once here, so the initializer reads the stored form rather than re-asserting
         // non-null on an optional request property. ValidateIdentifier already refused a non-normalizable
         // value, so a null here is unreachable; the checks keep that a compiler-visible fact.
-        if (IdentifierRules.Normalize(request.TaskId, out _) is not { } taskId
-            || IdentifierRules.Normalize(request.AgentId, out _) is not { } agentId
+        if (IdentifierRules.Normalize(request.AgentId, out _) is not { } agentId
             || IdentifierRules.Normalize(request.AttemptId, out _) is not { } attemptId)
         {
-            return Invalid("A run must name a task, an agent, and an attempt.", AgentRunErrorCode.RequiredFieldMissing);
+            return Invalid("A run must name an agent and an attempt.", AgentRunErrorCode.RequiredFieldMissing);
         }
 
         var createKey = idempotencyKey.Trim();
@@ -144,6 +158,7 @@ public static class AgentRunEndpoints
             // The run id is assigned by the database on insert, never here. SPEC §9.1.
             ProjectId = project.ProjectId,
             TaskId = taskId,
+            RequirementsRevision = requirementsRevision,
             AgentId = agentId,
             // A run is one attempt, so a retry under a fresh key still collides on the attempt
             // rather than minting a second run for work that was already accepted. SPEC §10, §16.4.
@@ -159,6 +174,7 @@ public static class AgentRunEndpoints
             CreateRunResult.Created created => Created(created.Run),
             CreateRunResult.Replayed replay => Replay(replay.Run),
             CreateRunResult.Conflicted conflict => Conflict(conflict.Reason),
+            CreateRunResult.TaskNotFound => TaskNotFound(),
             CreateRunResult.Rejected rejected => Rejection(rejected.Reason),
             var other => throw new InvalidOperationException($"Unhandled create result {other.GetType().Name}."),
         };
@@ -307,6 +323,21 @@ public static class AgentRunEndpoints
             detail: "This create matches the attempt's existing run, but that run is past its deadline. A run's lifetime does not restart, so start a new attempt rather than retrying this one. SPEC §3.",
             statusCode: StatusCodes.Status409Conflict,
             extensions: Reason(CodeFor(reason))),
+        CreateRunConflictReason.RequirementsRevisionSuperseded => Results.Problem(
+            title: "Requirements revision superseded",
+            detail: "The task has a newer requirements revision. Create the run for the current revision rather than executing stale requirements. SPEC §11.1.",
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: Reason(CodeFor(reason))),
+        CreateRunConflictReason.TaskRevisionAlreadyHasRun => Results.Problem(
+            title: "Task revision already has a run",
+            detail: "This requirements revision already has a run. A revision is executed at most once; use the existing run or append a new task revision. SPEC §11.1.",
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: Reason(CodeFor(reason))),
+        CreateRunConflictReason.TaskNotReady => Results.Problem(
+            title: "Task is not ready for a run",
+            detail: "The task is no longer in a state that accepts a new run. Only a Proposed or Ready task can be bound to a run. SPEC §11.1.",
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: Reason(CodeFor(reason))),
         _ => throw new InvalidOperationException($"Unhandled conflict reason {reason}."),
     };
 
@@ -332,10 +363,24 @@ public static class AgentRunEndpoints
     private static Dictionary<string, object?> Reason(AgentRunErrorCode code) =>
         new() { ["reason"] = code.ToString() };
 
+    /// <summary>
+    /// <c>404</c> for a task that is unknown or belongs to another project. The same answer covers both,
+    /// so the route cannot be used to discover another project's task ids. SPEC §12.3, ADR-0030.
+    /// </summary>
+    private static IResult TaskNotFound() =>
+        Results.Problem(
+            title: "Task not found",
+            detail: "No task with that id exists in the caller's project.",
+            statusCode: StatusCodes.Status404NotFound,
+            extensions: Reason(AgentRunErrorCode.TaskNotFound));
+
     private static AgentRunErrorCode CodeFor(CreateRunConflictReason reason) => reason switch
     {
         CreateRunConflictReason.AttemptAlreadyHasRun => AgentRunErrorCode.AttemptAlreadyHasRun,
         CreateRunConflictReason.ReplayOfExpiredRun => AgentRunErrorCode.ReplayOfExpiredRun,
+        CreateRunConflictReason.RequirementsRevisionSuperseded => AgentRunErrorCode.RequirementsRevisionSuperseded,
+        CreateRunConflictReason.TaskRevisionAlreadyHasRun => AgentRunErrorCode.TaskRevisionAlreadyHasRun,
+        CreateRunConflictReason.TaskNotReady => AgentRunErrorCode.TaskNotReady,
         _ => throw new InvalidOperationException($"Unhandled conflict reason {reason}."),
     };
 

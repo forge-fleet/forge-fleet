@@ -104,9 +104,8 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             run.HasKey(r => r.RunId);
             // A database-generated identity: a run id is ours to mint and only ever compared, so it is a
             // key rather than a name. AttemptId and AgentId stay text because they are external identities
-            // this service does not mint. TaskId is a minted key since intake (SPEC §10, ADR-0030); this
-            // column still holds the client-supplied text a run was created with until a follow-up migration
-            // moves it to the key, so it is not a rule that TaskId must stay text.
+            // this service does not mint. TaskId is a minted key bound to the task revision the run
+            // executes, so it is a bigint foreign key just like ProjectId. SPEC §10, ADR-0030.
             run.Property(r => r.RunId).UseIdentityByDefaultColumn();
             run.Property(r => r.State).HasConversion<string>().HasMaxLength(32);
             run.Property(r => r.Outcome).HasConversion<string>().HasMaxLength(32);
@@ -121,7 +120,6 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // AttemptId, so an id the Control Plane accepts is one the Gateway can mint a token
             // for, and so a long value is refused by the endpoint rather than failing deep in a
             // btree insert. SPEC §10, §15.1.
-            run.Property(r => r.TaskId).HasMaxLength(MaxIdentifierLength);
             run.Property(r => r.AgentId).HasMaxLength(MaxIdentifierLength);
             run.Property(r => r.AttemptId).HasMaxLength(MaxIdentifierLength);
             run.Property(r => r.CreateIdempotencyKey).HasMaxLength(MaxIdentifierLength);
@@ -137,6 +135,22 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // A second create for the same attempt must fail in the database, not race in the
             // endpoint: a run is one attempt's execution, so at most one run exists per attempt.
             run.HasIndex(r => r.AttemptId).IsUnique();
+
+            // A run's instruction, branch, and repository are the revision snapshot it was created from,
+            // never a live read of the task. They are required because every run is now bound to a
+            // revision; the migration backfills them before tightening. SPEC §11.1, §11.4.
+            run.Property(r => r.RepositoryUrl).IsRequired().HasMaxLength(MaxIdentifierLength);
+            run.Property(r => r.Branch).IsRequired().HasMaxLength(MaxIdentifierLength);
+            run.Property(r => r.Instruction).IsRequired();
+
+            // A revision is executed at most once, and the run's foreign key must target an existing
+            // revision. The composite unique index is both the concurrency guarantee and the index the
+            // foreign key needs; it also serves the "second run for this revision" check. SPEC §11.1.
+            run.HasIndex(r => new { r.TaskId, r.RequirementsRevision }).IsUnique();
+            run.HasOne<TaskRevisionRecord>()
+                .WithMany()
+                .HasForeignKey(r => new { r.TaskId, r.RequirementsRevision })
+                .OnDelete(DeleteBehavior.Restrict);
 
             // Every run belongs to a project and every operator read filters on it, so the column is
             // required and indexed rather than nullable and scanned. SPEC §10, ADR-0030.

@@ -21,7 +21,11 @@ public abstract record LeaseClaim
     /// </summary>
     public sealed record Granted(
         Lease Lease,
-        string TaskId = "",
+        long TaskId = 0,
+        long RequirementsRevision = 0,
+        string RepositoryUrl = "",
+        string Branch = "",
+        string Instruction = "",
         string? CredentialToken = null,
         DateTimeOffset? CredentialExpiresAt = null,
         int? CredentialRequestLimit = null,
@@ -38,6 +42,7 @@ public abstract record LeaseClaim
         /// </summary>
         public override string ToString() =>
             $"Granted(leaseId={Lease.LeaseId}, runId={Lease.RunId}, epoch={Lease.LeaseEpoch}, " +
+            $"taskId={TaskId}, requirementsRevision={RequirementsRevision}, " +
             $"attemptToken={(CredentialToken is null ? "none" : "present")}, " +
             $"installationToken={(InstallationToken is null ? "none" : "present")})";
     }

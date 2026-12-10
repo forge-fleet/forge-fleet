@@ -920,10 +920,72 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        // Lock the task before deciding anything: a concurrent revision append or task transition must
+        // not slip between the revision check and the run insert. The lock is held until commit, so the
+        // snapshot and the Proposed -> Ready move are one atomic decision. SPEC §11.1, §16.4.
+        var taskRecord = await RowLocks.LockTaskAsync(db, run.TaskId, cancellationToken);
+        if (taskRecord is null || taskRecord.ProjectId != run.ProjectId)
+        {
+            return new CreateRunResult.TaskNotFound();
+        }
+
+        // An attempt owns at most one run. Replaying the same attempt must return that run even after the
+        // task has moved on, and a different key must report the attempt conflict rather than the revision
+        // conflict, because the attempt is the identity the caller is retrying. SPEC §11.2, §12.3.
+        var existingForAttempt = await db.AgentRuns
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => r.AttemptId == run.AttemptId, cancellationToken);
+
+        if (existingForAttempt is not null)
+        {
+            return ReplayOrConflict(existingForAttempt, run, now);
+        }
+
+        var currentRevision = await db.TaskRevisions
+            .AsNoTracking()
+            .Where(r => r.TaskId == run.TaskId)
+            .OrderByDescending(r => r.RequirementsRevision)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (currentRevision is null)
+        {
+            throw new InvalidOperationException(
+                $"Task '{run.TaskId}' has no requirements revision. SPEC §11.1.");
+        }
+
+        // The run executes the revision it named, never a silently newer one. A superseded revision is a
+        // conflict the caller must resolve by naming the current revision. SPEC §11.1, §11.4.
+        if (run.RequirementsRevision != currentRevision.RequirementsRevision)
+        {
+            return new CreateRunResult.Conflicted(CreateRunConflictReason.RequirementsRevisionSuperseded);
+        }
+
+        if (taskRecord.State is not (Contracts.Tasks.TaskState.Proposed or Contracts.Tasks.TaskState.Ready))
+        {
+            return new CreateRunResult.Conflicted(CreateRunConflictReason.TaskNotReady);
+        }
+
+        // A revision is executed at most once. The check is under the task lock; the unique index on
+        // (TaskId, RequirementsRevision) is the guarantee against a race that bypasses this read.
+        var revisionAlreadyHasRun = await db.AgentRuns
+            .AsNoTracking()
+            .AnyAsync(
+                r => r.TaskId == run.TaskId && r.RequirementsRevision == run.RequirementsRevision,
+                cancellationToken);
+
+        if (revisionAlreadyHasRun)
+        {
+            return new CreateRunResult.Conflicted(CreateRunConflictReason.TaskRevisionAlreadyHasRun);
+        }
+
         var agentRun = AgentRun.Create(
             AgentRun.UnassignedId,
             run.ProjectId,
             run.TaskId,
+            currentRevision.RequirementsRevision,
+            currentRevision.RepositoryUrl,
+            currentRevision.Branch,
+            currentRevision.Instruction,
             run.AgentId,
             run.AttemptId,
             run.Deadline,
@@ -935,6 +997,36 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         // RunId, then write the started event in the same open transaction against the real id: an
         // event that referenced the pre-insert placeholder would record an id no run has. ADR-0023.
         db.AgentRuns.Add(record);
+
+        // Binding the first run is what approves the task's requirements: it leaves Proposed for Ready in
+        // the same transaction as the run, so a persisted run and a task still claiming no agent cannot
+        // disagree. A task already Ready (a later revision) keeps that state. SPEC §11.1.
+        if (taskRecord.State == Contracts.Tasks.TaskState.Proposed)
+        {
+            var task = Contracts.Tasks.Task.Restore(
+                taskRecord.TaskId,
+                taskRecord.ProjectId,
+                new Contracts.Tasks.TaskRevision(
+                    currentRevision.TaskId,
+                    currentRevision.RequirementsRevision,
+                    currentRevision.Instruction,
+                    currentRevision.RepositoryUrl,
+                    currentRevision.Branch,
+                    currentRevision.CreatedAt),
+                taskRecord.State,
+                taskRecord.CreatedAt,
+                taskRecord.UpdatedAt);
+
+            if (!task.TryTransition(Contracts.Tasks.TaskState.Ready, now))
+            {
+                throw new InvalidOperationException(
+                    $"Task '{taskRecord.TaskId}' refused Proposed -> Ready in the run-binding transaction. SPEC §11.1.");
+            }
+
+            taskRecord.State = task.State;
+            taskRecord.UpdatedAt = task.UpdatedAt;
+        }
+
         await db.SaveChangesAsync(cancellationToken);
 
         // The started event is the run's first event and belongs to the same transaction as the row,
@@ -951,6 +1043,9 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             {
                 runId = record.RunId,
                 taskId = agentRun.TaskId,
+                requirementsRevision = agentRun.RequirementsRevision,
+                repositoryUrl = agentRun.RepositoryUrl,
+                branch = agentRun.Branch,
                 agentId = agentRun.AgentId,
                 attemptId = agentRun.AttemptId,
                 state = agentRun.State.ToString(),
@@ -983,12 +1078,25 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 .AsNoTracking()
                 .FirstOrDefaultAsync(r => r.AttemptId == run.AttemptId, cancellationToken);
 
-            if (winner is null)
+            if (winner is not null)
             {
-                throw;
+                return ReplayOrConflict(winner, run, now);
             }
 
-            return ReplayOrConflict(winner, run, now);
+            // The insert may instead have lost the unique (TaskId, RequirementsRevision) race. That is
+            // the same conflict the pre-insert read reports, not an unhandled 500. SPEC §11.1, §16.4.
+            var revisionWinner = await db.AgentRuns
+                .AsNoTracking()
+                .AnyAsync(
+                    r => r.TaskId == run.TaskId && r.RequirementsRevision == run.RequirementsRevision,
+                    cancellationToken);
+
+            if (revisionWinner)
+            {
+                return new CreateRunResult.Conflicted(CreateRunConflictReason.TaskRevisionAlreadyHasRun);
+            }
+
+            throw;
         }
 
         return new CreateRunResult.Created(record.ToDomain());
@@ -1089,6 +1197,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
     private static AgentRunSummary ToSummary(AgentRunRecord row) => new(
         row.RunId,
         row.TaskId,
+        row.RequirementsRevision,
         row.AgentId,
         row.AttemptId,
         row.State,
@@ -1125,6 +1234,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 requested.IdempotencyKey,
                 StringComparison.Ordinal)
             && existing.TaskId == requested.TaskId
+            && existing.RequirementsRevision == requested.RequirementsRevision
             && existing.AgentId == requested.AgentId;
 
         if (!isSameCreate)

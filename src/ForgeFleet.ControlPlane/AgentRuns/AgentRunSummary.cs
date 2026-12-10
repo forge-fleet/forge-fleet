@@ -10,7 +10,8 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 /// </summary>
 public sealed record AgentRunSummary(
     long RunId,
-    string TaskId,
+    long TaskId,
+    long RequirementsRevision,
     string AgentId,
     string AttemptId,
     AgentRunState State,

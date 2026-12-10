@@ -90,7 +90,11 @@ public sealed class ObservabilityEndpointTracingTests(PostgresFixture fixture)
         {
             RunId = RunId,
             ProjectId = factory.ProjectId,
-            TaskId = "task-1",
+            TaskId = 1,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = "attempt-trace",
             Deadline = now.AddHours(1),

@@ -21,4 +21,22 @@ public enum CreateRunConflictReason
     /// is refused with the remedy named: start a new attempt. SPEC §3, §12.3.
     /// </summary>
     ReplayOfExpiredRun,
+
+    /// <summary>
+    /// The task has advanced past the requested requirements revision. Executing the old revision would
+    /// silently do stale work, so the caller must create a run for the current revision. SPEC §11.1, §11.4.
+    /// </summary>
+    RequirementsRevisionSuperseded,
+
+    /// <summary>
+    /// The task revision already has a run. A revision is executed at most once, so a second attempt for
+    /// the same revision is refused rather than replacing or duplicating the accepted run. SPEC §11.1.
+    /// </summary>
+    TaskRevisionAlreadyHasRun,
+
+    /// <summary>
+    /// The task is no longer in a state that accepts a new run. A task in <c>Proposed</c> or <c>Ready</c>
+    /// can be bound; one already running, reviewing, or terminal cannot. SPEC §11.1.
+    /// </summary>
+    TaskNotReady,
 }

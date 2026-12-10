@@ -78,7 +78,8 @@ public sealed class SupervisorAcceptanceTests(PostgresFixture fixture)
             Content = new StringContent(
                 JsonSerializer.Serialize(new
                 {
-                    taskId = "task-1",
+                    taskId = _factory.SeedTask(),
+                    requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                     agentId = "developer",
                     attemptId = $"attempt-{Guid.NewGuid():n}",
                     durationMinutes = 1,

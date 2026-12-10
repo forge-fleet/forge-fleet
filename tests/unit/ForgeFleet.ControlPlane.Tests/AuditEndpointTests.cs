@@ -434,11 +434,16 @@ public sealed class AuditEndpointTests(PostgresFixture fixture)
     private static async Task SeedRunningRunAsync(ControlPlaneDbContext db, long projectId)
     {
         var now = DateTimeOffset.UtcNow;
+        var taskId = await TestTasks.SeedAsync(db, projectId);
         var run = new Contracts.Lifecycle.AgentRun
         {
             RunId = 1,
             ProjectId = projectId,
-            TaskId = "task-1",
+            TaskId = taskId,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = "attempt-1",
             Deadline = now.AddHours(1),
@@ -469,7 +474,8 @@ public sealed class AuditEndpointTests(PostgresFixture fixture)
         {
             Content = JsonSerializerContent(new
             {
-                taskId = "task-1",
+                taskId = factory.SeedTask(),
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 30,

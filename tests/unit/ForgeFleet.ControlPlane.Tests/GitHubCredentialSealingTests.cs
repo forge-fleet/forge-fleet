@@ -14,6 +14,8 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// </summary>
 public sealed class GitHubCredentialSealingTests
 {
+    private const string RepositoryUrl = "https://github.com/forge-fleet/forge-fleet";
+
     private static readonly string Key = Convert.ToBase64String(Enumerable.Range(0, 32).Select(i => (byte)i).ToArray());
 
     [Fact]
@@ -22,7 +24,7 @@ public sealed class GitHubCredentialSealingTests
         var broker = new FakeBroker();
         var service = Service(broker, Key);
 
-        var outcome = await service.MintAsync("1", CancellationToken.None);
+        var outcome = await service.MintAsync(RepositoryUrl, CancellationToken.None);
 
         var minted = Assert.IsType<GitHubCredentialOutcome.Minted>(outcome);
         Assert.Equal(FakeBroker.Token, minted.Token);
@@ -37,7 +39,7 @@ public sealed class GitHubCredentialSealingTests
         var broker = new FakeBroker();
         var service = Service(broker, Key);
         var minted = Assert.IsType<GitHubCredentialOutcome.Minted>(
-            await service.MintAsync("1", CancellationToken.None));
+            await service.MintAsync(RepositoryUrl, CancellationToken.None));
 
         var outcome = await service.RevokeAsync(minted.Sealed, CancellationToken.None);
 
@@ -65,7 +67,7 @@ public sealed class GitHubCredentialSealingTests
         var broker = new FakeBroker();
         var service = Service(broker, sealingKey: null, enabled: false);
 
-        Assert.IsType<GitHubCredentialOutcome.NotRequired>(await service.MintAsync("1", CancellationToken.None));
+        Assert.IsType<GitHubCredentialOutcome.NotRequired>(await service.MintAsync(RepositoryUrl, CancellationToken.None));
         Assert.IsType<GitHubCredentialOutcome.NothingToRevoke>(await service.RevokeAsync(null, CancellationToken.None));
         Assert.Equal(0, broker.MintCount);
     }
@@ -76,9 +78,9 @@ public sealed class GitHubCredentialSealingTests
         // The production lookup returns null for a task with no revision — a run created before intake minted keys.
         // This is the rule the HTTP test cannot reach because it substitutes the whole client. ADR-0039.
         var broker = new FakeBroker();
-        var service = Service(broker, Key, repositoryUrl: null);
+        var service = Service(broker, Key);
 
-        var outcome = await service.MintAsync("task-legacy", CancellationToken.None);
+        var outcome = await service.MintAsync(null, CancellationToken.None);
 
         Assert.IsType<GitHubCredentialOutcome.NotRequired>(outcome);
         Assert.Equal(0, broker.MintCount);
@@ -90,9 +92,9 @@ public sealed class GitHubCredentialSealingTests
         // An SSH clone URL names a repository, but not in a form the installation-token API accepts. Guessing at a
         // name would scope the token to a different repository, so the mint is refused. SPEC §18.1.
         var broker = new FakeBroker();
-        var service = Service(broker, Key, repositoryUrl: "git@github.com:forge-fleet/forge-fleet.git");
+        var service = Service(broker, Key);
 
-        var outcome = await service.MintAsync("1", CancellationToken.None);
+        var outcome = await service.MintAsync("git@github.com:forge-fleet/forge-fleet.git", CancellationToken.None);
 
         Assert.IsType<GitHubCredentialOutcome.Failed>(outcome);
         Assert.Equal(0, broker.MintCount);
@@ -106,7 +108,7 @@ public sealed class GitHubCredentialSealingTests
         var broker = new FakeBroker { MintThrows = new PrivateKeyRejectedException("The key is unusable.") };
         var service = Service(broker, Key);
 
-        var outcome = await service.MintAsync("1", CancellationToken.None);
+        var outcome = await service.MintAsync(RepositoryUrl, CancellationToken.None);
 
         Assert.IsType<GitHubCredentialOutcome.Failed>(outcome);
     }
@@ -117,7 +119,7 @@ public sealed class GitHubCredentialSealingTests
         // A record's generated ToString() would include Token, and an assertion failure or a debug log renders it.
         var broker = new FakeBroker();
         var minted = Assert.IsType<GitHubCredentialOutcome.Minted>(
-            await Service(broker, Key).MintAsync("1", CancellationToken.None));
+            await Service(broker, Key).MintAsync(RepositoryUrl, CancellationToken.None));
 
         Assert.DoesNotContain(FakeBroker.Token, minted.ToString(), StringComparison.Ordinal);
         Assert.Contains("expires=", minted.ToString(), StringComparison.Ordinal);
@@ -126,25 +128,11 @@ public sealed class GitHubCredentialSealingTests
     private static GitHubCredentialService Service(
         FakeBroker broker,
         string? sealingKey,
-        bool enabled = true,
-        string? repositoryUrl = "https://github.com/forge-fleet/forge-fleet")
-    {
-        // The service reads the task's repository from a database context, and these tests reach only the seal and the
-        // broker, so the context is never queried — a disconnected one is enough to construct the service.
-        var db = new Persistence.ControlPlaneDbContext(
-            new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Persistence.ControlPlaneDbContext>()
-                .UseNpgsql("Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused;Timeout=1")
-                .Options);
-
-        return new GitHubCredentialService(
-            db,
+        bool enabled = true) =>
+        new(
             broker,
             Options.Create(new GitHubIntegrationOptions { Enabled = enabled, TokenSealingKey = sealingKey }),
-            NullLogger<GitHubCredentialService>.Instance,
-            // These tests exercise the seal, the broker, and the repository-shape decision, so the lookup is
-            // supplied rather than reached: the SQL it runs is covered by the claim tests against real PostgreSQL.
-            (_, _) => Task.FromResult(repositoryUrl));
-    }
+            NullLogger<GitHubCredentialService>.Instance);
 
     private sealed class FakeBroker : IGitHubTokenBroker
     {

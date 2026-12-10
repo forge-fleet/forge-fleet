@@ -67,7 +67,11 @@ public sealed class ControlPlaneLeaseClient(
                     body.ExpiresAt,
                     body.AttemptToken,
                     body.AttemptId,
-                    body.TaskId ?? "",
+                    body.TaskId,
+                    body.RequirementsRevision,
+                    body.RepositoryUrl ?? "",
+                    body.Branch ?? "",
+                    body.Instruction ?? "",
                     body.InstallationToken,
                     body.InstallationTokenExpiresAt));
         }
@@ -180,7 +184,11 @@ public sealed class ControlPlaneLeaseClient(
         DateTimeOffset ExpiresAt,
         string? AttemptToken,
         string AttemptId,
-        string? TaskId,
+        long TaskId,
+        long RequirementsRevision,
+        string? RepositoryUrl,
+        string? Branch,
+        string? Instruction,
         string? InstallationToken,
         DateTimeOffset? InstallationTokenExpiresAt);
 

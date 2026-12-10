@@ -24,7 +24,11 @@ public sealed class AgentRunRecord
     /// </summary>
     public long ProjectId { get; set; }
 
-    public string TaskId { get; set; } = null!;
+    public long TaskId { get; set; }
+    public long RequirementsRevision { get; set; }
+    public string RepositoryUrl { get; set; } = null!;
+    public string Branch { get; set; } = null!;
+    public string Instruction { get; set; } = null!;
     public string AgentId { get; set; } = null!;
     public string AttemptId { get; set; } = null!;
     public string? WorkspaceId { get; set; }
@@ -93,6 +97,10 @@ public sealed class AgentRunRecord
         RunId = RunId,
         ProjectId = ProjectId,
         TaskId = TaskId,
+        RequirementsRevision = RequirementsRevision,
+        RepositoryUrl = RepositoryUrl,
+        Branch = Branch,
+        Instruction = Instruction,
         AgentId = AgentId,
         AttemptId = AttemptId,
         WorkspaceId = WorkspaceId,
@@ -153,6 +161,10 @@ public sealed class AgentRunRecord
         RunId = run.RunId,
         ProjectId = run.ProjectId,
         TaskId = run.TaskId,
+        RequirementsRevision = run.RequirementsRevision,
+        RepositoryUrl = run.RepositoryUrl,
+        Branch = run.Branch,
+        Instruction = run.Instruction,
         AgentId = run.AgentId,
         AttemptId = run.AttemptId,
         WorkspaceId = run.WorkspaceId,

@@ -32,7 +32,7 @@ public sealed class RecordingGitHubCredentialClient : IGitHubCredentialClient
     /// <summary>When set, every mint reports that the run needs no token rather than returning one.</summary>
     public bool NotRequired { get; set; }
 
-    public Task<GitHubCredentialOutcome> MintAsync(string taskId, CancellationToken cancellationToken)
+    public Task<GitHubCredentialOutcome> MintAsync(string? repositoryUrl, CancellationToken cancellationToken)
     {
         MintCount++;
 
@@ -44,7 +44,7 @@ public sealed class RecordingGitHubCredentialClient : IGitHubCredentialClient
         return Task.FromResult<GitHubCredentialOutcome>(
             MintFails
                 ? new GitHubCredentialOutcome.Failed("GitHub is unreachable.")
-                : new GitHubCredentialOutcome.Minted(TokenValue, new GitHubInstallationCredential($"sealed::{taskId}", ExpiresAt)));
+                : new GitHubCredentialOutcome.Minted(TokenValue, new GitHubInstallationCredential($"sealed::{repositoryUrl}", ExpiresAt)));
     }
 
     public Task<GitHubCredentialOutcome> RevokeAsync(

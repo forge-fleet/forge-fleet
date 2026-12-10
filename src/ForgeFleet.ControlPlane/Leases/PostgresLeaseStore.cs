@@ -147,7 +147,13 @@ public sealed class PostgresLeaseStore : ILeaseStore
         LeaseRecord lease,
         CancellationToken cancellationToken)
     {
-        var granted = new LeaseClaim.Granted(lease.ToDomain(), candidate.TaskId);
+        var granted = new LeaseClaim.Granted(
+            lease.ToDomain(),
+            candidate.TaskId,
+            candidate.RequirementsRevision,
+            candidate.RepositoryUrl,
+            candidate.Branch,
+            candidate.Instruction);
 
         if (gateway is not DisabledLifecycleGatewayClient)
         {
@@ -256,7 +262,7 @@ public sealed class PostgresLeaseStore : ILeaseStore
             await ClearSealedTokenAsync(candidate, cancellationToken);
         }
 
-        var minted = await github.MintAsync(candidate.TaskId, cancellationToken);
+        var minted = await github.MintAsync(candidate.RepositoryUrl, cancellationToken);
         switch (minted)
         {
             case GitHubCredentialOutcome.NotRequired:

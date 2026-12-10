@@ -66,7 +66,13 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = new StringContent(
-                JsonSerializer.Serialize(new { taskId = "task-1", agentId = "developer", attemptId = $"attempt-{Guid.NewGuid():n}" }),
+                JsonSerializer.Serialize(new
+                {
+                    taskId = _factory.SeedTask(),
+                    requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
+                    agentId = "developer",
+                    attemptId = $"attempt-{Guid.NewGuid():n}",
+                }),
                 Encoding.UTF8,
                 "application/json"),
         };
@@ -90,6 +96,13 @@ public sealed class LeaseEndpointTests(PostgresFixture fixture)
         Assert.True(leaseId > 0);
         Assert.Equal(1, body["leaseEpoch"]!.GetValue<long>());
         Assert.Equal(WorkerId, body["workerId"]!.GetValue<string>());
+
+        // The claimant receives the run's snapshot, not a task id it would have to look up and might read a
+        // newer revision from. SPEC §11.1, §16.6.
+        Assert.Equal(TestTasks.RepositoryUrl, body["repositoryUrl"]!.GetValue<string>());
+        Assert.Equal(TestTasks.Branch, body["branch"]!.GetValue<string>());
+        Assert.Equal(TestTasks.Instruction, body["instruction"]!.GetValue<string>());
+        Assert.Equal(Contracts.Tasks.TaskRevision.FirstRevision, body["requirementsRevision"]!.GetValue<long>());
         Assert.Equal($"/v1/workers/{WorkerId}/leases/{leaseId}", response.Headers.Location!.ToString());
 
         await using var scope = _factory.Services.CreateAsyncScope();
