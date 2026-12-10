@@ -136,6 +136,15 @@ public static class UsersCommand
         }
 
         var provisioned = await users.EnsureAsync(resolved, CancellationToken.None).ConfigureAwait(false);
+
+        // `.dev/` and the database are one state. When the stack has just generated a fresh password file over a volume
+        // that still holds the operator, the file's password is the one nobody has; rotating it here is what makes the
+        // printed credential work. Without the flag an existing password is never touched. ADR-0047, ADR-0048.
+        if (options.Bool("--reset-password"))
+        {
+            await users.ResetPasswordAsync(provisioned, resolved.Password, CancellationToken.None).ConfigureAwait(false);
+        }
+
         Console.WriteLine(Describe(provisioned));
         return 0;
     }
@@ -312,6 +321,8 @@ public static class UsersCommand
             Value(name) is { } text && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
                 ? parsed
                 : null;
+
+        public bool Bool(string name) => _pairs.Any(pair => pair.Key == name);
 
         public List<string> Values(string name) =>
             [.. _pairs.Where(pair => pair.Key == name).Select(pair => pair.Value)];

@@ -25,11 +25,11 @@ const AuthContext = createContext<AuthValue | null>(null);
 export function AuthProvider({
   children,
   initialSession,
-}: {
+}: Readonly<{
   children: ReactNode;
   /** A session a test already established, so it does not have to stub the restore call. */
   initialSession?: ConsoleSession | null;
-}) {
+}>) {
   const [session, setSession] = useState<ConsoleSession | null>(initialSession ?? null);
   const [restoring, setRestoring] = useState(initialSession === undefined);
 

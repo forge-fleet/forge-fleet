@@ -93,6 +93,20 @@ public sealed class UserStoreTests(PostgresFixture fixture) : IClassFixture<Post
     }
 
     [Fact]
+    public async Task ResetPassword_changes_the_password_an_existing_user_accepts()
+    {
+        // The stack generates a password file and a user independently; when the file is regenerated over an existing
+        // volume, this is what makes the printed password real again. ADR-0048.
+        var store = await StoreAsync();
+        var created = await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        await store.ResetPasswordAsync(created, "a-rotated-test-password", CancellationToken.None);
+
+        Assert.NotNull(await store.AuthenticateAsync("alice", "a-rotated-test-password", CancellationToken.None));
+        Assert.Null(await store.AuthenticateAsync("alice", "a-real-test-password", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task Delete_removes_the_user_and_is_false_for_an_unknown_name()
     {
         var store = await StoreAsync();

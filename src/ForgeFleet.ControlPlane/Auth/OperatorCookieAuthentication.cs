@@ -12,9 +12,8 @@ namespace ForgeFleet.ControlPlane.Auth;
 public static class OperatorCookieAuthentication
 {
     /// <summary>
-    /// The cookie's name. No <c>__Host-</c> prefix: that prefix requires <c>Secure</c> unconditionally, and the
-    /// Development stack is plain http on loopback, where a browser will not send it back. <c>Secure</c> follows the
-    /// request's scheme instead, so a deployed https host gets it and the local loop still authenticates.
+    /// The cookie's name. No <c>__Host-</c> prefix, because that prefix also forbids a <c>Domain</c> and requires the
+    /// cookie to be <c>Secure</c>; the name is a plain identifier and the flags below are what matter.
     /// </summary>
     public const string CookieName = "forgefleet-session";
 
@@ -59,7 +58,6 @@ public static class OperatorCookieAuthentication
         ArgumentNullException.ThrowIfNull(issued);
 
         var remaining = issued.ExpiresAt - DateTimeOffset.UtcNow;
-#pragma warning disable S2092 // Secure follows the scheme: a Secure cookie cannot round-trip over the http loopback the Development stack uses.
         response.Cookies.Append(
             CookieName,
             issued.Token,
@@ -67,15 +65,15 @@ public static class OperatorCookieAuthentication
             {
                 // HttpOnly is the point: script cannot read the cookie. SameSite=Lax sends it on a top-level navigation
                 // while refusing a cross-site form POST, which is the CSRF defense a same-origin SPA needs. Secure is
-                // unconditional and required by the __Host- prefix; browsers accept a Secure cookie from a loopback
-                // origin (127.0.0.1), which is the only address the Development stack is served on. ADR-0048.
+                // unconditional: a browser treats 127.0.0.1 and localhost as trustworthy origins, where the Secure
+                // attribute's https requirement is waived, so the Development loop works and a deployed https host is
+                // already covered. ADR-0048.
                 HttpOnly = true,
                 SameSite = SameSiteMode.Lax,
                 Secure = true,
                 Path = "/",
                 MaxAge = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
             });
-#pragma warning restore S2092
     }
 
     /// <summary>Clears the cookie on sign-out; the token itself stays valid until it expires, as a stateless JWT does.</summary>
@@ -84,16 +82,8 @@ public static class OperatorCookieAuthentication
         ArgumentNullException.ThrowIfNull(response);
 
         // A deletion must match the attributes the cookie was set with, or the browser keeps the original.
-#pragma warning disable S2092 // Matches the attributes the cookie was set with; see AppendOperatorCookie.
         response.Cookies.Delete(
             CookieName,
-            new CookieOptions
-            {
-                HttpOnly = true,
-                SameSite = SameSiteMode.Lax,
-                Secure = response.HttpContext.Request.IsHttps,
-                Path = "/",
-            });
-#pragma warning restore S2092
+            new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax, Secure = true, Path = "/" });
     }
 }
