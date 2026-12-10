@@ -42,9 +42,9 @@ builder.Services
         WorkspaceOptions.SatisfiesEnabledRequirements,
         WorkspaceOptions.EnabledRequirementsMessage)
     .ValidateOnStart();
-builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<WorkspaceOptions>>().Value);
-builder.Services.AddSingleton(sp => new WorkspaceTemplate(sp.GetRequiredService<WorkspaceOptions>()));
-builder.Services.AddSingleton<IWorkspaceCluster>(sp => new KubernetesWorkspaceCluster(
+builder.Services.AddSingleton(static sp => sp.GetRequiredService<IOptions<WorkspaceOptions>>().Value);
+builder.Services.AddSingleton(static sp => new WorkspaceTemplate(sp.GetRequiredService<WorkspaceOptions>()));
+builder.Services.AddSingleton<IWorkspaceCluster>(static sp => new KubernetesWorkspaceCluster(
     KubernetesWorkspaceCluster.CreateClient(),
     sp.GetRequiredService<WorkspaceOptions>(),
     sp.GetRequiredService<ILogger<KubernetesWorkspaceCluster>>()));
