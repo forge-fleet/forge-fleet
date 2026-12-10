@@ -1,4 +1,5 @@
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Tasks;
 
 namespace ForgeFleet.Contracts.Tests;
 
@@ -14,10 +15,13 @@ public sealed class AgentRunCreateTests
 
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
+    private static TaskRevision Revision() =>
+        new(1, 1, Instruction, RepositoryUrl, Branch, Now);
+
     [Fact]
     public void Create_StartsPending_AtVersionZero_WithNoLease()
     {
-        var run = AgentRun.Create(1, 1, 1, 1, RepositoryUrl, Branch, Instruction, "developer", "attempt-1", Now.AddHours(1), Now);
+        var run = AgentRun.Create(1, 1, Revision(), "developer", "attempt-1", Now.AddHours(1), Now);
 
         Assert.Equal(AgentRunState.Pending, run.State);
         Assert.Equal(0, run.Version);
@@ -36,14 +40,14 @@ public sealed class AgentRunCreateTests
         // A run that is born expired is a caller bug, not a state: every attempt has a bounded
         // lifetime that starts when it is created. SPEC §3.
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => AgentRun.Create(1, 1, 1, 1, RepositoryUrl, Branch, Instruction, "developer", "attempt-1", Now, Now));
+            () => AgentRun.Create(1, 1, Revision(), "developer", "attempt-1", Now, Now));
     }
 
     [Fact]
     public void Create_DeadlineBeforeCreationTime_IsRefused()
     {
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => AgentRun.Create(1, 1, 1, 1, RepositoryUrl, Branch, Instruction, "developer", "attempt-1", Now.AddMinutes(-1), Now));
+            () => AgentRun.Create(1, 1, Revision(), "developer", "attempt-1", Now.AddMinutes(-1), Now));
     }
 
     [Theory]
@@ -52,6 +56,6 @@ public sealed class AgentRunCreateTests
     public void Create_MissingIdentity_IsRefused(string agentId, string attemptId)
     {
         Assert.ThrowsAny<ArgumentException>(
-            () => AgentRun.Create(1, 1, 1, 1, RepositoryUrl, Branch, Instruction, agentId, attemptId, Now.AddHours(1), Now));
+            () => AgentRun.Create(1, 1, Revision(), agentId, attemptId, Now.AddHours(1), Now));
     }
 }

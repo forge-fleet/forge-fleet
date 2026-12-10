@@ -1,3 +1,5 @@
+using ForgeFleet.Contracts.Tasks;
+
 namespace ForgeFleet.Contracts.Lifecycle;
 
 /// <summary>
@@ -125,26 +127,28 @@ public sealed class AgentRun
     /// that already knows it; zero is the one permitted "not yet assigned" value, named by
     /// <see cref="UnassignedId"/> so it is not a bare magic number at the call site.
     /// </param>
+    /// <param name="taskRevision">
+    /// The immutable task revision this run executes. Its instruction, repository URL, branch, task id,
+    /// and revision number are copied into the run so a later revision cannot change what it was asked
+    /// to do. SPEC §10, §11.1, §11.4.
+    /// </param>
     public static AgentRun Create(
         long runId,
         long projectId,
-        long taskId,
-        long requirementsRevision,
-        string repositoryUrl,
-        string branch,
-        string instruction,
+        TaskRevision taskRevision,
         string agentId,
         string attemptId,
         DateTimeOffset deadline,
         DateTimeOffset createdAt)
     {
+        ArgumentNullException.ThrowIfNull(taskRevision);
         ArgumentOutOfRangeException.ThrowIfNegative(runId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(projectId);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(taskId);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requirementsRevision);
-        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryUrl);
-        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
-        ArgumentException.ThrowIfNullOrWhiteSpace(instruction);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(taskRevision.TaskId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(taskRevision.RequirementsRevision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskRevision.RepositoryUrl);
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskRevision.Branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskRevision.Instruction);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
 
@@ -160,11 +164,11 @@ public sealed class AgentRun
         {
             RunId = runId,
             ProjectId = projectId,
-            TaskId = taskId,
-            RequirementsRevision = requirementsRevision,
-            RepositoryUrl = repositoryUrl,
-            Branch = branch,
-            Instruction = instruction,
+            TaskId = taskRevision.TaskId,
+            RequirementsRevision = taskRevision.RequirementsRevision,
+            RepositoryUrl = taskRevision.RepositoryUrl,
+            Branch = taskRevision.Branch,
+            Instruction = taskRevision.Instruction,
             AgentId = agentId,
             AttemptId = attemptId,
             Deadline = deadline,
@@ -397,7 +401,7 @@ public sealed class AgentRun
 
     /// <summary>
     /// The same measurement from the two instants, so a metric that projects the columns rather than
-    /// materialising the run applies the one rule instead of a second copy of it. ADR-0037.
+    /// materializing the run applies the one rule instead of a second copy of it. ADR-0037.
     /// </summary>
     public static TimeSpan? CleanupLagBetween(DateTimeOffset? finishedAt, DateTimeOffset? cleanupCompletedAt) =>
         cleanupCompletedAt is { } completed && finishedAt is { } finished && completed >= finished
