@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Audit;
+using ForgeFleet.ControlPlane.Auth;
 using ForgeFleet.ControlPlane.Authorization;
 using ForgeFleet.ControlPlane.Deliveries;
 using ForgeFleet.ControlPlane.Events;
@@ -64,6 +65,33 @@ builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHand
 // decorates a failed CapabilityRequirement. SPEC §9.1, ADR-0031, ADR-0033.
 builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, CapabilityAuthorizationResultHandler>();
 builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
+
+// The console signs in with a project-scoped token minted from configured credentials. The signing key is the
+// Development key dotnet user-jwts owns, so the bearer pipeline above validates what this endpoint issues.
+// Disabled by default, and the production issuer remains deferred rather than falling back to accept-all.
+// ADR-0003.
+builder.Services
+    .AddOptions<LoginOptions>()
+    .Bind(builder.Configuration.GetSection(LoginOptions.SectionName))
+    .Validate(
+        options => !options.Enabled
+            || (options.Lifetime > TimeSpan.Zero && !string.IsNullOrWhiteSpace(options.Audience)),
+        "ControlPlane:Auth needs a positive Lifetime and a non-blank Audience when enabled.")
+    .Validate(
+        options => !options.Enabled || (options.Credentials is { Count: > 0 } credentials
+            && credentials.All(IsUsableCredential)),
+        "ControlPlane:Auth:Enabled requires at least one credential, and each needs a username, password, actorId, positive projectId, and non-blank capabilities.")
+    .Validate(
+        options => !options.Enabled || (options.Credentials is { } credentials
+            && credentials.Select(credential => credential.Username)
+                .Distinct(StringComparer.Ordinal)
+                .Count() == credentials.Count),
+        "ControlPlane:Auth:Credentials cannot repeat a username, or a sign-in would not identify one operator.")
+    .Validate(
+        options => !options.Enabled || DevelopmentSigningKey.TryRead(builder.Configuration, out _),
+        "ControlPlane:Auth:Enabled needs exactly one Development signing key under Authentication:Schemes:Bearer:SigningKeys. Run 'dotnet user-jwts key --reset --force', or mint a local token once, from the Control Plane project. ADR-0003.")
+    .ValidateOnStart();
+builder.Services.AddSingleton<IAccessTokenIssuer, DevelopmentAccessTokenIssuer>();
 
 builder.Services.AddSingleton(TimeProvider.System);
 
@@ -243,6 +271,12 @@ builder.Services.AddScoped<IAuthorizationAudit, PostgresAuthorizationAudit>();
 
 var app = builder.Build();
 
+// The Control Plane image carries the SPA's build output in wwwroot, so the console and the API share an origin
+// and the browser sends the bearer token to the same host it loaded the page from. In Development Vite serves
+// the same files instead. A missing wwwroot is an API-only host, not an error.
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseMiddleware<CommandCapabilityMiddleware>();
@@ -251,6 +285,7 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 app.MapMetricsEndpoint();
 
 app.MapProjectEndpoints();
+app.MapLoginEndpoints();
 app.MapTaskEndpoints();
 app.MapTaskListEndpoints();
 app.MapAgentRunEndpoints();
@@ -267,6 +302,16 @@ app.MapAgentRunEventEndpoints();
 app.MapWorkspaceEndpoints();
 app.MapAuditEventEndpoints();
 
+// Keep an unknown API path an API 404 rather than the SPA's index page. Mapped endpoints win over the fallback,
+// so this only catches the paths no endpoint claims.
+app.MapFallback(
+    "/v1/{**path}",
+    (string path) => Results.Problem(
+        title: "Not found",
+        detail: $"No API route matches '/v1/{path}'.",
+        statusCode: StatusCodes.Status404NotFound));
+app.MapFallbackToFile("index.html");
+
 app.InitializeDatabase();
 
 await app.RunAsync();
@@ -277,4 +322,12 @@ public partial class Program
     protected Program()
     {
     }
+
+    private static bool IsUsableCredential(LoginCredential credential) =>
+        !string.IsNullOrWhiteSpace(credential.Username)
+        && !string.IsNullOrEmpty(credential.Password)
+        && !string.IsNullOrWhiteSpace(credential.ActorId)
+        && credential.ProjectId > 0
+        && credential.Capabilities is { } capabilities
+        && capabilities.All(capability => !string.IsNullOrWhiteSpace(capability));
 }

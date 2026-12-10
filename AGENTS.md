@@ -75,6 +75,7 @@ src/ForgeFleet.Workspace.Api  trusted cluster: fixed-template workspace operatio
 src/ForgeFleet.Workspace.Cli  agent-facing CLI
 src/ForgeFleet.Integrations   GitHub App token minting; separate process for credentials
 images/gateway                PoC gateway image, multi-arch
+images/control-plane          Control Plane API + console SPA, one image and one origin, multi-arch
 images/agent-pi               Agent base image (Pi, gh, git, shell, Node), multi-arch
 images/supervisor             Supervisor image, compiled once; no agent image contains it
 images/agent-pi-dotnet        Agent image: base + .NET SDK
@@ -85,6 +86,7 @@ scripts/local                 Local-cluster scripts: egress checks, kubeconfig, 
 charts/forgefleet             P1 Helm chart: namespaces, Pod Security, quotas, default-deny
 charts/forgefleet-egress      P1 Helm chart: deny-by-default Squid proxy + its own NetworkPolicies
 charts/forgefleet-gateway     P1 Helm chart: LLM Gateway policies (attempt namespaces in, DNS + provider out)
+charts/forgefleet-control-plane  Vertical-slice chart: Control Plane API + bundled console, one image and one origin
 scripts/egress                Helm-template assertion gate for the egress proxy chart
 scripts/gateway               Helm-template assertion gate for the LLM Gateway chart
 deploy/                       EgressProfile CRD, egress profile manifests, egress limits
@@ -160,17 +162,16 @@ CI runs the same three commands — plus the changed-files analyzer gate and the
 frontmatter check — with coverage collected, on every pull request and on every push to `main`, so a
 green local run means a green pipeline. The gate lives in
 [.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all. The console's
-type-check, Vitest suite, and Vite build run in
-[.github/workflows/console.yml](.github/workflows/console.yml) when the console changes.
+type-check, Vitest suite, and Vite build run in the same workflow: the console is a required product
+surface, and its build is what the Control Plane image serves.
 
 **`ci.yml` must never gain a `paths` filter.** Its job, "Build, test, format", is the required
 status check in the `main` ruleset. A filtered workflow reports no status on an unmatched change,
 so a required check would sit pending forever and block the merge. Expensive work that only
 matters for some changes goes in its own workflow with its own filter — the multi-arch image check
 is [.github/workflows/images.yml](.github/workflows/images.yml), the egress chart check is
-[.github/workflows/egress-chart.yml](.github/workflows/egress-chart.yml), the gateway chart check is
-[.github/workflows/gateway-chart.yml](.github/workflows/gateway-chart.yml), and the console check is
-[.github/workflows/console.yml](.github/workflows/console.yml) for exactly that reason. A
+[.github/workflows/egress-chart.yml](.github/workflows/egress-chart.yml), and the gateway chart check
+is [.github/workflows/gateway-chart.yml](.github/workflows/gateway-chart.yml). A
 new filtered workflow must not be added to the ruleset's required checks unless it also runs on
 every change.
 

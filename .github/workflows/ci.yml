@@ -6,12 +6,13 @@ on:
     branches: [main]
 
 # One gate for PRs and for merges to main, so the two can never drift.
-# Runs the same three commands AGENTS.md requires locally: build, test, format.
+# Runs the same three .NET commands AGENTS.md requires locally: build, test, format, plus the
+# console's type-check, tests, and production build.
 #
 # This workflow is deliberately NOT filtered by `paths`. Its job is the required status check
 # "Build, test, format" in the main ruleset, and a filtered workflow reports no status at all on
 # an unmatched change — which would leave a required check permanently pending and block the
-# merge. The image check moved to images.yml precisely because it may be filtered.
+# merge. The image and chart checks moved to filtered workflows precisely because they may be.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -46,6 +47,33 @@ jobs:
           # Keyed on the only file that carries package versions (AGENTS.md rule 1).
           cache: true
           cache-dependency-path: Directory.Packages.props
+
+      # The console is part of the required product surface, so its type-check, tests, and production
+      # build run in this workflow rather than a filtered one. ci.yml must stay unfiltered (the job is
+      # the required status check), and the console's Vite build is what the Control Plane image serves
+      # as wwwroot. ADR-0003.
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/ForgeFleet.Console/package-lock.json
+
+      - name: Install console dependencies
+        working-directory: src/ForgeFleet.Console
+        run: npm ci
+
+      - name: Type-check console
+        working-directory: src/ForgeFleet.Console
+        run: npm run lint
+
+      - name: Test console
+        working-directory: src/ForgeFleet.Console
+        run: npm test
+
+      - name: Build console
+        working-directory: src/ForgeFleet.Console
+        run: npm run build
 
       # The agent and skill frontmatter is YAML that nothing else reads at build time. An
       # unquoted `: ` in a `description` turns the file into a parse error that the editor and

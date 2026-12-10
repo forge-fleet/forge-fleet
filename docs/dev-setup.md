@@ -93,6 +93,51 @@ without `workers` is `403`, an anonymous caller `401`, and a deregistered worker
 The tool stores the signing key in .NET user-secrets and prints the token. Send it as
 `Authorization: Bearer <token>`. A token naming a project its actor does not own is also `403`.
 
+### Operator console sign-in
+
+The console exchanges credentials for one of those tokens at `POST /v1/auth/login`; it never asks you to
+paste a token, and it holds the minted one in memory only. The endpoint signs with the same Development
+key, so the API's bearer validation accepts it. Initialize the key once if you have not minted a token
+before (this invalidates any token minted earlier):
+
+```bash
+cd src/ForgeFleet.ControlPlane
+dotnet user-jwts key --reset --force
+```
+
+Put the operator in the ignored `appsettings.local.json` of the Control Plane, in the same directory:
+
+```json
+{
+  "ControlPlane": {
+    "Auth": {
+      "Enabled": true,
+      "Credentials": [
+        {
+          "Username": "local-operator",
+          "Password": "choose-a-local-password",
+          "ActorId": "local-operator",
+          "ProjectId": 1,
+          "Capabilities": ["steer", "checkpoint", "budget", "finalize", "kill", "tasks"]
+        }
+      ]
+    }
+  }
+}
+```
+
+`ActorId` and `ProjectId` become the token's `sub` and `project` claims, so the actor must own that
+project ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). `Enabled` is off by default; an
+install with no credentials answers `503`, not `401`-as-any-user, and an invalid username or password is
+`401` with reason `InvalidCredentials`. Production still has no issuer: this endpoint is the
+Development issuer [ADR-0003](adr/0003-development-jwt-authentication.md) names, and nothing replaces it
+with an accept-all fallback.
+
+In the browser, run `npm run dev` from `src/ForgeFleet.Console` (it proxies `/v1` to port 5031) and open
+`http://localhost:5173`. A token that expires or is refused makes the API answer `401`, and the console
+returns to this sign-in page. For a single-origin deployment, build
+[the Control Plane image](../images/control-plane/Dockerfile); it serves the console from `wwwroot`.
+
 With a token in `$OPERATOR_TOKEN`, create a run and read it back:
 
 ```bash

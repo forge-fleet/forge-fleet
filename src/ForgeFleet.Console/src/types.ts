@@ -66,6 +66,12 @@ export interface TaskPage {
   tasks: TaskSummary[];
 }
 
+/** The body of POST /v1/auth/login. The token stays in memory; the API is the authority on its claims. */
+export interface LoginResponse {
+  token: string;
+  expiresAt: string;
+}
+
 export interface Task {
   taskId: number;
   projectId: number;

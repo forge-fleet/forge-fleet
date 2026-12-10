@@ -1,0 +1,54 @@
+# Values for the Control Plane and the console it serves.
+#
+# The Deployment runs one image: the API, and the console's Vite build in wwwroot. The browser and the
+# API therefore share an origin, so no CORS policy or second host is needed. ADR-0003.
+
+# The cloud Control Plane is not required to run in Kubernetes (infrastructure-management.md §2), but
+# this chart is the in-cluster form of the same one-image deployment. It defaults to its own namespace
+# rather than the foundation chart's default-deny `platform` namespace: admitting a caller is the
+# ingress/peer policy's job, and this chart does not own another chart's allow rules.
+namespace: forgefleet
+
+image:
+  repository: ghcr.io/forge-fleet/forge-fleet-control-plane
+  # A digest is the reproducible pin (SEC-08). Leave tag empty when digest is set.
+  digest: ""
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+# The Secret the Deployment reads as environment variables. It carries the database connection, the
+# Development signing key, and the configured console credential; none of them belongs in values.yaml.
+# Required keys use ASP.NET Core's __ nesting, for example:
+#   ConnectionStrings__ControlPlane
+#   Authentication__Schemes__Bearer__SigningKeys__0__Issuer
+#   Authentication__Schemes__Bearer__SigningKeys__0__Value
+#   ControlPlane__Auth__Credentials__0__Username
+#   ControlPlane__Auth__Credentials__0__Password
+#   ControlPlane__Auth__Credentials__0__ActorId
+#   ControlPlane__Auth__Credentials__0__ProjectId
+#   ControlPlane__Auth__Credentials__0__Capabilities__0
+existingSecret: forgefleet-control-plane
+
+# Console login is the Development issuer until a production issuer is chosen. A chart that omits the
+# credentials in the Secret fails startup validation instead of accepting every caller. ADR-0003.
+auth:
+  enabled: true
+  audience: forgefleet-control-plane
+  lifetime: "01:00:00"
+
+service:
+  type: ClusterIP
+  port: 8080
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+# Labels merged into every object this chart creates. Every value must be a string.
+commonLabels: {}

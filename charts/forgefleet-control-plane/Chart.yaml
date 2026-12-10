@@ -1,0 +1,17 @@
+apiVersion: v2
+name: forgefleet-control-plane
+description: The Control Plane API and the console SPA it serves, one image and one origin.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - forgefleet
+  - control-plane
+  - console
+home: https://github.com/forge-fleet/forge-fleet
+sources:
+  - https://github.com/forge-fleet/forge-fleet
+maintainers:
+  - name: Forge Fleet
+annotations:
+  forgefleet.io/phase: vertical-slice
