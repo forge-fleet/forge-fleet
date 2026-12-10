@@ -119,7 +119,9 @@ need. The direction of the remaining race is the harmless one.
 
 ### Registration writes no `AgentEvent`, and the gap is recorded
 
-`agent_events` is a per-run, densely-sequenced stream ([ADR-0023](0023-durable-agent-event-log.md)).
+`agent_events` is a per-run stream sequenced at the write ([ADR-0023](0023-durable-agent-event-log.md),
+[ADR-0042](0042-event-retention-by-run-age.md)); retention may later leave a gap, so "dense" is a
+property of the write rather than of the table at every later instant.
 A worker belongs to no run, and the event vocabulary in `AgentEventNames` comes from
 [§16.11](../../SPEC.md#1611-events-and-observability), which has no registration name. Emitting under an
 invented name, or under a synthetic run id, would be the silent substitution

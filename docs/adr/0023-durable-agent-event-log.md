@@ -58,10 +58,12 @@ row.
 
 ### The sequence is per run, assigned at the write, and unique by index
 
-`Sequence` is a per-run stream, dense from 1, assigned by the writer. Ordering is therefore a
+`Sequence` is a per-run stream, dense from 1 at the write, assigned by the writer. Ordering is therefore a
 property of the write rather than of a timestamp two writers can tie, and the unique index on
 `(RunId, Sequence)` makes "no two writers produce the same number" a database guarantee rather than
-an application convention. This is the same shape `commands` already uses.
+an application convention. Retention may later delete a prefix and leave a gap; it never renumbers a
+survivor, and the pruned high-water mark keeps a later append above a deleted number (ADR-0042).
+This is the same shape `commands` already uses.
 
 Two kinds of writer share one run's stream: a command submission, and a lease claim or delivery
 transition. A command submission takes the run's row lock (`RowLocks.LockRunAsync`) before it reads or
@@ -171,8 +173,9 @@ failure mode, and an event row is small relative to a checkpoint or an image but
 
 > **Status note:** the gap recorded in this section is now closed by
 > [ADR-0042](0042-event-retention-by-run-age.md), which implements a bounded, configuration-driven
-> sweep over finished runs and an explicit history-expired marker. The shape below is kept as the
-> record of what was deferred and why.
+> sweep over finished runs and an explicit history-expired marker. The operational procedure is the
+> [event-retention runbook](../runbooks/event-retention.md). The shape below is kept as the record of
+> what was deferred and why.
 
 - **Why not prune now:** nothing has run long enough to produce retention data, and a pruning policy
   chosen without it would either delete evidence an operator was reading or fail to bound the table.

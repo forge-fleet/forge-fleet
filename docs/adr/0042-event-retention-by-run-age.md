@@ -32,7 +32,8 @@ event log, so deleting history loses evidence but never the terminal outcome or 
 `agent_runs.FinishedAt`; the interval is one hour and a pass deletes at most 1,000 events. A run with
 no `FinishedAt` is excluded by the query, not by a caller's filter, so history still being written is
 never a candidate. The window is configuration rather than a constant because how long an operator
-needs evidence is a deployment choice.
+needs evidence is a deployment choice. The operational half — checking a backlog, stopping or retuning
+the sweep, and recovering an over-prune — is [the event-retention runbook](../runbooks/event-retention.md).
 
 ### One bounded statement, safe under two instances
 
@@ -70,6 +71,7 @@ without a code change.
 - `events_recorded` is now bounded by the window rather than by uptime; it remains a gauge because a
   pass can make it fall ([ADR-0037](0037-metrics-from-durable-tables.md)).
 - The history endpoint carries one compatible field, `historyExpired`; clients that ignore it still
-  receive the same paged events.
+  receive the same paged events. The page is read before the marker, so a prune that empties the page
+  has already committed the marker; a prune after the marker read leaves the pre-prune page.
 - Audit-event retention, archival to cold storage, and export remain out of scope. The event log's
   terminal state is still readable from `agent_runs` after its history expires.
