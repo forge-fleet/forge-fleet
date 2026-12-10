@@ -1,0 +1,235 @@
+using System.Text;
+using System.Text.Json;
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
+
+namespace ForgeFleet.Supervisor;
+
+/// <summary>
+/// Owns Pi's JSONL RPC transport: one request id per command, serialized stdin writes, bounded stdout/stderr pumps,
+/// response correlation, and conversion of non-response records into agent-sourced events. It does not decide when a
+/// session should be reaped; a failed stdout pump is reported to the lifecycle collaborator through a callback.
+/// SPEC §16.7.
+/// </summary>
+internal sealed class PiRpcConnection(
+    SupervisorRuntimeOptions options,
+    ILogger logger,
+    Func<PiSession, Exception?, Task> onPumpFailure)
+{
+    public Task StartStdoutPump(PiSession session) => PumpStdoutAsync(session);
+
+    public Task StartStderrPump(PiSession session) => PumpStderrAsync(session);
+
+    public static async Task<PiRpcResponse> SendCommandAsync(
+        PiSession session,
+        string command,
+        string? message,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        string? requestId = null)
+    {
+        requestId ??= Guid.NewGuid().ToString("N");
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = requestId,
+            ["type"] = command,
+        };
+
+        if (message is not null)
+        {
+            request["message"] = message;
+        }
+
+        var completion = new TaskCompletionSource<PiRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!session.Pending.TryAdd(requestId, completion))
+        {
+            throw new PiRpcStartException(
+                RuntimeErrorCodes.AdapterUnavailable,
+                $"The Pi request id '{requestId}' is already pending.");
+        }
+
+        try
+        {
+            await WriteRequestAsync(session, request, cancellationToken).ConfigureAwait(false);
+
+            using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutSource.CancelAfter(timeout);
+
+            try
+            {
+                return await completion.Task.WaitAsync(timeoutSource.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Pi did not answer '{command}' within {timeout}.");
+            }
+        }
+        finally
+        {
+            session.Pending.TryRemove(requestId, out _);
+        }
+    }
+
+    private static async Task WriteRequestAsync(
+        PiSession session,
+        Dictionary<string, object?> request,
+        CancellationToken cancellationToken)
+    {
+        var json = JsonSerializer.Serialize(request, PiRpcJson.SerializerOptions);
+        var bytes = Encoding.UTF8.GetBytes(json + "\n");
+
+        await session.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var process = session.Process
+                ?? throw new IOException("The Pi process is not attached to the session.");
+            await process.StandardInput.BaseStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await process.StandardInput.BaseStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            session.WriteLock.Release();
+        }
+    }
+
+    private async Task PumpStdoutAsync(PiSession session)
+    {
+        Exception? failure = null;
+        try
+        {
+            var process = session.Process
+                ?? throw new IOException("The Pi process is not attached to the session.");
+            var reader = new PiRpcJsonLineReader(process.StandardOutput.BaseStream, options.MaxRecordBytes);
+            while (true)
+            {
+                string? line;
+                try
+                {
+                    line = await reader.ReadLineAsync(session.Lifetime.Token).ConfigureAwait(false);
+                }
+                catch (PiRpcRecordTooLargeException exception)
+                {
+                    // The reader resynchronized past the record's LF. Dropping one record is survivable; killing the
+                    // session because a tool produced a large payload is not. SPEC §16.7.
+                    logger.LogWarning(
+                        exception,
+                        "Dropped a Pi RPC record of {RecordBytes} bytes for session {SessionId}; the configured bound is {MaxRecordBytes} bytes.",
+                        exception.RecordBytes,
+                        session.Id,
+                        exception.MaxRecordBytes);
+                    continue;
+                }
+
+                if (line is null)
+                {
+                    break;
+                }
+
+                ProcessRecord(session, line);
+            }
+        }
+        catch (OperationCanceledException) when (session.Lifetime.IsCancellationRequested)
+        {
+            // Stop cancels the pump after the process has been reaped.
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+            logger.LogWarning(exception, "The Pi RPC output stream ended unexpectedly.");
+        }
+
+        // The stdout pump is the adapter's only ear. If it ends while the session is still live, the session is dead
+        // even though the child may still be running: later commands would only time out. End it through the same
+        // reap path as a process exit, but off this pump's stack because cleanup waits for the pumps to finish.
+        if (!session.HasFinished && !session.Lifetime.IsCancellationRequested)
+        {
+            _ = Task.Run(() => onPumpFailure(session, failure));
+        }
+
+        session.FailPending(failure?.Message ?? "The Pi RPC output stream ended.");
+        session.Events.Writer.TryComplete();
+    }
+
+    private async Task PumpStderrAsync(PiSession session)
+    {
+        try
+        {
+            var process = session.Process
+                ?? throw new IOException("The Pi process is not attached to the session.");
+            var text = await process.StandardError.ReadToEndAsync(session.Lifetime.Token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(text) && logger.IsEnabled(LogLevel.Debug))
+            {
+                logger.LogDebug("Pi stderr: {PiStderr}", text);
+            }
+        }
+        catch (OperationCanceledException) when (session.Lifetime.IsCancellationRequested)
+        {
+            // Expected when a stop has to kill the process tree.
+        }
+        catch (Exception exception)
+        {
+            logger.LogDebug(exception, "The Pi stderr stream ended unexpectedly.");
+        }
+    }
+
+    private void ProcessRecord(PiSession session, string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException("A Pi RPC record must be a JSON object.");
+            }
+
+            if (PiRpcJson.ReadString(root, "type") == "response")
+            {
+                CompleteResponse(session, root);
+                return;
+            }
+
+            var eventType = PiRpcJson.ReadString(root, "type") ?? "event";
+            if (session.Events.Reader.Count >= PiSession.MaxBufferedEvents)
+            {
+                var dropped = session.RecordDroppedEvent();
+                if (dropped == 1)
+                {
+                    logger.LogWarning(
+                        "The Pi event relay is full; dropping buffered events for session {SessionId} after {MaxBufferedEvents} records. No production consumer reads the relay yet.",
+                        session.Id,
+                        PiSession.MaxBufferedEvents);
+                }
+            }
+
+            session.Events.Writer.TryWrite(new RuntimeEvent(
+                RuntimeEventSource.Agent,
+                eventType,
+                DateTimeOffset.UtcNow,
+                root.GetRawText()));
+        }
+        catch (JsonException exception)
+        {
+            // A malformed record means the adapter can no longer trust the framing of this stream. End the session
+            // through the pump's failure path rather than leaving it live but deaf. SPEC §16.7.
+            logger.LogWarning(exception, "Pi sent a record that is not valid RPC JSON; ending the session.");
+            throw new InvalidDataException("Pi sent a record that is not valid RPC JSON.", exception);
+        }
+    }
+
+    private static void CompleteResponse(PiSession session, JsonElement root)
+    {
+        var requestId = PiRpcJson.ReadString(root, "id");
+        if (requestId is null || !session.Pending.TryRemove(requestId, out var completion))
+        {
+            return;
+        }
+
+        var data = root.TryGetProperty("data", out var dataElement) ? dataElement.Clone() : default;
+        completion.TrySetResult(new PiRpcResponse(
+            PiRpcJson.ReadBoolean(root, "success") == true,
+            PiRpcJson.ReadString(root, "command"),
+            data,
+            PiRpcJson.ReadString(root, "error")));
+    }
+}

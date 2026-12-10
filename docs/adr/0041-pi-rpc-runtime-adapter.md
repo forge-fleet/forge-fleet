@@ -109,10 +109,14 @@ new implementation plus one descriptor; it does not inherit a `RuntimeBase` that
 JSONL assumptions part of every engine. Copilot's SDK/CLI surface is still an open decision ([ADR-0006](0006-copilot-runtime-decision.md)),
 so a base class now would either predict the wrong shape or force Pi's mechanics on it.
 
-Inside the Pi adapter, the same rule applies one level down: `PiSession` owns the process, request correlation, event
-channel, and cleanup; `PiRpcJsonLineReader` owns framing; `PiRpcAgentRuntime` maps `IAgentRuntime` operations onto that
-session. The pieces stay private to Pi until a second implementation needs them. Extracting a shared process runtime
-before that would be speculative, and the duplication it would remove does not exist yet.
+Inside the Pi adapter, the same rule applies one level down: `PiSession` holds one session's process, event relay,
+pending replies, and one idempotent cleanup; `PiSessionRegistry` owns the live/finished tables; `PiRpcConnection` owns
+the JSONL transport and request/response correlation; `PiSessionReaper` owns stop, exit reaping, and cleanup;
+`PiSessionConfiguration`, `PiAgentDirectory`, and `PiProcessFactory` own launch validation, the credential directory,
+and child creation; `PiRpcJsonLineReader` owns framing. `PiRpcAgentRuntime` maps `IAgentRuntime` operations onto those
+collaborators and remains the only public type. The pieces stay internal to Pi until a second implementation needs
+them. Extracting a shared process runtime before that would be speculative, and the duplication it would remove does
+not exist yet.
 
 ### The session table is process state, not cross-instance request state
 
