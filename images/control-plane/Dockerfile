@@ -66,6 +66,15 @@ RUN set -eu; \
         --self-contained false \
         --output /app
 
+# The Web SDK publishes every appsettings*.json it finds. A local file is gitignored and excluded by
+# .dockerignore, and this assertion keeps a change to either from baking an operator's password into
+# the image. AGENTS.md rule 3, SPEC SEC-06.
+RUN set -eu; \
+    if find /app \( -name 'appsettings.local.json' -o -name 'appsettings.*.local.json' -o -name 'appsettings.*.Local.json' \) -print -quit | grep -q .; then \
+        echo 'refusing to build: a local appsettings file reached the publish output' >&2; \
+        exit 1; \
+    fi
+
 FROM ${DOTNET_RUNTIME_IMAGE} AS runtime
 WORKDIR /app
 

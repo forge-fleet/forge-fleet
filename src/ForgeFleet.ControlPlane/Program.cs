@@ -80,7 +80,7 @@ builder.Services
     .Validate(
         options => !options.Enabled || (options.Credentials is { Count: > 0 } credentials
             && credentials.All(IsUsableCredential)),
-        "ControlPlane:Auth:Enabled requires at least one credential, and each needs a username, password, actorId, positive projectId, and non-blank capabilities.")
+        "ControlPlane:Auth:Enabled requires at least one credential, and each needs a username, password, actorId, positive projectId, and capabilities this build enforces.")
     .Validate(
         options => !options.Enabled || (options.Credentials is { } credentials
             && credentials.Select(credential => credential.Username)
@@ -329,5 +329,6 @@ public partial class Program
         && !string.IsNullOrWhiteSpace(credential.ActorId)
         && credential.ProjectId > 0
         && credential.Capabilities is { } capabilities
-        && capabilities.All(capability => !string.IsNullOrWhiteSpace(capability));
+        && capabilities.All(capability =>
+            ControlPlaneCapabilities.All.Contains(capability, StringComparer.Ordinal));
 }

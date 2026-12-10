@@ -54,7 +54,9 @@ role authorization.
 The endpoint tests exercise actor extraction from an authenticated principal and the anonymous
 401 path using a test authentication handler. Local token creation and signing-key storage are
 provided by `dotnet user-jwts`. `LoginEndpointTests` covers a configured credential minting a signed
-token with the project and capabilities, an invalid credential answering `401`, an unknown body field
-answering `400`, and a disabled login answering `503`. `ConsoleServingTests` supplies a temporary
+token with the project and capabilities, the minted token reaching the real JWT bearer handler and
+the task policy refusing it `403` for the capability it lacks, an invalid credential answering `401`,
+an unknown body field answering `400`, a credential naming an unknown capability failing startup, and
+a disabled login answering `503`. `ConsoleServingTests` supplies a temporary
 `wwwroot/index.html` and proves a browser route is served while an unmatched `/v1` path stays a `404`,
 which is the one-origin shape the Control Plane image builds.

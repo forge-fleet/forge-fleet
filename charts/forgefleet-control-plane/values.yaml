@@ -9,6 +9,11 @@
 # ingress/peer policy's job, and this chart does not own another chart's allow rules.
 namespace: forgefleet
 
+# This chart is a Development install: the console login endpoint exists only for the Development
+# issuer (ADR-0003), so the container must run in that environment or every sign-in answers 503.
+# A production identity issuer is a later decision and supersedes this value.
+environment: Development
+
 image:
   repository: ghcr.io/forge-fleet/forge-fleet-control-plane
   # A digest is the reproducible pin (SEC-08). Leave tag empty when digest is set.

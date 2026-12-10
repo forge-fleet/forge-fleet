@@ -31,6 +31,8 @@ spec:
             - secretRef:
                 name: {{ required "existingSecret is required; it carries the connection string, signing key, and credentials" .Values.existingSecret }}
           env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: {{ .Values.environment | quote }}
             - name: ASPNETCORE_URLS
               value: http://0.0.0.0:8080
             - name: ControlPlane__Auth__Enabled

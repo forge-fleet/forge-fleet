@@ -522,10 +522,12 @@ policy or second static host is needed. The cloud deployment remains free to use
 
 The chart requires an existing Secret in ASP.NET Core's `__` environment form: the PostgreSQL
 connection string, the Development signing key, and the configured console credential. Passwords and
-keys never enter `values.yaml`. Login is the Development issuer
-([ADR-0003](../adr/0003-development-jwt-authentication.md)); an install with login enabled but no
-credential or no single signing key fails startup validation rather than accepting every caller.
-The SPA holds the minted token in memory only.
+keys never enter `values.yaml`. This chart is a **Development install**: the Deployment sets
+`ASPNETCORE_ENVIRONMENT=Development` because login signs with the Development issuer
+([ADR-0003](../adr/0003-development-jwt-authentication.md)), and outside Development it answers `503`.
+An install with login enabled but no credential or no single signing key fails startup validation
+rather than accepting every caller. The SPA holds the minted token in memory only. A production
+identity issuer remains a later decision and will change this value and the credential shape.
 
 ## 10. Worker reconciler design (.NET)
 

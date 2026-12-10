@@ -1,4 +1,5 @@
 using System.Globalization;
+using ForgeFleet.ControlPlane.Audit;
 using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.AspNetCore.Authentication;
@@ -14,8 +15,8 @@ namespace ForgeFleet.ControlPlane.Tests;
 
 /// <summary>
 /// Boots the real Control Plane pipeline against a real PostgreSQL database. The JSON options,
-/// the in-memory-free store, and the Contracts applier are the production wiring; only the
-/// authentication scheme and the connection string are substituted.
+/// the in-memory-free store, and the Contracts applier are the production wiring. A test substitutes
+/// the connection string and, unless it asks for the real JWT bearer handler, the authentication scheme.
 /// </summary>
 public sealed class ControlPlaneFactory(
     string connectionString,
@@ -28,7 +29,9 @@ public sealed class ControlPlaneFactory(
     string environment = "Development",
     IGitHubCredentialClient? gitHubCredentials = null,
     IList<string>? logs = null,
-    string? webRoot = null)
+    string? webRoot = null,
+    bool useRealJwtBearer = false,
+    IAuthorizationAudit? authorizationAudit = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -114,6 +117,14 @@ public sealed class ControlPlaneFactory(
                 services.AddSingleton(gitHubCredentials);
             }
 
+            if (authorizationAudit is not null)
+            {
+                // A refusal is written to PostgreSQL in production. A test that proves the refusal without a
+                // database supplies a recorder, so the real bearer and authorization pipeline still runs.
+                services.RemoveAll<IAuthorizationAudit>();
+                services.AddScoped(_ => authorizationAudit);
+            }
+
             if (commandPolicy is not null)
             {
                 // A substitute policy lets a test prove an unmapped command type is refused rather than
@@ -132,7 +143,7 @@ public sealed class ControlPlaneFactory(
                 services.RemoveAll<IAuthenticationService>();
                 services.AddAuthentication();
             }
-            else
+            else if (!useRealJwtBearer)
             {
                 var authentication = services.AddAuthentication(
                     authenticated ? TestAuthHandler.SchemeName : AnonymousAuthHandler.SchemeName);
