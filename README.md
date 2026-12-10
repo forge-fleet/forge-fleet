@@ -142,6 +142,7 @@ no kubeconfig, and no provider key — and every external request it makes is fi
 | Component                  | Where          | Responsibility                                                                                       |
 | -------------------------- | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `ForgeFleet.ControlPlane`  | Cloud          | Runs, commands, leases, workers, and the durable per-run event log.                                  |
+| `ForgeFleet.Console`       | Browser        | React operator console: project task list and task detail with run timeline, events, commands, and permission-driven steer/kill. |
 | `ForgeFleet.LlmGateway`    | Cloud          | Attempt-scoped tokens, budget reserve/reconcile, per-credential request caps, usage records.         |
 | `ForgeFleet.Worker`        | Cluster        | Registers, claims a lease, provisions the attempt namespace, pulls commands, drains and deregisters. |
 | `ForgeFleet.Workspace.Api` | Cluster        | Fixed-template workspace operations — no arbitrary PodSpec. *(stub)*                                 |
@@ -159,6 +160,7 @@ platform; the table below is the honest snapshot, kept in sync with
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Domain contracts    | **Implemented and unit-tested** — `AgentRun` state machine, budget accounting, command delivery, worker readiness, egress profile model.                                                                   |
 | Control Plane       | **PoC** — create/inspect runs, submit/inspect commands, worker leases, command delivery and acknowledgement, event history, worker registration. PostgreSQL-backed.                                        |
+| Operator console    | **PoC** — React/TypeScript SPA: task list and task detail with run timeline, event history, command delivery status, permission-driven steer/kill, offline lease state. Tested with Vitest; polls the API. |
 | LLM Gateway         | **PoC** — `POST /v1/chat/completions` proxy serving JSON and `stream: true` event streams, reservations, finalization credential, usage records. Tool-call fidelity against a real provider is unverified. |
 | Worker              | **PoC** — register → claim → provision namespace → heartbeat → pull → drain → release → deregister; deletes a finished run's namespace. Creates no Job and applies no command.                             |
 | GitHub App tokens   | **PoC** — RS256 JWT, allowlisted permissions, private-key location guard. No broker, no refresh.                                                                                                           |
@@ -208,6 +210,33 @@ dotnet user-jwts create --name local-operator \
 Then create a run against `http://localhost:5031`, start the Worker with a token whose subject is its
 own worker id, and watch a lease get claimed at epoch 1. The full walkthrough — worker token, gateway
 grants, and GitHub App configuration — is in [docs/dev-setup.md](docs/dev-setup.md).
+
+### Operator console
+
+The React console in `src/ForgeFleet.Console` lists a project's tasks and opens a task detail page with
+the run timeline, event history, command delivery status, and the actions the API's
+`command-permissions` read allows. It holds the operator token in memory only. Run it against the
+Control Plane in another terminal:
+
+```bash
+cd src/ForgeFleet.Console
+npm ci
+npm run dev                    # proxies /v1 to http://localhost:5031
+```
+
+Mint a token from the Control Plane directory with a `project` claim and the capabilities the run
+needs, then paste it into the console's sign-in page:
+
+```bash
+dotnet user-jwts create --name local-operator --audience forgefleet-control-plane \
+  --claim project=1 --claim capabilities=steer --claim capabilities=checkpoint \
+  --claim capabilities=budget --claim capabilities=finalize --claim capabilities=kill --valid-for 1h
+```
+
+The page reads actions from `GET /v1/agent-runs/{id}/command-permissions`; it does not keep a local
+state-to-action table. It polls the run, events, and commands, so a `Kill` updates to `Terminating`
+without a reload, and a command's delivery status advances from `Accepted` through the adapter's
+`Applied`. A stale live lease renders the run as offline.
 
 To see only the analyzer findings your change introduced, the way your IDE shows them:
 

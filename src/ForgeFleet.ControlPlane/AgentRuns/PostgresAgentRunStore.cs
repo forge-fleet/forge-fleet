@@ -1173,10 +1173,20 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             runs = runs.Where(r => r.RunId < afterRunId);
         }
 
-        // One extra row distinguishes "the page was full" from "that was everything".
+        // One extra row distinguishes "the page was full" from "that was everything". The live lease
+        // is projected with the row so an offline run is a fact the read carries, not one a surface has
+        // to invent from a missing heartbeat it never received. SPEC §11.3, §16.10.
         var rows = await runs
             .OrderByDescending(r => r.RunId)
             .Take(query.Max + 1)
+            .Select(r => new
+            {
+                Run = r,
+                Lease = db.Leases
+                    .Where(l => l.RunId == r.RunId && l.EndedAt == null)
+                    .OrderByDescending(l => l.LeaseEpoch)
+                    .FirstOrDefault(),
+            })
             .ToListAsync(cancellationToken);
 
         var hasMore = rows.Count > query.Max;
@@ -1185,7 +1195,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             rows.RemoveAt(rows.Count - 1);
         }
 
-        var summaries = rows.ConvertAll(row => ToSummary(row));
+        var summaries = rows.ConvertAll(row => ToSummary(row.Run, row.Lease));
 
         // The cursor is the last run id handed back, so a resumed read neither repeats nor skips the
         // boundary. An empty page leaves the caller's cursor where it was.
@@ -1196,10 +1206,11 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
 
     /// <summary>
     /// Projects a row onto the list summary. A list carries what an operator scans — identity, state,
-    /// timing, fence — and never the credential or workspace detail an inspection adds, so the
-    /// projection is explicit rather than a whole-row pass-through. SPEC §12.3, ADR-0032.
+    /// timing, fence, and whether the live lease still has a heartbeat — and never the credential or
+    /// workspace detail an inspection adds, so the projection is explicit rather than a whole-row
+    /// pass-through. SPEC §12.3, §16.10, ADR-0032.
     /// </summary>
-    private static AgentRunSummary ToSummary(AgentRunRecord row) => new(
+    private static AgentRunSummary ToSummary(AgentRunRecord row, LeaseRecord? lease) => new(
         row.RunId,
         row.TaskId,
         row.RequirementsRevision,
@@ -1210,6 +1221,8 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
         row.CleanupStatus,
         row.Version,
         row.LeaseEpoch,
+        lease?.HeartbeatAt,
+        lease?.ExpiresAt,
         row.CreatedAt,
         row.Deadline,
         row.StartedAt,

@@ -112,6 +112,56 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
         Assert.True(run.ContainsKey("state"));
         Assert.True(run.ContainsKey("createdAt"));
         Assert.True(run.ContainsKey("deadline"));
+        Assert.True(run.ContainsKey("leaseHeartbeatAt"));
+        Assert.True(run.ContainsKey("leaseExpiresAt"));
+    }
+
+    [Fact]
+    public async Task List_ReportsTheLiveLeaseHeartbeatAndExpiry()
+    {
+        var runId = 4322L;
+        _factory.SeedRun(runId, AgentRunState.Running);
+
+        var heartbeat = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var expires = heartbeat.AddMinutes(1);
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var attemptId = await db.AgentRuns
+                .Where(r => r.RunId == runId)
+                .Select(r => r.AttemptId)
+                .SingleAsync();
+
+            db.Leases.Add(new LeaseRecord
+            {
+                RunId = runId,
+                AttemptId = attemptId,
+                WorkerId = "worker-1",
+                LeaseEpoch = 1,
+                HeartbeatAt = heartbeat,
+                ExpiresAt = expires,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var page = await (await ListAsync("?state=Running")).Content.ReadFromJsonAsync<JsonObject>();
+        var run = page!["runs"]!.AsArray().Single(r => r!["runId"]!.GetValue<long>() == runId)!;
+
+        // The surface can distinguish a lapsed heartbeat from a run that never had a lease, without
+        // inventing an offline state from a local clock over a missing field. SPEC §16.10.
+        Assert.Equal(
+            heartbeat.ToUnixTimeMilliseconds(),
+            DateTimeOffset.Parse(
+                run["leaseHeartbeatAt"]!.GetValue<string>(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind).ToUnixTimeMilliseconds());
+        Assert.Equal(
+            expires.ToUnixTimeMilliseconds(),
+            DateTimeOffset.Parse(
+                run["leaseExpiresAt"]!.GetValue<string>(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind).ToUnixTimeMilliseconds());
     }
 
     [Fact]
