@@ -4,6 +4,9 @@
 **/bin
 **/obj
 **/node_modules
+# A core dump is not a build input, and it can carry a credential.
+core
+core.*
 **/dist
 **/*.tsbuildinfo
 # A local settings file holds real credentials and is gitignored, but the build context is not.

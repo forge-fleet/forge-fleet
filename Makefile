@@ -118,8 +118,10 @@ dev-stack-status:
 	$(ROOT)/scripts/dev/stack.sh status
 
 # Destructive: stops the stack and deletes the PostgreSQL volume (runs, grants, projects, users), the signing key, the
-# Gateway operator token, and the operator password. `make dev-stack` then starts a fresh stack.
+# Gateway operator token, and the operator password. `make dev-stack` then starts a fresh stack. CONFIRM=yes is
+# required, as for `vm-delete`: a mistyped target name should not drop a database.
 dev-stack-reset:
+	@test "$(CONFIRM)" = "yes" || (echo 'Destructive: use make dev-stack-reset CONFIRM=yes'; exit 1)
 	$(ROOT)/scripts/dev/stack.sh reset
 
 # Console users, which are rows in the same PostgreSQL database the Control Plane reads at login, created and deleted
@@ -127,23 +129,27 @@ dev-stack-reset:
 # delete; CAPABILITIES and PASSWORD are optional. A generated password is printed once. ADR-0047.
 # The compose database on 127.0.0.1:54318 by default; override DEV_CONNECTION to point at another. This is the same
 # connection string the Control Plane host reads, so the command and the host agree on the users it sees.
-DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefleet;Password=forgefleet
+# The password is the stack's generated file when it exists, so the command and a running stack agree; the literal is
+# the standalone default `docker compose up -d` creates. ADR-0047.
+DEV_PASSWORD_FILE ?= $(ROOT)/.dev/postgres-password
+DEV_PASSWORD := $(shell cat $(DEV_PASSWORD_FILE) 2>/dev/null || echo forgefleet)
+DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefleet;Password=$(DEV_PASSWORD)
 DEV_ENV := env DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
 # --no-launch-profile: the command needs no launch profile, and `dotnet run` otherwise prints "Using launch settings
 # from …" before the table.
-DEV_USERS := $(DEV_ENV) dotnet run --project $(ROOT)/src/ForgeFleet.ControlPlane --no-build --no-launch-profile -- users
+DEV_USERS := $(DEV_ENV) dotnet run --project $(ROOT)/src/ForgeFleet.ControlPlane --no-launch-profile -- users
 
 # @-prefixed lines keep make from echoing the long command line; only the command's output is worth reading.
 users-list:
 	@$(DEV_USERS) list
 
 users-create:
-	@test -n "$(USERNAME)" || (echo 'Usage: make users-create USERNAME=<name> [PASSWORD=<pw>] [CAPABILITIES="steer tasks"]'; exit 1)
-	@$(DEV_USERS) create --username $(USERNAME) $(if $(PASSWORD),--password $(PASSWORD),) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
+	@test -n "$(USERNAME)" || (echo 'Usage: make users-create USERNAME=<name> [PASSWORD=<pw>] [PROJECT_ID=<id>] [CAPABILITIES="steer tasks"]'; exit 1)
+	@$(DEV_USERS) create --username "$(USERNAME)" $(if $(PASSWORD),--password "$(PASSWORD)",) $(if $(PROJECT_ID),--project-id "$(PROJECT_ID)",) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
 
 users-delete:
 	@test -n "$(USERNAME)" || (echo 'Usage: make users-delete USERNAME=<name>'; exit 1)
-	@$(DEV_USERS) delete --username $(USERNAME)
+	@$(DEV_USERS) delete --username "$(USERNAME)"
 
 # Parse every agent and skill frontmatter block. The same command runs in ci.yml before restore:
 # an unquoted `: ` in a description is a YAML error that otherwise only shows up as a skill that

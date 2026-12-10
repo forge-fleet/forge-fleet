@@ -19,6 +19,7 @@ using ForgeFleet.Integrations;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -91,10 +92,12 @@ builder.Services
     .Bind(builder.Configuration.GetSection(LoginBootstrapOptions.SectionName))
     .Validate(
         options => string.IsNullOrWhiteSpace(options.Username)
+            // The actor defaults to the username, which is what UserSeeding does; validating the raw null would
+            // reject a seed the seeder would happily create. ADR-0047.
             || UserRules.ProblemWith(
                 options.Username,
                 options.Password,
-                options.ActorId,
+                string.IsNullOrWhiteSpace(options.ActorId) ? options.Username : options.ActorId,
                 options.ProjectId,
                 options.Capabilities is { Count: > 0 } capabilities ? capabilities : UserRules.DefaultCapabilities) is null,
         "ControlPlane:Auth:Bootstrap needs a password, an actorId (or a username to default from), a positive projectId, and capabilities this build enforces.")
@@ -119,6 +122,32 @@ builder.Services.Configure<IdentityOptions>(options =>
     options.Password.RequireLowercase = false;
     options.Password.RequireUppercase = false;
     options.Password.RequireNonAlphanumeric = false;
+
+    // Lockout is the second line behind the rate limiter: after five wrong passwords the account stops accepting
+    // any for fifteen minutes. Without these the columns existed but nothing set them, so a guess could run forever.
+    // The limiter is what stops a fast online guess; lockout is what stops a slow one against one account.
+    // ADR-0047.
+    options.Lockout.AllowedForNewUsers = true;
+    options.Lockout.MaxFailedAccessAttempts = 5;
+    options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+});
+
+// A fixed-window limiter per client address on the sign-in endpoint. It is the primary defense against online
+// guessing, because lockout alone lets a caller deny service to a known username by failing on purpose. Partitioned
+// by address so one attacker cannot exhaust another caller's budget. The queue is zero: a refused request is 429 now,
+// not queued behind a window that may never free. ADR-0047.
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(LoginRateLimiter.PolicyName, context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+            }));
 });
 
 builder.Services.AddSingleton(TimeProvider.System);
@@ -305,6 +334,7 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseMiddleware<CommandCapabilityMiddleware>();

@@ -490,6 +490,9 @@ $RECYCLE.BIN/
 !.env.example
 appsettings.local.json
 appsettings.*.local.json
+# A crashed .NET process can write a core dump that contains a password, a signing key, and a connection string.
+core
+core.*
 # The local stack's generated state: console credentials, the Development signing key, the Gateway operator token,
 # logs, and pid files. `make dev-stack-reset` deletes it. ADR-0046.
 .dev/

@@ -11,6 +11,16 @@ namespace ForgeFleet.ControlPlane.Auth;
 /// </summary>
 public sealed class UserStore(UserManager<User> users) : IUserStore
 {
+    /// <summary>
+    /// A digest at the configured work factor for the "no such user" branch to verify against, so that branch costs
+    /// what a real one does. The plaintext is random and discarded; the hash is computed once. ADR-0047.
+    /// </summary>
+    private static readonly User PlaceholderUser = new()
+    {
+        UserName = "timing-placeholder",
+        PasswordHash = new PasswordHasher<User>().HashPassword(new User(), Guid.NewGuid().ToString("N")),
+    };
+
     public async Task<User?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(username);
@@ -19,11 +29,45 @@ public sealed class UserStore(UserManager<User> users) : IUserStore
         cancellationToken.ThrowIfCancellationRequested();
 
         // An unknown user and a wrong password are one answer: the endpoint answers 401 for both, so a lookup cannot
-        // say which half was wrong. ADR-0003.
+        // say which half was wrong. The answer must also take the same time: with no user there is nothing to hash, so
+        // the check is run against a fixed digest at the configured work factor. Without it, a measurably faster 401
+        // tells an attacker the username exists. ADR-0003, ADR-0047.
         var user = await users.FindByNameAsync(username).ConfigureAwait(false);
-        return user is not null && await users.CheckPasswordAsync(user, password).ConfigureAwait(false)
-            ? user
-            : null;
+        if (user is null)
+        {
+            _ = users.PasswordHasher.VerifyHashedPassword(
+                PlaceholderUser,
+                PlaceholderUser.PasswordHash!,
+                password);
+            return null;
+        }
+
+        // CheckPasswordAsync alone does not count a failure or honour LockoutEnd, so a lockout would never engage.
+        // AccessFailedAsync increments the count and locks the account when the configured maximum is reached;
+        // IsLockedOutAsync keeps a locked user out even with the right password, which is the point of the lock.
+        if (await users.IsLockedOutAsync(user).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (!await users.CheckPasswordAsync(user, password).ConfigureAwait(false))
+        {
+            // Count the failure even though the answer is the same 401: this is what a later lock reads.
+            if (users.SupportsUserLockout)
+            {
+                await users.AccessFailedAsync(user).ConfigureAwait(false);
+            }
+
+            return null;
+        }
+
+        if (users.SupportsUserLockout && await users.GetAccessFailedCountAsync(user).ConfigureAwait(false) > 0)
+        {
+            // A successful sign-in clears the failures, so one mistyped password does not accumulate across days.
+            await users.ResetAccessFailedCountAsync(user).ConfigureAwait(false);
+        }
+
+        return user;
     }
 
     public async Task<IReadOnlyList<User>> ListAsync(CancellationToken cancellationToken)

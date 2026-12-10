@@ -27,6 +27,14 @@ public static class UsersCommand
 {
     public const string Verb = "users";
 
+    private const string Usage =
+        "usage: users list\n"
+        + "       users create --username NAME [--password P | --password-file FILE] [--actor-id A]\n"
+        + "                    [--project-id N] [--capability C]...\n"
+        + "       users delete --username NAME\n"
+        + "       users provision --username NAME [--actor-id A] [--password P | --password-file FILE]\n"
+        + "                       [--project-id N] [--capability C]... [--reset-password]";
+
     private const string DefaultProjectDisplayName = "local";
 
     public static async Task<int> RunAsync(string[] args, IServiceProvider services)
@@ -35,7 +43,11 @@ public static class UsersCommand
         ArgumentNullException.ThrowIfNull(services);
 
         var subcommand = args.Length > 1 ? args[1] : "list";
-        var options = CommandLine.Parse(args.Length > 2 ? args[2..] : []);
+        var options = CommandLine.Parse(args.Length > 2 ? args[2..] : [], out var parseError);
+        if (options is null)
+        {
+            return Fail(parseError ?? "Invalid arguments.");
+        }
 
         // Every subcommand reads or writes PostgreSQL, so the schema has to exist. A developer running `users create`
         // on a fresh database should not have to start the host once first.
@@ -44,14 +56,24 @@ public static class UsersCommand
         await using var scope = services.CreateAsyncScope();
         var users = scope.ServiceProvider.GetRequiredService<IUserStore>();
 
-        return subcommand switch
+        try
         {
-            "list" => await ListAsync(users).ConfigureAwait(false),
-            "create" => await CreateAsync(users, options).ConfigureAwait(false),
-            "delete" => await DeleteAsync(users, options).ConfigureAwait(false),
-            "provision" => await ProvisionAsync(users, scope.ServiceProvider, options).ConfigureAwait(false),
-            _ => Fail($"Unknown users subcommand '{subcommand}'. Use list, create, delete, or provision."),
-        };
+            return subcommand switch
+            {
+                "list" => await ListAsync(users).ConfigureAwait(false),
+                "create" => await CreateAsync(users, scope.ServiceProvider, options).ConfigureAwait(false),
+                "delete" => await DeleteAsync(users, options).ConfigureAwait(false),
+                "provision" => await ProvisionAsync(users, scope.ServiceProvider, options).ConfigureAwait(false),
+                _ => Fail($"Unknown users subcommand '{subcommand}'.\n{Usage}"),
+            };
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // A database that is down is the common case here, and an unhandled Npgsql exception printed a stack trace,
+            // exited 134, and wrote a core dump that can contain the password and signing key. A sentence is enough.
+            // ADR-0047.
+            return Fail($"The database is not reachable: {exception.Message}");
+        }
     }
 
     /// <summary>
@@ -103,7 +125,7 @@ public static class UsersCommand
         Console.WriteLine(line);
     }
 
-    private static async Task<int> CreateAsync(IUserStore users, CommandLine options)
+    private static async Task<int> CreateAsync(IUserStore users, IServiceProvider services, CommandLine options)
     {
         if (options.Value("--username") is not { } username)
         {
@@ -115,15 +137,30 @@ public static class UsersCommand
             return Fail($"Console user '{username}' already exists. Use 'make users-delete' first.");
         }
 
-        if (BuildNewUser(options, username) is not { } user)
+        var explicitProject = options.Long("--project-id", out var projectError);
+        if (projectError is not null)
+        {
+            return Fail(projectError);
+        }
+
+        if (BuildNewUser(options, username, explicitProject) is not { } user)
         {
             return 2;
+        }
+
+        // A user's token names an actor and a project, and every project-scoped endpoint proves the actor owns the
+        // project. Writing a row whose pair fails that check would create a credential that cannot act, or one that
+        // impersonates another actor's ownership. The check is the same one the runtime makes. ADR-0030, ADR-0047.
+        if (await ProveOwnershipAsync(services, user.ProjectId, user.ActorId).ConfigureAwait(false) is { } refusal)
+        {
+            return Fail(refusal);
         }
 
         var created = await users.CreateAsync(user, CancellationToken.None).ConfigureAwait(false);
         // The plaintext exists only on this command's input: Identity stores a hash, so it can never be read back and
         // must be printed once, here, or the user is unusable. ADR-0047.
         Describe(created, user.Password);
+        Console.WriteLine("A token minted for this user carries the capabilities above; check them with `users list`.");
         return 0;
     }
 
@@ -157,8 +194,28 @@ public static class UsersCommand
         var actorId = options.Value("--actor-id") ?? username;
         var existing = await FindAsync(users, username).ConfigureAwait(false);
 
-        var projectId = options.Long("--project-id")
-            ?? (await FindOrCreateProjectAsync(serviceProvider, existing, actorId).ConfigureAwait(false)).ProjectId;
+        var explicitProject = options.Long("--project-id", out var projectError);
+        if (projectError is not null)
+        {
+            return Fail(projectError);
+        }
+
+        long projectId;
+        if (explicitProject is { } named)
+        {
+            // An explicit id is a claim, not a fact: it is accepted only when the actor owns it, the same check a token
+            // goes through. A provision may create the project, but never one it then declines to prove. ADR-0047.
+            if (await ProveOwnershipAsync(serviceProvider, named, actorId).ConfigureAwait(false) is { } refusal)
+            {
+                return Fail(refusal);
+            }
+
+            projectId = named;
+        }
+        else
+        {
+            projectId = (await FindOrCreateProjectAsync(serviceProvider, existing, actorId).ConfigureAwait(false)).ProjectId;
+        }
 
         var user = BuildNewUser(options, username, projectId, actorId);
         if (user is not { } resolved)
@@ -209,6 +266,20 @@ public static class UsersCommand
             CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The refusal to return when <paramref name="actorId"/> does not own <paramref name="projectId"/>, or
+    /// <see langword="null"/> when it does. This is the predicate <c>ProjectIdentity.ResolveAsync</c> applies to a token,
+    /// so a credential is never written for a pair the runtime would refuse. ADR-0030, ADR-0047.
+    /// </summary>
+    private static async Task<string?> ProveOwnershipAsync(IServiceProvider services, long projectId, string actorId)
+    {
+        var projects = services.GetRequiredService<IProjectStore>();
+        return await projects.FindOwnedAsync(projectId, actorId, CancellationToken.None).ConfigureAwait(false) is null
+            ? $"Project {projectId} does not exist or is not owned by actor '{actorId}'. A credential names a project its "
+              + "actor owns; create the project as that actor first (POST /v1/projects), or drop --project-id/--actor-id."
+            : null;
+    }
+
     private static async Task<User?> FindAsync(IUserStore users, string username)
     {
         var all = await users.ListAsync(CancellationToken.None).ConfigureAwait(false);
@@ -221,9 +292,30 @@ public static class UsersCommand
         long? projectId = null,
         string? actorId = null)
     {
-        var resolvedProject = projectId ?? options.Long("--project-id") ?? 1;
+        var resolvedProject = projectId ?? 1;
         var resolvedActor = actorId ?? options.Value("--actor-id") ?? username;
-        var password = options.Value("--password") ?? GeneratePassword();
+
+        // A file keeps the secret off argv, where another local user can read /proc/<pid>/cmdline. A command that names
+        // both is refused rather than resolved by precedence: which one won would be a detail nobody should have to
+        // remember about a credential. ADR-0047.
+        if (options.Value("--password") is not null && options.Value("--password-file") is not null)
+        {
+            Fail("Give either --password or --password-file, not both.");
+            return null;
+        }
+
+        string? password;
+        try
+        {
+            password = options.Value("--password")
+                ?? (options.Value("--password-file") is { } path ? File.ReadAllText(path).Trim() : null)
+                ?? GeneratePassword();
+        }
+        catch (IOException exception)
+        {
+            Fail($"Cannot read the password file: {exception.Message}");
+            return null;
+        }
 
         var capabilities = options.Values("--capability") is { Count: > 0 } declared
             ? ExpandCapabilities(declared)
@@ -324,13 +416,23 @@ public static class UsersCommand
     /// Reads <c>--name value</c> pairs out of the argument list. A small parser rather than a command-line package:
     /// the surface is six flags, and a package would be a dependency for a developer-only command.
     /// </summary>
+    /// <remarks>
+    /// Unknown options are refused, not ignored. A typo such as <c>--capability kill</c> would otherwise fall back to the
+    /// default capabilities, which include <c>kill</c> and <c>finalize</c>: a mistyped flag that grants more authority
+    /// than the operator asked for is worse than a command that stops. ADR-0047.
+    /// </remarks>
     private sealed class CommandLine
     {
+        private static readonly string[] ValueOptions =
+            ["--username", "--password", "--password-file", "--actor-id", "--project-id", "--capability"];
+
+        private static readonly string[] Flags = ["--reset-password"];
+
         private readonly List<KeyValuePair<string, string>> _pairs;
 
         private CommandLine(List<KeyValuePair<string, string>> pairs) => _pairs = pairs;
 
-        public static CommandLine Parse(string[] args)
+        public static CommandLine? Parse(string[] args, out string? error)
         {
             ArgumentNullException.ThrowIfNull(args);
 
@@ -339,25 +441,31 @@ public static class UsersCommand
             while (index < args.Length)
             {
                 var name = args[index];
-                if (!name.StartsWith("--", StringComparison.Ordinal))
+                if (Flags.Contains(name, StringComparer.Ordinal))
                 {
+                    pairs.Add(new(name, string.Empty));
                     index++;
                     continue;
                 }
 
-                // A flag followed by another flag has no value, so a mistyped flag cannot swallow the next one.
-                if (index + 1 < args.Length && !args[index + 1].StartsWith("--", StringComparison.Ordinal))
+                if (!ValueOptions.Contains(name, StringComparer.Ordinal))
                 {
-                    pairs.Add(new(name, args[index + 1]));
-                    index += 2;
+                    error = $"Unknown option '{name}'. Known options: "
+                        + $"{string.Join(", ", [.. ValueOptions, .. Flags])}.";
+                    return null;
                 }
-                else
+
+                if (index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
                 {
-                    pairs.Add(new(name, string.Empty));
-                    index++;
+                    error = $"Option '{name}' needs a value.";
+                    return null;
                 }
+
+                pairs.Add(new(name, args[index + 1]));
+                index += 2;
             }
 
+            error = null;
             return new CommandLine(pairs);
         }
 
@@ -366,10 +474,27 @@ public static class UsersCommand
                 ? value
                 : null;
 
-        public long? Long(string name) =>
-            Value(name) is { } text && long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-                ? parsed
-                : null;
+        /// <summary>
+        /// A numeric option, or <see langword="null"/> when it is absent. A value that is present but not a number is an
+        /// error, not a fallback: <c>--project-id abc</c> must not silently become project 1. ADR-0047.
+        /// </summary>
+        public long? Long(string name, out string? error)
+        {
+            error = null;
+            var text = Value(name);
+            if (text is null)
+            {
+                return null;
+            }
+
+            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            {
+                return parsed;
+            }
+
+            error = $"Option '{name}' must be a positive integer, got '{text}'.";
+            return null;
+        }
 
         public bool Bool(string name) => _pairs.Any(pair => pair.Key == name);
 

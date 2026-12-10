@@ -254,6 +254,51 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Repeated_wrong_passwords_are_rate_limited_before_the_next_is_checked()
+    {
+        // Ten sign-ins a minute per client address, then 429. The limiter is the primary defense against online
+        // guessing; the per-account lockout below is the second. ADR-0047.
+        using var factory = Factory();
+        using var client = factory.CreateClient();
+
+        var statuses = new List<HttpStatusCode>();
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            var response = await client.PostAsync(
+                "/v1/auth/login",
+                Json(new { username = Username, password = "wrong-test-password" }));
+            statuses.Add(response.StatusCode);
+        }
+
+        Assert.Contains(HttpStatusCode.TooManyRequests, statuses);
+        Assert.Equal(HttpStatusCode.Unauthorized, statuses[0]);
+    }
+
+    [Fact]
+    public async Task The_account_locks_after_the_configured_failures_even_with_the_right_password()
+    {
+        // Identity's AccessFailedCount and LockoutEnd were dead columns before this: CheckPasswordAsync alone counts
+        // nothing, so a guess could run forever. Five wrong passwords lock the user; the right password is then
+        // refused until the lock expires. ADR-0047.
+        using var factory = Factory();
+        using var client = factory.CreateClient();
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var wrong = await client.PostAsync(
+                "/v1/auth/login",
+                Json(new { username = Username, password = "wrong-test-password" }));
+            Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+        }
+
+        var locked = await client.PostAsync(
+            "/v1/auth/login",
+            Json(new { username = Username, password = Password }));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, locked.StatusCode);
+    }
+
+    [Fact]
     public async Task Me_answers_401_without_a_session_cookie()
     {
         using var factory = Factory(useRealJwtBearer: true);

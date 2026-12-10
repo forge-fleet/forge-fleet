@@ -18,6 +18,8 @@ DEV_DIR="${FORGEFLEET_DEV_DIR:-$REPO_ROOT/.dev}"
 LOG_DIR="$DEV_DIR/logs"
 PID_DIR="$DEV_DIR/pids"
 SIGNING_KEY_FILE="$DEV_DIR/signing-key"
+# The connection string is built in postgres_connection(), after the generated password is known: the database now
+# holds the console users, so its password is generated per stack, not a committed literal (ADR-0047).
 GATEWAY_TOKEN_FILE="$DEV_DIR/gateway-token"
 OPERATOR_PASSWORD_FILE="$DEV_DIR/operator-password"
 PROVIDER_KEY_FILE="$DEV_DIR/provider-key"
@@ -28,7 +30,7 @@ CONSOLE_PORT="${CONSOLE_PORT:-5173}"
 POSTGRES_PORT="${POSTGRES_PORT:-54318}"
 OPERATOR_USERNAME="${OPERATOR_USERNAME:-local-operator}"
 OPERATOR_ACTOR_ID="${OPERATOR_ACTOR_ID:-local-operator}"
-POSTGRES_CONNECTION="Host=127.0.0.1;Port=$POSTGRES_PORT;Database=forgefleet;Username=forgefleet;Password=forgefleet"
+POSTGRES_PASSWORD_FILE="$DEV_DIR/postgres-password"
 
 # The marker the shared settings loader reads: inside the stack the process environment is the only configuration
 # source, so a stale appsettings.local.json cannot override what `up` set. ADR-0046.
@@ -62,7 +64,19 @@ ensure_secret() {
 ensure_secrets() {
   ensure_secret "$SIGNING_KEY_FILE" rand_base64
   ensure_secret "$GATEWAY_TOKEN_FILE" rand_hex
+  ensure_secret "$POSTGRES_PASSWORD_FILE" rand_hex
 }
+
+# The Control Plane's and the Gateway's connection string. Every caller goes through this, so the one place that
+# knows the password is the one place that builds the DSN.
+postgres_connection() {
+  printf 'Host=127.0.0.1;Port=%s;Database=forgefleet;Username=forgefleet;Password=%s' \
+    "$POSTGRES_PORT" "$(cat "$POSTGRES_PASSWORD_FILE")"
+}
+
+# docker compose reads this to create the container's role; it must be exported before the container first starts,
+# or the role's password is the image default and the stack cannot connect.
+export POSTGRES_PASSWORD="$(cat "$POSTGRES_PASSWORD_FILE" 2>/dev/null || true)"
 
 pid_file() { printf '%s/%s.pid' "$PID_DIR" "$1"; }
 log_file() { printf '%s/%s.log' "$LOG_DIR" "$1"; }
@@ -158,9 +172,11 @@ postgres_ready() {
 control_plane_cli() {
   env "$STACK_MARKER" \
     "ASPNETCORE_ENVIRONMENT=Development" \
-    "ConnectionStrings__ControlPlane=$POSTGRES_CONNECTION" \
+    "ConnectionStrings__ControlPlane=$(postgres_connection)" \
     "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning" \
-    dotnet run --project "$REPO_ROOT/src/ForgeFleet.ControlPlane" --no-build --no-launch-profile -- "$@"
+    # No --no-build: on a clean clone nothing has been built yet, and the first `users provision` runs before any
+    # `dotnet watch` has. `dotnet run` builds once and reuses the output; the incremental cost after that is small.
+    dotnet run --project "$REPO_ROOT/src/ForgeFleet.ControlPlane" --no-launch-profile -- "$@"
 }
 
 # The password the stack generated for its operator, so `up` can print it once. Kept in .dev/ like the other generated
@@ -196,7 +212,7 @@ start_gateway() {
     "DOTNET_WATCH_SUPPRESS_EMOJIS=1"
     "ASPNETCORE_ENVIRONMENT=Development"
     "ASPNETCORE_URLS=http://127.0.0.1:$GATEWAY_PORT"
-    "ConnectionStrings__LlmGateway=$POSTGRES_CONNECTION"
+    "ConnectionStrings__LlmGateway=$(postgres_connection)"
     "LlmGateway__OperatorToken=$(cat "$GATEWAY_TOKEN_FILE")"
   )
   # An upstream key is optional: without one the Gateway forwards nothing, and /healthz reports keyConfigured
@@ -215,7 +231,7 @@ start_control_plane() {
     "DOTNET_WATCH_SUPPRESS_EMOJIS=1" \
     "ASPNETCORE_ENVIRONMENT=Development" \
     "ASPNETCORE_URLS=http://127.0.0.1:$CONTROL_PLANE_PORT" \
-    "ConnectionStrings__ControlPlane=$POSTGRES_CONNECTION" \
+    "ConnectionStrings__ControlPlane=$(postgres_connection)" \
     "Authentication__Schemes__Bearer__ValidIssuer=dotnet-user-jwts" \
     "Authentication__Schemes__Bearer__ValidAudiences__0=forgefleet-control-plane" \
     "Authentication__Schemes__Bearer__SigningKeys__0__Issuer=dotnet-user-jwts" \
@@ -245,8 +261,11 @@ up() {
   require node
   require npm
   require openssl
+  require curl
+  require pgrep
   ensure_dirs
   ensure_secrets
+  export POSTGRES_PASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")"
 
   start_postgres
 
@@ -260,10 +279,12 @@ up() {
     reset_flag="--reset-password"
   fi
   log "provisioning the console operator ${OPERATOR_USERNAME}"
+  # The password is read from the file by the command, not passed on argv: /proc/<pid>/cmdline is readable by other
+  # local users, and a 0600 file is not. ADR-0047.
   # shellcheck disable=SC2086 # An empty --reset-password must expand to nothing, not an empty argument.
   control_plane_cli users provision \
     --username "$OPERATOR_USERNAME" --actor-id "$OPERATOR_ACTOR_ID" \
-    --password "$OPERATOR_PASSWORD" $reset_flag >/dev/null
+    --password-file "$OPERATOR_PASSWORD_FILE" $reset_flag >/dev/null
 
   start_gateway
   start_control_plane

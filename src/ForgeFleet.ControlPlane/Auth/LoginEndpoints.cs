@@ -14,7 +14,9 @@ public static class LoginEndpoints
 {
     public static IEndpointRouteBuilder MapLoginEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapPost("/v1/auth/login", LoginAsync);
+        // Rate-limited per client address: a wrong password costs one permit from a ten-a-minute window, so an online
+        // guess is throttled while an operator who mistypes is not. Lockout handles the per-account case. ADR-0047.
+        endpoints.MapPost("/v1/auth/login", LoginAsync).RequireRateLimiting(LoginRateLimiter.PolicyName);
         endpoints.MapPost("/v1/auth/logout", Logout);
         endpoints.MapGet("/v1/auth/me", CurrentOperator);
         return endpoints;
@@ -87,6 +89,8 @@ public static class LoginEndpoints
         // it. The response says only when the session ends. ADR-0048.
         var issued = issuer.Issue(user);
         response.AppendOperatorCookie(issued);
+        // The answer carries a credential in a header; a shared cache must not keep it. ADR-0048.
+        response.Headers.CacheControl = "no-store";
         return Results.Ok(new LoginResponse(issued.ExpiresAt));
     }
 
@@ -95,9 +99,11 @@ public static class LoginEndpoints
     /// The claims come from the validated bearer identity, exactly as every other endpoint reads them; this endpoint
     /// adds no authority. <c>401</c> when there is no valid cookie. ADR-0048.
     /// </summary>
-    private static IResult CurrentOperator(ClaimsPrincipal user)
+    private static IResult CurrentOperator(ClaimsPrincipal user, HttpResponse response)
     {
         ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(response);
+        response.Headers.CacheControl = "no-store";
 
         // The project claim is the request a project-scoped endpoint proves ownership of; here it is only reported back
         // so the console can address the caller's own project. A caller with no identity is refused. ADR-0030, ADR-0048.
@@ -127,6 +133,7 @@ public static class LoginEndpoints
         ArgumentNullException.ThrowIfNull(response);
 
         response.DeleteOperatorCookie();
+        response.Headers.CacheControl = "no-store";
         return Results.NoContent();
     }
 
