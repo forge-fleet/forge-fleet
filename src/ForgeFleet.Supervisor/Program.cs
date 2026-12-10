@@ -32,16 +32,10 @@ builder.Services.AddHttpClient<ICommandClient, ControlPlaneCommandClient>();
 builder.Services.AddHttpClient<IRunStartClient, ControlPlaneRunStartClient>();
 
 // The adapter is config-selected and never silently replaced. The fake remains the default for local development and
-// contract tests; the Pi adapter speaks the real RPC protocol when Supervisor:Runtime:Adapter is Pi. An unknown value
-// has already been refused by SupervisorRuntimeOptions.Bind. SPEC §16.7.
-if (string.Equals(runtimeOptions.Adapter, SupervisorRuntimeOptions.PiAdapter, StringComparison.Ordinal))
-{
-    builder.Services.AddSingleton<IAgentRuntime, PiRpcAgentRuntime>();
-}
-else
-{
-    builder.Services.AddSingleton<IAgentRuntime, FakeAgentRuntime>();
-}
+// contract tests; a real adapter is selected by its registered name. The catalog is the only composition point, so
+// adding an engine does not add another branch here. An unknown value has already been refused by
+// SupervisorRuntimeOptions.Bind. SPEC §16.7.
+SupervisorRuntimeAdapterCatalog.Register(builder.Services, runtimeOptions.Adapter);
 builder.Services.AddSingleton<IAgentRunHost, AgentSupervisor>();
 
 builder.Services.AddHostedService(sp => new SupervisorLoop(

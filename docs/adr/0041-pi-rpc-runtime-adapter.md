@@ -29,12 +29,14 @@ Three implementation choices were not derivable from the contract:
 
 ### Pi is selected explicitly; there is no fallback to the fake
 
-`Supervisor:Runtime:Adapter` is `Fake` or `Pi`. `SupervisorRuntimeOptions.Bind` normalizes those names and throws on
-anything else before the host starts. `Fake` remains the local-development default, but a host configured for Pi is
-never silently downgraded to the fake: that would report a runtime contract while running no engine. `Program` resolves
-the one adapter from the bound options. The protocol settings are `WorkspacePath`, `GatewayBaseUrl`, `Provider`, `Model`,
-`Executable`, `StartTimeout`, and `ShutdownGrace`; the image's provider id is the default and the model is explicit
-because the Gateway exposes no catalogue.
+`Supervisor:Runtime:Adapter` accepts the names registered in `SupervisorRuntimeAdapterCatalog`: today `Fake` and `Pi`,
+with `PiRpc` as an alias. `SupervisorRuntimeOptions.Bind` normalizes through that catalog and throws on anything else
+before the host starts. `Fake` remains the local-development default, but a host configured for Pi is never silently
+downgraded to the fake: that would report a runtime contract while running no engine. `Program` asks the catalog for
+the selected implementation type; it has no adapter-specific branch, so adding an engine is one descriptor plus its
+`IAgentRuntime`, not another composition edit. The protocol settings are `WorkspacePath`, `GatewayBaseUrl`, `Provider`,
+`Model`, `Executable`, `StartTimeout`, and `ShutdownGrace`; the image's provider id is the default and the model is
+explicit because the Gateway exposes no catalogue.
 
 ### The workspace is the task's, else the configuration's; neither is a refusal
 
