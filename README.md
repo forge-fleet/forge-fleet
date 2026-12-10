@@ -209,7 +209,7 @@ Console users are ASP.NET Core Identity rows, created and deleted by the Control
 ```bash
 make users-list                                   # who can sign in, and their claims
 make users-provision USERNAME=alice               # a user and the project it owns, together
-make users-create USERNAME=bob ACTOR_ID=alice PROJECT_ID=<id>  # into an existing project the actor owns
+make users-create USERNAME=bob ACTOR_ID=alice PROJECT_ID=2     # replace 2 with the actor's project id
 make users-delete USERNAME=alice
 ```
 

@@ -1,6 +1,6 @@
-using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.ControlPlane.Auth;
 
@@ -10,27 +10,51 @@ namespace ForgeFleet.ControlPlane.Auth;
 /// policy. A sign-in is a username lookup plus <c>CheckPasswordAsync</c>, which is the standard password check rather
 /// than a hand-rolled comparison. SPEC §9.1, ADR-0047.
 /// </summary>
-public sealed class UserStore(UserManager<User> users) : IUserStore
+public sealed class UserStore(
+    UserManager<User> users,
+    IOptions<PasswordHasherOptions> hasherOptions) : IUserStore
 {
     /// <summary>
     /// The "no such user" branch verifies against a digest so it costs what a real check does — a measurably faster 401
-    /// tells an attacker the username exists. The hash is made with the container's own hasher, so a changed
-    /// <c>PasswordHasherOptions</c> work factor moves this cost with the real one. ADR-0047.
+    /// tells an attacker the username exists. ADR-0047.
     /// </summary>
     /// <remarks>
-    /// It is computed once per hasher, not per store: the store is scoped, so a field initializer would pay a PBKDF2
-    /// hash on every request, including a known user's. Keyed by the hasher instance, which the container owns for the
-    /// host's lifetime, so a test that swaps the hasher gets its own digest rather than a stale one.
+    /// <para>
+    /// It is built from the configured <see cref="PasswordHasherOptions"/>, not from <c>users.PasswordHasher</c>:
+    /// <c>AddIdentityCore</c> registers the hasher as <b>scoped</b>, so keying anything on that instance rebuilds the
+    /// digest on every request, and the unknown-user branch would pay a hash before its verification — slower than a
+    /// known user's wrong password, which is the enumeration signal this exists to remove.
+    /// </para>
+    /// <para>
+    /// The cache is keyed by the work factor, so both branches of every request pay exactly one verification, and a
+    /// changed <c>PasswordHasherOptions</c> gets a matching digest instead of a stale one. Losing it costs one hash and
+    /// changes no decision, which is the only kind of in-process state AGENTS rule 4 permits.
+    /// </para>
     /// </remarks>
-    private static readonly ConditionalWeakTable<IPasswordHasher<User>, User> Placeholders = [];
+    private static readonly Dictionary<(int Iterations, PasswordHasherCompatibilityMode Mode), User> Placeholders = [];
 
-    private User Placeholder => Placeholders.GetValue(
-        users.PasswordHasher,
-        hasher => new User
+    private User Placeholder
+    {
+        get
         {
-            UserName = "timing-placeholder",
-            PasswordHash = hasher.HashPassword(new User(), Guid.NewGuid().ToString("N")),
-        });
+            var options = hasherOptions.Value;
+            lock (Placeholders)
+            {
+                if (!Placeholders.TryGetValue((options.IterationCount, options.CompatibilityMode), out var placeholder))
+                {
+                    placeholder = new User
+                    {
+                        UserName = "timing-placeholder",
+                        PasswordHash = new PasswordHasher<User>(Options.Create(options))
+                            .HashPassword(new User(), Guid.NewGuid().ToString("N")),
+                    };
+                    Placeholders[(options.IterationCount, options.CompatibilityMode)] = placeholder;
+                }
+
+                return placeholder;
+            }
+        }
+    }
 
     public async Task<User?> AuthenticateAsync(string username, string password, CancellationToken cancellationToken)
     {

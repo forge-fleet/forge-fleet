@@ -108,16 +108,27 @@ public sealed class UserStoreTests(PostgresFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Sixteen_failures_lock_the_account_and_the_right_password_is_then_refused()
+    public async Task The_account_locks_at_the_configured_threshold_and_not_before()
     {
         // CheckPasswordAsync alone counts nothing, so before this the Identity lockout columns were dead and a guess
-        // could run forever. The store counts each failure and honours the lock; the HTTP limiter keeps a burst from
-        // reaching sixteen inside one window, which is why this is asserted here rather than through the endpoint.
-        // ADR-0047.
-        var store = await StoreAsync();
+        // could run forever. This asserts the boundary, with the host's own derived threshold: one failure short of it
+        // the right password still succeeds, at it the account is locked. A test that only sent "enough" failures would
+        // pass for any threshold at or below that number. ADR-0047.
+        const int permitLimit = 10;
+        var threshold = TestUsers.LockoutThreshold(permitLimit);
+        var store = await TestUsers.CreateStoreAsync(fixture, lockoutThreshold: threshold);
         await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
 
-        for (var attempt = 0; attempt < 16; attempt++)
+        for (var attempt = 0; attempt < threshold - 1; attempt++)
+        {
+            Assert.Null(await store.AuthenticateAsync("alice", "wrong-test-password", CancellationToken.None));
+        }
+
+        // One short of the threshold: the right password still works, and succeeding clears the count.
+        Assert.NotNull(await store.AuthenticateAsync("alice", "a-real-test-password", CancellationToken.None));
+
+        // Now reach the threshold exactly.
+        for (var attempt = 0; attempt < threshold; attempt++)
         {
             Assert.Null(await store.AuthenticateAsync("alice", "wrong-test-password", CancellationToken.None));
         }

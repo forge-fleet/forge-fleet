@@ -18,9 +18,17 @@ public static class LoginRateLimiter
     /// skip it.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The budget is part of the key because <c>GetFixedWindowLimiter</c> builds a limiter the first time a partition is
     /// seen and caches it by that key. A key of the address alone would keep the first request's numbers for the life
-    /// of the host, so a changed setting — including a test's — would not take effect. ADR-0047.
+    /// of the host.
+    /// </para>
+    /// <para>
+    /// <b>The limiter is per process.</b> With several Control Plane instances, a caller can spend the budget against
+    /// each one, so the "lockout threshold is above the budget" invariant holds per instance, not globally. The lock —
+    /// a database row — is the only cross-instance control. That is an accepted PoC residual, stated in ADR-0047; a
+    /// shared budget needs a durable counter, which is the same table this store already writes.
+    /// </para>
     /// </remarks>
     public static string PartitionKey(HttpContext context, LoginOptions login)
     {
@@ -28,14 +36,8 @@ public static class LoginRateLimiter
         ArgumentNullException.ThrowIfNull(login);
 
         var address = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        return $"{HostSalt}|{address}|{login.RateLimitPermitLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)}|{login.RateLimitWindow}";
+        return $"{address}|{login.RateLimitPermitLimit.ToString(System.Globalization.CultureInfo.InvariantCulture)}|{login.RateLimitWindow}";
     }
 
-    /// <summary>
-    /// A per-host salt for the partition. A test process builds many hosts, and a host built by
-    /// <c>WebApplicationFactory</c> has no remote address, so without this two hosts would share the <c>unknown</c>
-    /// partition and one test's budget would refuse another's first request. A deployed host has one salt for its
-    /// lifetime, so the key is still the client address there. ADR-0047.
-    /// </summary>
-    public static string HostSalt { get; } = Guid.NewGuid().ToString("N");
+
 }

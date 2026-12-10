@@ -11,7 +11,10 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// </summary>
 internal static class TestUsers
 {
-    public static async Task<UserStore> CreateStoreAsync(PostgresFixture fixture)
+    /// <summary>The host's lockout threshold for a given permit limit, so a test asserts the number the host uses.</summary>
+    public static int LockoutThreshold(int permitLimit) => permitLimit + 6;
+
+    public static async Task<UserStore> CreateStoreAsync(PostgresFixture fixture, int? lockoutThreshold = null)
     {
         ArgumentNullException.ThrowIfNull(fixture);
 
@@ -22,7 +25,8 @@ internal static class TestUsers
         services
             .AddIdentityCore<User>()
             .AddEntityFrameworkStores<ControlPlaneDbContext>();
-        // The host's password policy, so a test asserts the rules a real deployment enforces (ADR-0047).
+        // The host's password and lockout policy, so a test asserts the rules and the threshold a real deployment
+        // enforces rather than Identity's defaults (ADR-0047).
         services.Configure<IdentityOptions>(options =>
         {
             options.Password.RequiredLength = 12;
@@ -30,6 +34,9 @@ internal static class TestUsers
             options.Password.RequireLowercase = false;
             options.Password.RequireUppercase = false;
             options.Password.RequireNonAlphanumeric = false;
+            options.Lockout.AllowedForNewUsers = true;
+            options.Lockout.MaxFailedAccessAttempts = lockoutThreshold ?? LockoutThreshold(permitLimit: 10);
+            options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         });
         services.AddScoped<IUserStore, UserStore>();
 

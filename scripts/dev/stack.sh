@@ -209,12 +209,14 @@ start_postgres() {
       # generated one still has the old role password, and then every CLI call fails to authenticate. Say so here, where
       # the fix is obvious, instead of leaving it to the first command that connects.
       #
-      # The probe must be a TCP connection. On the Unix socket the image's pg_hba.conf trusts `local all all`, so
-      # `PGPASSWORD` is never consulted and a wrong password would pass; only the `host ... scram-sha-256` line that the
-      # entrypoint appends applies to TCP. 127.0.0.1 inside the container is that TCP path.
+      # The probe must reach the `host all all all scram-sha-256` line the entrypoint appends, or the password is never
+      # checked. It cannot use the Unix socket (`local ... trust`) and it cannot use 127.0.0.1 either: initdb writes
+      # `host all all 127.0.0.1/32 trust` before the appended line, and PostgreSQL uses the first match. The container's
+      # own non-loopback address is the first source that line covers.
       if ! PGPASSWORD="$(cat "$POSTGRES_PASSWORD_FILE")" \
-        docker compose -f "$REPO_ROOT/docker-compose.yml" exec -T -e PGPASSWORD \
-          postgres psql -h 127.0.0.1 -U forgefleet -d forgefleet -tAc 'select 1' >/dev/null 2>&1; then
+        docker compose -f "$REPO_ROOT/docker-compose.yml" exec -T -e PGPASSWORD postgres \
+          sh -c 'exec psql -h "$(hostname -i | awk "{print \$1}")" -U forgefleet -d forgefleet -tAc "select 1"' \
+          >/dev/null 2>&1; then
         fail "The PostgreSQL volume predates this stack's generated password; run 'make dev-stack-reset CONFIRM=yes'."
       fi
       log "postgres ready on 127.0.0.1:$POSTGRES_PORT"

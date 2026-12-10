@@ -71,8 +71,11 @@ gets right. Identity is the standard .NET answer and it is already the framework
   was squashed into one `Initial` that includes them, rather than a chain that adds them to an existing schema.
 - Sign-in is rate-limited per client address (ten a minute by default) and an account locks after the budget plus six
   failures. The threshold is derived from the budget, not hardcoded above it, so raising the permit limit cannot put
-  the lock back inside one window. The residual is accepted and stated: a caller who waits for the next window can
-  still lock an operator for fifteen minutes, which is the cost of having a lock at all. The generated 64-hex password
+  the lock back inside one window. Two residuals are accepted and stated: a caller who waits for the next window can
+  still lock an operator for fifteen minutes, which is the cost of having a lock at all; and **the limiter is per
+  process**, so with several instances a caller can spend the budget against each one, which makes the lock a database
+  row the only cross-instance control. A shared budget needs a durable counter — the same table the user store already
+  writes — and is not part of this change. The generated 64-hex password
   makes guessing infeasible, so the lock is defense in depth, not the primary control. Both numbers are settings
   (`ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`), because an install behind a proxy that fronts many
   clients needs a different budget. A proxy deployment must also enable forwarded headers **with

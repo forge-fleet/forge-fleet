@@ -66,9 +66,9 @@ internal static class ConsoleSignInRegistration
         builder.Services.AddScoped<IUserStore, UserStore>();
 
         // Identity's password policy is a length floor, not a character-class rule: a generated password's strength is
-        // its length, and a class rule would only reject a strong generated value. Lockout is the second line behind
-        // the limiter — after five wrong passwords the account stops accepting any for fifteen minutes, which is what
-        // stops a slow guess against one account. ADR-0047.
+        // its length, and a class rule would only reject a strong generated value. Lockout is the second line behind the
+        // limiter: after the threshold below the account stops accepting any password for fifteen minutes, which is
+        // what stops a slow guess against one account. ADR-0047.
         // A delegate reads the limiter's budget, so the lockout threshold can be derived from it rather than hardcoded
         // above it: raising the permit limit must not put the lock back inside one window.
         builder.Services.AddOptions<IdentityOptions>()
@@ -86,7 +86,11 @@ internal static class ConsoleSignInRegistration
             // The generated 64-hex password makes guessing infeasible, so the lock is defence in depth, not the primary
             // control. ADR-0047.
             options.Lockout.AllowedForNewUsers = true;
-            options.Lockout.MaxFailedAccessAttempts = login.Value.RateLimitPermitLimit + 6;
+            // The sum is bounded, not plain: a configured permit limit near int.MaxValue would otherwise wrap negative
+            // and the first failure would satisfy the comparison, locking every account on its first mistake.
+            options.Lockout.MaxFailedAccessAttempts = Math.Min(
+                login.Value.RateLimitPermitLimit + 6,
+                int.MaxValue / 2);
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         });
 
