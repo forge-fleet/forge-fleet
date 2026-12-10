@@ -38,7 +38,10 @@ spec:
       # A digest you have not pulled yet is fetched regardless of the policy. Do not switch to
       # `:latest`, which can be re-pointed: kubelet would keep the stale local copy under
       # `IfNotPresent`, and the example would stop matching the file it is described by.
-      image: ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:ad42f3a3f7942362e6b3b9672c28926a7d5e0fac71c1e79b6145833972d0ae37
+      # Index digest of `main` at 6da8000 (Agent images run 48521756654). It carries
+      # PI_CONTEXT_WINDOW/PI_MAX_OUTPUT_TOKENS below; an older digest accepts neither and would
+      # fall back to Pi's 128000/16384 defaults while the env lines looked like they applied.
+      image: ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:6a51b1a62adca68ed79420a7f2618d90072e195bb739780b3e1d843eba87135b
       imagePullPolicy: IfNotPresent
       # Through the entrypoint, so what is exercised is the image's own start-time contract:
       # config resolution, key scrubbing, git identity, and --no-approve.
