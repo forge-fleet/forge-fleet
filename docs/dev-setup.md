@@ -89,6 +89,14 @@ setting is an environment variable the script sets, and the script exports `FORG
 [`LocalSettingsFileExtensions`](../src/Shared/LocalSettingsFileExtensions.cs) skips the file. The file cannot
 override the stack, and the two paths cannot drift.
 
+### Bind address
+
+Every listener is bound to `127.0.0.1` by default, so nothing is reachable from another host. A Worker running in
+Kubernetes reaches this stack through the host gateway, which loopback does not serve; set `STACK_BIND=0.0.0.0` for that
+case and pair it with the host firewall the local guide requires ([§9](../docs/guides/local-macos-k3s.md#9-security-gate--required-before-running-agents)).
+The cluster-side install and its address resolution are in
+[the local guide §10.1](guides/local-macos-k3s.md#101-installing-the-platform-on-docker-desktop-kubernetes).
+
 ### Restart and reset
 
 `make dev-stack-restart` is safe for state. The Control Plane re-applies migrations at startup, and its runs,
@@ -466,6 +474,21 @@ After changing the model:
 ```bash
 dotnet ef migrations add <Name> --project src/ForgeFleet.ControlPlane   --output-dir Persistence/Migrations
 ```
+
+### Host verbs
+
+The Control Plane binary also carries commands that run before the host starts, so the schema and the credentials a
+deployment needs come from the same image and the same code as the API:
+
+```bash
+dotnet run --project src/ForgeFleet.ControlPlane -- migrate
+dotnet run --project src/ForgeFleet.ControlPlane -- token --actor-id worker-local
+```
+
+`migrate` applies the migrations and exits; it is what `charts/forgefleet-control-plane` runs as a pre-install hook in an
+in-cluster install, so the schema exists before any request. `token` prints a Development bearer token to stdout — a
+credential, so redirect it into a `0600` file. Both take the same configuration the host does, which is why they are the
+host's verbs rather than a second tool. ADR-0003, ADR-0047.
 
 ### One migration
 

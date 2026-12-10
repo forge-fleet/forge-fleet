@@ -22,7 +22,7 @@ public sealed class WorkspaceTemplateTests
         Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
     };
 
-    private static WorkspaceTemplate Template() => new(Options());
+    private static WorkspaceTemplate Template() => new(Options(), new WorkspaceAgentOptions());
 
     [Fact]
     public void TheNamespace_IsDeterministic_AndDerivedFromTheAttempt()
@@ -99,7 +99,7 @@ public sealed class WorkspaceTemplateTests
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
             Gateway = new WorkspaceGatewayOptions { Namespace = "gateway-b", Port = 9090 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
-        }).Render(1, "attempt-1");
+        }, new WorkspaceAgentOptions()).Render(1, "attempt-1");
 
         var gateway = moved.Network.AllowedPeers.Single(peer => peer.Namespace == "gateway-b");
         Assert.Equal([new WorkspacePeerPort("TCP", 9090)], gateway.Ports);
@@ -154,7 +154,7 @@ public sealed class WorkspaceTemplateTests
         options.ReclaimPolicy = " ";
 
         Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
-        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options).Render(1, "attempt-1"));
+        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options, new WorkspaceAgentOptions()).Render(1, "attempt-1"));
     }
 
     /// <summary>Both gates must refuse the same peer: startup first, and the template if a caller skips it.</summary>
@@ -164,7 +164,7 @@ public sealed class WorkspaceTemplateTests
         mutate(options);
 
         Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
-        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options).Render(1, "attempt-1"));
+        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options, new WorkspaceAgentOptions()).Render(1, "attempt-1"));
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public sealed class WorkspaceTemplateTests
         var options = Options();
         options.Gateway.Namespace = string.Empty;
 
-        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options).Render(1, "attempt-1"));
+        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options, new WorkspaceAgentOptions()).Render(1, "attempt-1"));
     }
 
     [Fact]

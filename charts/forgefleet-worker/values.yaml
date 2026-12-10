@@ -1,0 +1,139 @@
+# Values for the Worker Deployment and its cluster authority.
+#
+# The Worker is the only trusted component that holds a cluster client (SPEC §6.1, §13). Its RBAC is part of this chart
+# rather than a cluster-admin binding: `clusterRole.rules` is the list `scripts/local/verify-worker-rbac.sh` compares with
+# the permissions the Worker itself asks a SelfSubjectAccessReview for, so the two cannot drift without a failing gate.
+# ADR-0028.
+
+namespace: forgefleet
+
+image:
+  # A digest is the reproducible pin (SEC-08). Leave the tag empty when the digest is set.
+  repository: ghcr.io/forge-fleet/forge-fleet/worker
+  digest: ""
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+# How the Worker reaches the Control Plane. BaseUrl is required; the credential is the Subject of a bearer token whose
+# `sub` equals WorkerId, mounted as a file from the Secret below rather than exported as an environment variable
+# (SPEC §17 SEC-06, ADR-0003).
+controlPlane:
+  baseUrl: http://host.docker.internal:5031
+  workerId: worker-local
+  pollInterval: "00:00:10"
+  heartbeatInterval: "00:00:15"
+  # The Secret with a `token` key holding the bearer token. Only that key is projected into the container, as a file the
+  # Worker reads once at startup.
+  existingSecret: forgefleet-worker
+
+# Per-attempt workspace provisioning. Enabled by default because a Worker with no cluster authority is a Worker that
+# takes no work (SPEC §19 LC-09); the namespace, peers, quota, and storage class are the fixed template's inputs, not
+# request fields (ADR-0028).
+workspace:
+  enabled: true
+  storageClass: standard
+  reclaimPolicy: Delete
+  pvcSize: 10Gi
+  reconcileInterval: "00:00:30"
+  maxCleanupPerPass: 10
+  quota:
+    requestsCpu: "2"
+    requestsMemory: 4Gi
+    limitsCpu: "4"
+    limitsMemory: 8Gi
+    pods: "10"
+  limitRange:
+    defaultRequestCpu: 100m
+    defaultRequestMemory: 128Mi
+    defaultCpu: "1"
+    defaultMemory: 1Gi
+  egressProxy:
+    namespace: platform
+    port: 3128
+  gateway:
+    namespace: platform
+    port: 8080
+  dns:
+    namespace: kube-system
+    port: 53
+  # The agent Job one attempt runs. Off unless an image is set: starting a runtime is an operator decision, and the
+  # namespace-only mode is what a Control-Plane-only setup uses. The image must be digest-pinned — a tag can be
+  # re-pointed, so an attempt would run something nobody pinned (SEC-08). `make install` passes AGENT_IMAGE.
+  agent:
+    enabled: false
+    # Example, the documented agent image from examples/agent-pi-dotnet: a digest, never a tag.
+    image: ""
+    # The entrypoint the agent image documents.
+    command: /usr/local/bin/forge-fleet-entrypoint
+    workspacePath: /workspace
+    backoffLimit: 1
+    runAsUser: 10001
+
+# The Control Plane's address, for the Worker's own egress rule out of `platform`'s default-deny. This is SPEC §6.2's
+# documented exception: the Worker's outbound control connection leaves the cluster, so NetworkPolicy must name an
+# address rather than a namespace — a namespace selector cannot express a host outside the cluster.
+#
+# `hostGatewayCIDR` is the address of the machine the Control Plane runs on, seen from a pod. Docker Desktop's
+# Kubernetes routes the Mac through 192.168.65.254; a Control Plane that runs inside the cluster instead sets
+# `offCluster.enabled: false` and the rule selects `inCluster.namespace`. `port` is the Control Plane's own port.
+controlPlanePolicy:
+  port: 5031
+  offCluster:
+    # Set to false when the Control Plane is a Service in this cluster.
+    enabled: true
+    # The host's address as a pod sees it. Narrow it to /32 where the platform is one machine.
+    hostGatewayCIDR: 192.168.65.254/32
+  inCluster:
+    # Used only when offCluster.enabled is false.
+    namespace: forgefleet
+
+# The Kubernetes API server, which the Worker reaches with its ServiceAccount token.
+#
+# The address a policy must name is the *node* address and port, not the Service: kube-proxy DNATs the ClusterIP
+# (`KUBERNETES_SERVICE_HOST`, 10.96.0.1:443) to the API pod before the packet reaches NetworkPolicy, so a rule on the
+# Service CIDR admits nothing and the first namespace read hangs until its timeout. The values are therefore the node
+# network and the API's own port behind the Service; on K3s that is the node's address on 6443, on kind/Docker Desktop
+# the node container on 6443. `make install` fills this from the cluster where it can.
+kubernetesApi:
+  enabled: true
+  cidr: 172.19.0.0/16
+  port: 6443
+
+# The cluster authority the Worker proves at startup. Every entry is a verb `KubernetesWorkspaceCluster.CheckAuthorityAsync`
+# asks for; `scripts/local/verify-worker-rbac.sh` renders this chart, extracts the rules, and fails when one is missing or
+# one was added. `namespaces` is cluster-scoped because native RBAC cannot constrain a create to a name prefix, so that
+# part is a ClusterRole; the objects a namespace holds are namespaced, so they are a Role in every attempt namespace and
+# a ClusterRole the Worker's binding grants cluster-wide, because the namespace it will write into does not exist yet.
+clusterRole:
+  rules:
+    - apiGroups: [""]
+      resources: ["namespaces"]
+      verbs: ["get", "create", "update", "delete"]
+    - apiGroups: [""]
+      resources: ["serviceaccounts", "persistentvolumeclaims", "resourcequotas", "limitranges"]
+      verbs: ["get", "create", "update"]
+    - apiGroups: ["networking.k8s.io"]
+      resources: ["networkpolicies"]
+      verbs: ["get", "create", "update"]
+    - apiGroups: ["storage.k8s.io"]
+      resources: ["storageclasses"]
+      verbs: ["get"]
+    # Batch Jobs are the attempt runtime the Worker will create and delete (#74). The grant is here because the install
+    # criteria name it, and the Worker today creates no Job; it is the one rule the startup probe does not ask for, and
+    # `scripts/local/verify-worker-rbac.sh` asserts both directions — every verb the Worker asks for is present, and these
+    # three verbs are present — so removing one fails the gate before a cluster sees it.
+    - apiGroups: ["batch"]
+      resources: ["jobs"]
+      verbs: ["create", "get", "delete"]
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+commonLabels: {}

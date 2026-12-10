@@ -230,7 +230,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # The repository is a named build context: the image directory is the default one, and the SDK stage needs
-      # the source tree. `contexts:` is the action's syntax for exactly this.
+      # the source tree. The action input is `build-contexts` (the buildx flag it maps to); `contexts` is not an
+      # input, and passing it silently drops the named context, so `COPY --from=repo` resolves `repo` as a Docker
+      # Hub image and the build fails with `pull access denied` — the failure this job hit in run 48637959269.
       - name: Build and push the Supervisor
         if: needs.changes.outputs.supervisor == 'true'
         id: build
@@ -238,7 +240,7 @@ jobs:
         with:
           context: images/supervisor
           file: images/supervisor/Dockerfile
-          contexts: |
+          build-contexts: |
             repo=${{ github.workspace }}
           platforms: linux/amd64,linux/arm64
           push: true

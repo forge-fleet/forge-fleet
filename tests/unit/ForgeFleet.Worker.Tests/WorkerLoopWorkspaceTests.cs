@@ -1,6 +1,4 @@
-using ForgeFleet.Contracts.Lifecycle;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.Worker.Tests;
 
@@ -27,7 +25,7 @@ public sealed class WorkerLoopWorkspaceTests
         FakeWorkspaceControlPlaneClient controlPlane)
     {
         var options = WorkspaceOptions();
-        var template = new WorkspaceTemplate(options);
+        var template = new WorkspaceTemplate(options, new WorkspaceAgentOptions());
         var provisioner = new WorkspaceProvisioner(cluster, controlPlane, NullLogger<WorkspaceProvisioner>.Instance);
         var cleanup = new WorkspaceCleanupService(cluster, controlPlane, NullLogger<WorkspaceCleanupService>.Instance);
 

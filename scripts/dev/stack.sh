@@ -28,6 +28,10 @@ GATEWAY_TOKEN_FILE="$DEV_DIR/gateway-token"
 OPERATOR_PASSWORD_FILE="$DEV_DIR/operator-password"
 PROVIDER_KEY_FILE="$DEV_DIR/provider-key"
 
+# Every listener is loopback-only by default. A Worker running in a cluster reaches this stack through the host gateway,
+# which needs a non-loopback bind; that is opt-in because it publishes the ports to the LAN, so an install that needs it
+# sets STACK_BIND=0.0.0.0 and pairs it with the host firewall the local guide already requires. ADR-0046.
+BIND="${STACK_BIND:-127.0.0.1}"
 CONTROL_PLANE_PORT="${CONTROL_PLANE_PORT:-5031}"
 GATEWAY_PORT="${GATEWAY_PORT:-5249}"
 CONSOLE_PORT="${CONSOLE_PORT:-5173}"
@@ -173,13 +177,17 @@ postgres_ready() {
 # Console users are rows in the same PostgreSQL database login reads, and the Control Plane host owns both that table
 # and the project row, so user management is that host's own `users` verb over the same connection string the host
 # uses. No psql, no hand-signed token, no second credential writer. ADR-0030, ADR-0047.
+# No --no-build: on a clean clone nothing has been built yet, and the first `users provision` runs before any
+# `dotnet watch` has. `dotnet run` builds once and reuses the output; the incremental cost after that is small.
+#
+# The comment above is not inside the argument list. A `#` line inside a backslash continuation ends the command, so
+# `env` ran with its assignments and no program, printed the whole environment, and `dotnet run` started without a
+# connection string — the "ConnectionString property has not been initialized" this function used to fail with.
 control_plane_cli() {
   env "$STACK_MARKER" \
     "ASPNETCORE_ENVIRONMENT=Development" \
     "ConnectionStrings__ControlPlane=$(postgres_connection)" \
     "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning" \
-    # No --no-build: on a clean clone nothing has been built yet, and the first `users provision` runs before any
-    # `dotnet watch` has. `dotnet run` builds once and reuses the output; the incremental cost after that is small.
     dotnet run --project "$REPO_ROOT/src/ForgeFleet.ControlPlane" --no-launch-profile -- "$@"
 }
 
@@ -232,7 +240,7 @@ start_gateway() {
     env "$STACK_MARKER"
     "DOTNET_WATCH_SUPPRESS_EMOJIS=1"
     "ASPNETCORE_ENVIRONMENT=Development"
-    "ASPNETCORE_URLS=http://127.0.0.1:$GATEWAY_PORT"
+    "ASPNETCORE_URLS=http://$BIND:$GATEWAY_PORT"
     "ConnectionStrings__LlmGateway=$(postgres_connection)"
     "LlmGateway__OperatorToken=$(cat "$GATEWAY_TOKEN_FILE")"
   )
@@ -251,7 +259,7 @@ start_control_plane() {
     env "$STACK_MARKER" \
     "DOTNET_WATCH_SUPPRESS_EMOJIS=1" \
     "ASPNETCORE_ENVIRONMENT=Development" \
-    "ASPNETCORE_URLS=http://127.0.0.1:$CONTROL_PLANE_PORT" \
+    "ASPNETCORE_URLS=http://$BIND:$CONTROL_PLANE_PORT" \
     "ConnectionStrings__ControlPlane=$(postgres_connection)" \
     "Authentication__Schemes__Bearer__ValidIssuer=dotnet-user-jwts" \
     "Authentication__Schemes__Bearer__ValidAudiences__0=forgefleet-control-plane" \

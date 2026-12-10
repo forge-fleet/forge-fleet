@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.ControlPlane.Projects;
-using Microsoft.EntityFrameworkCore;
 
 namespace ForgeFleet.ControlPlane.Auth;
 
@@ -64,7 +63,11 @@ public static class UsersCommand
         ArgumentNullException.ThrowIfNull(services);
 
         var subcommand = args.Length > 1 ? args[1] : "list";
-        var options = CommandLine.Parse(args.Length > 2 ? args[2..] : [], out var parseError);
+        var options = CommandLine.Parse(
+            args.Length > 2 ? args[2..] : [],
+            [Flags.Username, Flags.Password, Flags.PasswordFile, Flags.ActorId, Flags.ProjectId, Flags.Capability],
+            [Flags.ResetPassword],
+            out var parseError);
         if (options is null)
         {
             return Fail(parseError ?? "Invalid arguments.");
@@ -341,13 +344,20 @@ public static class UsersCommand
             return null;
         }
 
-        var capabilities = options.Values(Flags.Capability) is { Count: > 0 } declared
-            ? ExpandCapabilities(declared)
-            : UserRules.DefaultCapabilities.ToList();
-
-        if (capabilities is null)
+        IReadOnlyList<string> capabilities;
+        if (options.Values(Flags.Capability) is { Count: > 0 } declared)
         {
-            return null;
+            if (!CapabilityVocabulary.TryExpand(declared, out var expanded, out var capabilityError))
+            {
+                Fail(capabilityError!);
+                return null;
+            }
+
+            capabilities = expanded;
+        }
+        else
+        {
+            capabilities = UserRules.DefaultCapabilities;
         }
 
         var problem = UserRules.ProblemWith(username, password, resolvedActor, resolvedProject, capabilities);
@@ -366,33 +376,6 @@ public static class UsersCommand
             Capabilities = capabilities,
             CreatedAt = DateTimeOffset.UtcNow,
         };
-    }
-
-    /// <summary>
-    /// Expands <c>--capability steer,tasks</c> and repeated flags, then returns them in the declared vocabulary order
-    /// so the same command writes the same claims twice. An unknown name is refused here instead of surviving into a
-    /// row the host would read on every sign-in.
-    /// </summary>
-    private static List<string>? ExpandCapabilities(IEnumerable<string> declared)
-    {
-        var requested = declared
-            .SelectMany(value => value.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries))
-            .ToList();
-
-        var unknown = requested
-            .Where(name => !ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.All.Contains(name, StringComparer.Ordinal))
-            .ToList();
-        if (unknown.Count > 0)
-        {
-            Fail(
-                $"Unknown capability {string.Join(", ", unknown)}. "
-                + $"Known: {string.Join(", ", ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.All)}.");
-            return null;
-        }
-
-        return ForgeFleet.ControlPlane.Authorization.ControlPlaneCapabilities.All
-            .Where(name => requested.Contains(name, StringComparer.Ordinal))
-            .ToList();
     }
 
     /// <summary>
@@ -434,95 +417,5 @@ public static class UsersCommand
     {
         Console.Error.WriteLine($"error: {message}");
         return 1;
-    }
-
-    /// <summary>
-    /// Reads <c>--name value</c> pairs out of the argument list. A small parser rather than a command-line package:
-    /// the surface is six flags, and a package would be a dependency for a developer-only command.
-    /// </summary>
-    /// <remarks>
-    /// Unknown options are refused, not ignored. A typo such as <c>--capability kill</c> would otherwise fall back to the
-    /// default capabilities, which include <c>kill</c> and <c>finalize</c>: a mistyped flag that grants more authority
-    /// than the operator asked for is worse than a command that stops. ADR-0047.
-    /// </remarks>
-    private sealed class CommandLine
-    {
-        private static readonly string[] ValueOptions =
-            [Flags.Username, Flags.Password, Flags.PasswordFile, Flags.ActorId, Flags.ProjectId, Flags.Capability];
-
-        private static readonly string[] Switches = [Flags.ResetPassword];
-
-        private readonly List<KeyValuePair<string, string>> _pairs;
-
-        private CommandLine(List<KeyValuePair<string, string>> pairs) => _pairs = pairs;
-
-        public static CommandLine? Parse(string[] args, out string? error)
-        {
-            ArgumentNullException.ThrowIfNull(args);
-
-            var pairs = new List<KeyValuePair<string, string>>();
-            var index = 0;
-            while (index < args.Length)
-            {
-                var name = args[index];
-                if (Switches.Contains(name, StringComparer.Ordinal))
-                {
-                    pairs.Add(new(name, string.Empty));
-                    index++;
-                    continue;
-                }
-
-                if (!ValueOptions.Contains(name, StringComparer.Ordinal))
-                {
-                    error = $"Unknown option '{name}'. Known options: "
-                        + $"{string.Join(", ", [.. ValueOptions, .. Switches])}.";
-                    return null;
-                }
-
-                if (index + 1 >= args.Length || args[index + 1].StartsWith("--", StringComparison.Ordinal))
-                {
-                    error = $"Option '{name}' needs a value.";
-                    return null;
-                }
-
-                pairs.Add(new(name, args[index + 1]));
-                index += 2;
-            }
-
-            error = null;
-            return new CommandLine(pairs);
-        }
-
-        public string? Value(string name) =>
-            _pairs.LastOrDefault(pair => string.Equals(pair.Key, name, StringComparison.Ordinal)).Value is { Length: > 0 } value
-                ? value
-                : null;
-
-        /// <summary>
-        /// A numeric option, or <see langword="null"/> when it is absent. A value that is present but not a number is an
-        /// error, not a fallback: <c>--project-id abc</c> must not silently become project 1. ADR-0047.
-        /// </summary>
-        public long? Long(string name, out string? error)
-        {
-            error = null;
-            var text = Value(name);
-            if (text is null)
-            {
-                return null;
-            }
-
-            if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
-            {
-                return parsed;
-            }
-
-            error = $"Option '{name}' must be a positive integer, got '{text}'.";
-            return null;
-        }
-
-        public bool Bool(string name) => _pairs.Any(pair => pair.Key == name);
-
-        public List<string> Values(string name) =>
-            [.. _pairs.Where(pair => pair.Key == name).Select(pair => pair.Value)];
     }
 }

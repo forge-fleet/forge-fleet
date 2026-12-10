@@ -49,13 +49,27 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
     /// A Worker with workspace provisioning enabled that cannot build a client refuses to start rather than
     /// looking healthy while unable to provision (SPEC §19, ADR-0028).
     /// </summary>
-    public static IKubernetes CreateClient()
+    public static IKubernetes CreateClient() => new Kubernetes(Configuration());
+
+    /// <summary>
+    /// The client configuration, with a request timeout.
+    /// </summary>
+    /// <remarks>
+    /// A <c>Kubernetes</c> with no timeout uses the default <see cref="System.Net.Http.HttpClient"/> timeout of 100
+    /// seconds, and a cluster call that hangs then looks like a cancellation with no reason attached — the failure the
+    /// local install hit as <c>TaskCanceledException</c> on the first namespace read, with the run stuck in
+    /// <c>Starting</c> and the lease heartbeating forever. A bounded timeout turns that into a retry the loop already
+    /// handles (SPEC §19 LC-09). Thirty seconds is longer than any create or replace this Worker makes and shorter than
+    /// the lease heartbeat, so a hung call cannot outlive the hold it is serving.
+    /// </remarks>
+    public static KubernetesClientConfiguration Configuration()
     {
         var configuration = KubernetesClientConfiguration.IsInCluster()
             ? KubernetesClientConfiguration.InClusterConfig()
             : KubernetesClientConfiguration.BuildDefaultConfig();
 
-        return new Kubernetes(configuration);
+        configuration.HttpClientTimeout = TimeSpan.FromSeconds(30);
+        return configuration;
     }
 
     public async Task ApplyAsync(WorkspaceDesiredState desired, WorkspaceFence fence, CancellationToken cancellationToken)
@@ -78,14 +92,17 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
 
         await CheckFenceAsync(fence, cancellationToken);
 
+        // Create-or-read, never replace. A bound PVC's spec is immutable: the API server has written volumeName into it,
+        // and a replace that omits that field is refused with 422, so a converge pass would fail forever on a workspace
+        // that is already correct. The claim's size is fixed at creation by the template, so a mismatch is a change to
+        // the attempt's shape rather than something to correct in place — the read is the convergence (SPEC §16.8).
         await EnsureAsync(
             WorkspaceObjectRenderer.WorkspacePvc(desired),
             read: () => client.CoreV1.ReadNamespacedPersistentVolumeClaimAsync(
                 desired.WorkspacePvc.Name, ns, pretty: null, cancellationToken),
             create: o => client.CoreV1.CreateNamespacedPersistentVolumeClaimAsync(
                 (V1PersistentVolumeClaim)o, ns, dryRun: null, fieldManager: FieldManager, fieldValidation: null, pretty: null, cancellationToken),
-            replace: o => client.CoreV1.ReplaceNamespacedPersistentVolumeClaimAsync(
-                (V1PersistentVolumeClaim)o, desired.WorkspacePvc.Name, ns, dryRun: null, fieldManager: FieldManager, fieldValidation: null, pretty: null, cancellationToken));
+            replace: _ => Task.CompletedTask);
 
         await CheckFenceAsync(fence, cancellationToken);
 
@@ -130,6 +147,23 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
                 (V1NetworkPolicy)o, ns, dryRun: null, fieldManager: FieldManager, fieldValidation: null, pretty: null, cancellationToken),
             replace: o => client.NetworkingV1.ReplaceNamespacedNetworkPolicyAsync(
                 (V1NetworkPolicy)o, desired.Network.AllowPolicyName, ns, dryRun: null, fieldManager: FieldManager, fieldValidation: null, pretty: null, cancellationToken));
+
+        if (desired.Agent is { } agent)
+        {
+            await CheckFenceAsync(fence, cancellationToken);
+
+            // The Job is created, never replaced on a running attempt: a Job's pod template is immutable, and replacing a
+            // live one would restart an agent that is working. An existing Job with this attempt's name is this Worker's
+            // own earlier pass — the name is deterministic — so a read that finds it is convergence, not a conflict. The
+            // fence is what stops a Worker that lost the run from starting work under the new holder (ADR-0028, SPEC §11.3).
+            await EnsureAsync(
+                WorkspaceObjectRenderer.AgentJob(desired),
+                read: () => client.BatchV1.ReadNamespacedJobAsync(agent.Name, ns, pretty: null, cancellationToken),
+                create: o => client.BatchV1.CreateNamespacedJobAsync(
+                    (V1Job)o, ns, dryRun: null, fieldManager: FieldManager, fieldValidation: null, pretty: null, cancellationToken),
+                // Nothing to replace: the read above is convergence, and a live Job is left exactly as it is.
+                replace: _ => Task.CompletedTask);
+        }
     }
 
     public async Task DeleteAsync(string workspaceId, CancellationToken cancellationToken)
@@ -254,31 +288,59 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
             : $"StorageClass '{storageClass}' reclaims with '{actual}', not the configured '{configuredReclaimPolicy}' (SPEC §16.8).";
     }
 
+    // The vocabulary the permission list and a test share. A verb or resource misspelt in one entry is a permission the
+    // probe asks for and the Role does not grant, which looks like a cluster refusal rather than the typo it is.
+    private const string CoreGroup = "";
+    private const string NetworkingGroup = "networking.k8s.io";
+    private const string BatchGroup = "batch";
+    private const string VerbGet = "get";
+    private const string VerbCreate = "create";
+    private const string VerbUpdate = "update";
+    private const string VerbDelete = "delete";
+    private const string ResourceNamespaces = "namespaces";
+    private const string ResourceServiceAccounts = "serviceaccounts";
+    private const string ResourcePersistentVolumeClaims = "persistentvolumeclaims";
+    private const string ResourceResourceQuotas = "resourcequotas";
+    private const string ResourceLimitRanges = "limitranges";
+    private const string ResourceNetworkPolicies = "networkpolicies";
+    private const string ResourceJobs = "jobs";
+
+    /// <summary>
+    /// The namespace a namespaced review asks about: empty, which a <c>SelfSubjectAccessReview</c> reads as every namespace.
+    /// The attempt namespace does not exist yet when the probe runs, so it cannot be named.
+    /// </summary>
+    private const string Namespaced = "";
+
     // Every verb the apply and the delete actually call: the apply reads each object (`get`), creates it when
     // missing (`create`), and replaces it when present (`update`); the delete removes the namespace (`delete`).
     // Leaving out `get` or `update` would pass the startup probe and then refuse the first claim with a 403 that
     // looks like missing authority, which is exactly the operator surprise this probe exists to prevent.
     private static readonly RequiredPermission[] RequiredPermissions =
     [
-        new("", "get", "namespaces", null),
-        new("", "create", "namespaces", null),
-        new("", "update", "namespaces", null),
-        new("", "delete", "namespaces", null),
-        new("", "get", "serviceaccounts", ""),
-        new("", "create", "serviceaccounts", ""),
-        new("", "update", "serviceaccounts", ""),
-        new("", "get", "persistentvolumeclaims", ""),
-        new("", "create", "persistentvolumeclaims", ""),
-        new("", "update", "persistentvolumeclaims", ""),
-        new("", "get", "resourcequotas", ""),
-        new("", "create", "resourcequotas", ""),
-        new("", "update", "resourcequotas", ""),
-        new("", "get", "limitranges", ""),
-        new("", "create", "limitranges", ""),
-        new("", "update", "limitranges", ""),
-        new("networking.k8s.io", "get", "networkpolicies", ""),
-        new("networking.k8s.io", "create", "networkpolicies", ""),
-        new("networking.k8s.io", "update", "networkpolicies", ""),
+        new(CoreGroup, VerbGet, ResourceNamespaces, null),
+        new(CoreGroup, VerbCreate, ResourceNamespaces, null),
+        new(CoreGroup, VerbUpdate, ResourceNamespaces, null),
+        new(CoreGroup, VerbDelete, ResourceNamespaces, null),
+        new(CoreGroup, VerbGet, ResourceServiceAccounts, Namespaced),
+        new(CoreGroup, VerbCreate, ResourceServiceAccounts, Namespaced),
+        new(CoreGroup, VerbUpdate, ResourceServiceAccounts, Namespaced),
+        new(CoreGroup, VerbGet, ResourcePersistentVolumeClaims, Namespaced),
+        new(CoreGroup, VerbCreate, ResourcePersistentVolumeClaims, Namespaced),
+        new(CoreGroup, VerbUpdate, ResourcePersistentVolumeClaims, Namespaced),
+        new(CoreGroup, VerbGet, ResourceResourceQuotas, Namespaced),
+        new(CoreGroup, VerbCreate, ResourceResourceQuotas, Namespaced),
+        new(CoreGroup, VerbUpdate, ResourceResourceQuotas, Namespaced),
+        new(CoreGroup, VerbGet, ResourceLimitRanges, Namespaced),
+        new(CoreGroup, VerbCreate, ResourceLimitRanges, Namespaced),
+        new(CoreGroup, VerbUpdate, ResourceLimitRanges, Namespaced),
+        new(NetworkingGroup, VerbGet, ResourceNetworkPolicies, Namespaced),
+        new(NetworkingGroup, VerbCreate, ResourceNetworkPolicies, Namespaced),
+        new(NetworkingGroup, VerbUpdate, ResourceNetworkPolicies, Namespaced),
+        // The attempt Job. Created once and left in place: a Job's pod template is immutable, so the reconcile path
+        // creates it, reads it to converge, and never replaces a live one (SPEC §16.7, ADR-0028).
+        new(BatchGroup, VerbGet, ResourceJobs, Namespaced),
+        new(BatchGroup, VerbCreate, ResourceJobs, Namespaced),
+        new(BatchGroup, VerbDelete, ResourceJobs, Namespaced),
     ];
 
     /// <summary>One permission the reconcile path needs, as a SelfSubjectAccessReview asks for it.</summary>
@@ -288,7 +350,7 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
     /// Stops the apply when the lease fence reports the run is no longer held, before the next object group.
     /// A partial apply is safe: the template is deterministic and idempotent, so the new holder reconciles
     /// the same namespace at a higher epoch. Continuing is not safe — it is work the platform no longer
-    /// authorised (SPEC §11.3).
+    /// authorized (SPEC §11.3).
     /// </summary>
     private static async Task CheckFenceAsync(WorkspaceFence fence, CancellationToken cancellationToken)
     {
@@ -344,7 +406,7 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
         }
 
         // An existing namespace is adopted only if it is this attempt's. With the digest in the name a
-        // collision should be impossible, but the check is the second line of defence: rewriting the labels of
+        // collision should be impossible, but the check is the second line of defense: rewriting the labels of
         // a namespace that belongs to another attempt would take it over and, once a Job exists in it, mix two
         // attempts' data. Refusing is the fail-closed answer — the run stops rather than sharing (SPEC §17,
         // ADR-0028).

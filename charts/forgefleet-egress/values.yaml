@@ -43,7 +43,9 @@ resources:
     memory: 128Mi
   limits:
     cpu: 500m
-    memory: 256Mi
+    # 512Mi, not 256Mi: Squid is OOMKilled at the lower limit while it loads its configuration on a small node, and a
+    # proxy that cannot start is not a proxy. Measured on the local install (#76).
+    memory: 512Mi
 
 # Compiled ACLs. This proxy serves ONE policy, not one per workload: SquidAclCompiler emits a
 # terminal `http_access deny all`, so a second compiled file could never be reached. The

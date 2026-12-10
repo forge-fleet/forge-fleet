@@ -10,7 +10,7 @@ namespace ForgeFleet.Worker;
 /// always renders the same desired state. That is what makes a retry converge on what a previous pass
 /// created rather than computing a second, different object (ADR-0028).
 /// </remarks>
-public sealed class WorkspaceTemplate(WorkspaceOptions options)
+public sealed class WorkspaceTemplate(WorkspaceOptions options, WorkspaceAgentOptions agent)
 {
     /// <summary>
     /// The desired state for <paramref name="attemptId"/> on <paramref name="runId"/>, validated before it is
@@ -87,6 +87,22 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options)
             },
         };
 
+        if (agent.Enabled || IsConfigured(agent))
+        {
+            state = state with
+            {
+                Agent = new WorkspaceAgentSpec
+                {
+                    Name = AttemptWorkspaceNames.AgentJob(attemptId),
+                    Image = Required(agent.Image, "Agent:Image"),
+                    Command = agent.Command,
+                    BackoffLimit = agent.BackoffLimit,
+                    WorkspacePath = agent.WorkspacePath,
+                    RunAsUser = agent.RunAsUser,
+                },
+            };
+        }
+
         state.Validate();
         return state;
     }
@@ -95,6 +111,13 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options)
     /// A value the template cannot render without. Refusing here is a startup-time-shaped failure promoted to
     /// render time: the Worker's host validates these too, so a blank one is a bug rather than a request.
     /// </summary>
+    /// <summary>
+    /// An image is what makes an agent; the other fields only shape it. A blank image with <c>Enabled</c> unset is the
+    /// namespace-only mode, while a configured image without the switch is still an intent the operator expressed and the
+    /// startup validation would otherwise have to duplicate this decision.
+    /// </summary>
+    private static bool IsConfigured(WorkspaceAgentOptions agent) => !string.IsNullOrWhiteSpace(agent.Image);
+
     private static string Required(string? value, string name) =>
         string.IsNullOrWhiteSpace(value)
             ? throw new InvalidOperationException(

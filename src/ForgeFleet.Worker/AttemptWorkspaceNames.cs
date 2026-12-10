@@ -30,12 +30,16 @@ public static partial class AttemptWorkspaceNames
     private const string LimitRangeSuffix = "-limits";
     private const string DefaultDenySuffix = "-default-deny";
     private const string AllowSuffix = "-allow";
+    private const string AgentJobSuffix = "-agent";
 
     /// <summary>The digest suffix length, in hex characters. Eight hex chars is thirty-two bits of the id.</summary>
     private const int DigestLength = 8;
 
     /// <summary>The namespace for an attempt: <c>ws-</c> plus the attempt's label, which carries a digest.</summary>
     public static string Namespace(string attemptId) => NamespacePrefix + Sanitize(attemptId);
+
+    /// <summary>The agent Job's name. One per attempt, so a retry converges on the same Job.</summary>
+    public static string AgentJob(string attemptId) => Sanitize(attemptId) + AgentJobSuffix;
 
     /// <summary>The workspace PVC's name. It is never owned by a Job, so it outlives one (SPEC §16.8).</summary>
     public static string WorkspacePvc(string attemptId) => Sanitize(attemptId) + WorkspacePvcSuffix;

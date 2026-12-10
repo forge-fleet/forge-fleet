@@ -17,6 +17,7 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
         egress-chart-check gateway-chart-check crds catalog-check crd-schema crd-schema-check \
         frontmatter-check agent-image-check supervisor-image-check pod-loopback-check \
+        worker-image-check worker-rbac-check install install-status uninstall \
         dev-stack dev-stack-down dev-stack-restart dev-stack-status dev-stack-reset \
         users-list users-create users-provision users-delete
 
@@ -100,6 +101,30 @@ pod-loopback-check:
 # settings select Pi, and a Control Plane it cannot reach makes it fail closed. Docker only; no registry.
 supervisor-image-check:
 	./scripts/m0/verify-supervisor-image.sh
+
+# Build the Worker image from the repository root, because its Dockerfile names a second build context (`repo=`) and its
+# default context is images/worker (SPEC §6.1, #76). Docker only; no registry.
+worker-image-check:
+	docker buildx build --build-context repo=. --tag forgefleet/worker:local images/worker
+
+# Render the Worker chart and compare its ClusterRole with the permissions the Worker proves at startup, then remove one
+# verb from the rendered Role and require the comparison to fail. helm, ruby, and bash only; no cluster, no credential.
+# The same command the CI job runs.
+worker-rbac-check:
+	./scripts/worker/verify-worker-rbac.sh
+
+# Install the vertical slice's trusted half on the current kubectl context: namespaces, PostgreSQL, the ordered
+# migration, the LLM Gateway, the egress proxy, the Control Plane with the console, and the Worker. Docker Desktop's
+# Kubernetes is the documented target; see docs/guides/local-macos-k3s.md. Credentials are generated into .dev/k8s
+# (gitignored) on the first run and reused. Re-running converges; nothing is recreated. Issue #76, SPEC §20.1 AC-10.
+install:
+	$(ROOT)/scripts/local/install.sh install
+
+install-status:
+	$(ROOT)/scripts/local/install.sh status
+
+uninstall:
+	$(ROOT)/scripts/local/install.sh uninstall
 
 # The trusted components on a developer's machine: PostgreSQL in compose, and the Control Plane, LLM Gateway, and
 # Console as host processes under `dotnet watch` / Vite, so a code change reloads with no image build. Every port is
