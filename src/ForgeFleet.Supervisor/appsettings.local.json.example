@@ -12,7 +12,9 @@
       "Provider": "forge-fleet",
       "Model": "<model id the Gateway accepts>",
       "StartTimeout": "00:00:30",
-      "ShutdownGrace": "00:00:05"
+      "CommandTimeout": "00:00:30",
+      "ShutdownGrace": "00:00:05",
+      "MaxRecordBytes": 16777216
     }
   }
 }

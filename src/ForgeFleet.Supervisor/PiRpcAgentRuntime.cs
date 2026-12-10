@@ -57,8 +57,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
     private readonly ILogger<PiRpcAgentRuntime> _logger;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, PiSession> _sessions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, Task> _finishedSessions = new(StringComparer.Ordinal);
-    private readonly Queue<string> _finishedOrder = new();
+    private readonly Dictionary<string, FinishedSession> _finishedSessions = new(StringComparer.Ordinal);
 
     public PiRpcAgentRuntime(SupervisorRuntimeOptions options, ILogger<PiRpcAgentRuntime> logger)
     {
@@ -284,7 +283,6 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             }
 
             session.MarkFinished();
-            DeleteAgentDirectory(session.AgentDirectory);
             return new RuntimeStatus(AgentRunState.Finished, "The Pi process has exited.");
         }
 
@@ -333,7 +331,6 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             if (HasProcessExited(session, out _))
             {
                 session.MarkFinished();
-                DeleteAgentDirectory(session.AgentDirectory);
                 return new RuntimeStatus(AgentRunState.Finished, $"The Pi process has exited: {exception.Message}");
             }
 
@@ -345,13 +342,16 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         string sessionId,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var session = FindSession(sessionId);
-        if (session is null)
+        // A live session and a finished session expose the same channel. The channel is bounded and completed by
+        // cleanup, so a consumer that subscribes after an exit still drains the buffered tail instead of seeing an
+        // empty stream that is indistinguishable from an unknown id. SPEC §16.7.
+        var reader = FindEventReader(sessionId);
+        if (reader is null)
         {
             yield break;
         }
 
-        await foreach (var runtimeEvent in session.Events.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var runtimeEvent in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
             yield return runtimeEvent;
         }
@@ -360,22 +360,34 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
     public async Task StopSessionAsync(string sessionId, CancellationToken cancellationToken)
     {
         PiSession? session;
-        Task? finishedCleanup;
+        FinishedSession? finished;
         lock (_gate)
         {
             _sessions.Remove(sessionId, out session);
-            _finishedSessions.Remove(sessionId, out finishedCleanup);
+            _finishedSessions.Remove(sessionId, out finished);
         }
 
         if (session is not null)
         {
             await StopProcessAsync(session, graceful: true, cancellationToken).ConfigureAwait(false);
+
+            // Keep the completed session in the bounded finished history so a late status or event subscription
+            // still observes the id and its buffered event tail after an explicit stop.
+            lock (_gate)
+            {
+                RememberFinishedLocked(session.Id, session.CleanupTask, session.Events);
+            }
         }
-        else if (finishedCleanup is not null)
+        else if (finished is not null)
         {
             // An exit already started the same cleanup. Await it so a stop still means the resources are released,
-            // rather than returning as soon as the status table no longer has the id.
-            await finishedCleanup.ConfigureAwait(false);
+            // rather than returning as soon as the status table no longer has the id. Re-remember the completed
+            // session so a second stop does not turn a known id back into an unknown one.
+            await finished.Cleanup.ConfigureAwait(false);
+            lock (_gate)
+            {
+                RememberFinishedLocked(sessionId, finished.Cleanup, finished.Events);
+            }
         }
     }
 
@@ -388,6 +400,21 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         lock (_gate)
         {
             return _sessions.GetValueOrDefault(sessionId);
+        }
+    }
+
+    private ChannelReader<RuntimeEvent>? FindEventReader(string sessionId)
+    {
+        lock (_gate)
+        {
+            if (_sessions.TryGetValue(sessionId, out var session))
+            {
+                return session.Events.Reader;
+            }
+
+            return _finishedSessions.TryGetValue(sessionId, out var finished)
+                ? finished.Events.Reader
+                : null;
         }
     }
 
@@ -712,14 +739,32 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
     private async Task PumpStdoutAsync(PiSession session)
     {
+        Exception? failure = null;
         try
         {
             var process = session.Process
                 ?? throw new IOException("The Pi process is not attached to the session.");
-            var reader = new PiRpcJsonLineReader(process.StandardOutput.BaseStream);
+            var reader = new PiRpcJsonLineReader(process.StandardOutput.BaseStream, _options.MaxRecordBytes);
             while (true)
             {
-                var line = await reader.ReadLineAsync(session.Lifetime.Token).ConfigureAwait(false);
+                string? line;
+                try
+                {
+                    line = await reader.ReadLineAsync(session.Lifetime.Token).ConfigureAwait(false);
+                }
+                catch (PiRpcRecordTooLargeException exception)
+                {
+                    // The reader resynchronized past the record's LF. Dropping one record is survivable; killing the
+                    // session because a tool produced a large payload is not. SPEC §16.7.
+                    _logger.LogWarning(
+                        exception,
+                        "Dropped a Pi RPC record of {RecordBytes} bytes for session {SessionId}; the configured bound is {MaxRecordBytes} bytes.",
+                        exception.RecordBytes,
+                        session.Id,
+                        exception.MaxRecordBytes);
+                    continue;
+                }
+
                 if (line is null)
                 {
                     break;
@@ -734,14 +779,20 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
         catch (Exception exception)
         {
+            failure = exception;
             _logger.LogWarning(exception, "The Pi RPC output stream ended unexpectedly.");
-            session.FailPending(exception.Message);
         }
-        finally
+
+        // The stdout pump is the adapter's only ear. If it ends while the session is still live, the session is dead
+        // even though the child may still be running: later commands would only time out. End it through the same
+        // reap path as a process exit, but off this pump's stack because cleanup waits for the pumps to finish.
+        if (!session.HasFinished && !session.Lifetime.IsCancellationRequested)
         {
-            session.FailPending("The Pi RPC output stream ended.");
-            session.Events.Writer.TryComplete();
+            _ = Task.Run(() => ReapFailedSessionAsync(session, failure));
         }
+
+        session.FailPending(failure?.Message ?? "The Pi RPC output stream ended.");
+        session.Events.Writer.TryComplete();
     }
 
     private async Task PumpStderrAsync(PiSession session)
@@ -804,8 +855,10 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
         catch (JsonException exception)
         {
-            _logger.LogWarning(exception, "Pi sent a record that is not valid RPC JSON.");
-            session.FailPending($"Malformed Pi RPC record: {exception.Message}");
+            // A malformed record means the adapter can no longer trust the framing of this stream. End the session
+            // through the pump's failure path rather than leaving it live but deaf. SPEC §16.7.
+            _logger.LogWarning(exception, "Pi sent a record that is not valid RPC JSON; ending the session.");
+            throw new InvalidDataException("Pi sent a record that is not valid RPC JSON.", exception);
         }
     }
 
@@ -887,21 +940,42 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
 
         session.MarkFinished();
-        _ = ReapExitedSessionAsync(session);
+        _ = ReapExitedSessionAsync(session, "The Pi process exited.");
     }
 
-    private async Task ReapExitedSessionAsync(PiSession session)
+    private async Task ReapFailedSessionAsync(PiSession session, Exception? failure)
+    {
+        if (!session.TryBeginExit())
+        {
+            return;
+        }
+
+        session.MarkFinished();
+        if (session.Process is { } process)
+        {
+            // Nothing drains the child's stdout any more, so leaving it alive only strands the process tree.
+            KillProcessTree(process);
+        }
+
+        var reason = failure is null
+            ? "The Pi RPC output stream ended."
+            : $"The Pi RPC output stream failed: {failure.Message}";
+        await ReapExitedSessionAsync(session, reason).ConfigureAwait(false);
+    }
+
+    private async Task ReapExitedSessionAsync(PiSession session, string reason)
     {
         // The exit handler is the only path that sees a process leave on its own. Move the session out of the live table
-        // immediately, keep its cleanup task for a late StopSession, and retain only a bounded history of ids. A
-        // process handle is disposed by the cleanup, so neither the table nor the handle grows with each exit.
-        var cleanup = session.RunCleanupAsync(() => CleanupSessionAsync(session, "The Pi process exited."));
+        // immediately, keep its cleanup task and event channel for a late stop or event subscription, and retain only a
+        // bounded history of ids. A process handle is disposed by the cleanup, so neither the table nor the handle grows
+        // with each exit.
+        var cleanup = session.RunCleanupAsync(() => CleanupSessionAsync(session, reason));
         lock (_gate)
         {
             if (_sessions.TryGetValue(session.Id, out var current) && ReferenceEquals(current, session))
             {
                 _sessions.Remove(session.Id);
-                RememberFinishedLocked(session.Id, cleanup);
+                RememberFinishedLocked(session.Id, cleanup, session.Events);
             }
         }
 
@@ -927,13 +1001,14 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         session.DisposeResources();
     }
 
-    private void RememberFinishedLocked(string sessionId, Task cleanup)
+    private void RememberFinishedLocked(string sessionId, Task cleanup, Channel<RuntimeEvent> events)
     {
-        _finishedSessions[sessionId] = cleanup;
-        _finishedOrder.Enqueue(sessionId);
-        while (_finishedSessions.Count > MaxFinishedSessions && _finishedOrder.TryDequeue(out var oldest))
+        _finishedSessions[sessionId] = new FinishedSession(cleanup, events);
+        while (_finishedSessions.Count > MaxFinishedSessions)
         {
-            _finishedSessions.Remove(oldest);
+            // The dictionary is the only history structure, so there is no parallel queue to leak. With at most 65
+            // entries, taking the first key is cheaper than maintaining a second ordering structure.
+            _finishedSessions.Remove(_finishedSessions.Keys.First());
         }
     }
 
@@ -957,15 +1032,31 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
     private async Task KillAndWaitAsync(Process process, CancellationToken cancellationToken)
     {
+        var processId = ProcessIdOrNull(process);
         KillProcessTree(process);
 
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         wait.CancelAfter(_options.ShutdownGrace);
         if (!await WaitForExitAsync(process, wait.Token).ConfigureAwait(false))
         {
+            // The pid is recoverable state for an operator; the workspace path is not logged.
             _logger.LogWarning(
-                "The Pi process did not exit within {ShutdownGrace} after Kill; continuing cleanup rather than waiting forever.",
+                "The Pi process {PiProcessId} did not exit within {ShutdownGrace} after Kill; continuing cleanup rather than waiting forever.",
+                processId,
                 _options.ShutdownGrace);
+        }
+    }
+
+    private static int? ProcessIdOrNull(Process process)
+    {
+        try
+        {
+            return process.Id;
+        }
+        catch (Exception exception)
+            when (exception is InvalidOperationException or NotSupportedException or ObjectDisposedException)
+        {
+            return null;
         }
     }
 
@@ -995,6 +1086,10 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             {
                 Directory.Delete(directory, recursive: true);
             }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // The reap cleanup and an explicit stop can delete the same directory; the loser sees it already gone.
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -1049,6 +1144,8 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
         return value.GetBoolean();
     }
+
+    private sealed record FinishedSession(Task Cleanup, Channel<RuntimeEvent> Events);
 
     private sealed record PiRpcResponse(bool Success, string? Command, JsonElement Data, string? Error);
 
@@ -1110,6 +1207,17 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
 
         public Task WaitForPumpsAsync() => Task.WhenAll(_stdoutPump, _stderrPump);
+
+        public Task CleanupTask
+        {
+            get
+            {
+                lock (_cleanupGate)
+                {
+                    return _cleanup ?? Task.CompletedTask;
+                }
+            }
+        }
 
         public Task RunCleanupAsync(Func<Task> cleanup)
         {

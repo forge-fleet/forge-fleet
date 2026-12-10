@@ -22,7 +22,9 @@ internal sealed class FakePiExecutable : IDisposable
         bool exitAfterGetState = false,
         bool exitWithoutAnswering = false,
         bool wrongGetStateId = false,
-        bool getStateWithoutState = false)
+        bool getStateWithoutState = false,
+        bool malformedOnSteer = false,
+        bool oversizedOnSteer = false)
     {
         _root = Path.Combine(Path.GetTempPath(), $"forge-fleet-fake-pi-{Guid.NewGuid():N}");
         _observationDirectory = Path.Combine(_root, "observation");
@@ -84,10 +86,17 @@ internal sealed class FakePiExecutable : IDisposable
                   printf '{"type":"agent_start"}\n'
                   ;;
                 steer)
-                  case "$line" in
-                    *HANDLED*) respond '{"disposition":"handled"}' ;;
-                    *) respond '{"disposition":"queued"}' ;;
-                  esac
+                  if [ "{{(malformedOnSteer ? "1" : "0")}}" = "1" ]; then
+                    printf 'this is not RPC JSON\n'
+                  elif [ "{{(oversizedOnSteer ? "1" : "0")}}" = "1" ]; then
+                    printf '%s\n' "{{new string('a', 4096)}}"
+                    respond '{"disposition":"queued"}'
+                  else
+                    case "$line" in
+                      *HANDLED*) respond '{"disposition":"handled"}' ;;
+                      *) respond '{"disposition":"queued"}' ;;
+                    esac
+                  fi
                   ;;
                 abort)
                   respond '{}'

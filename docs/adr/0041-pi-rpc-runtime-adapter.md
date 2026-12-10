@@ -35,7 +35,7 @@ before the host starts. `Fake` remains the local-development default, but a host
 downgraded to the fake: that would report a runtime contract while running no engine. `Program` asks the catalog for
 the selected implementation type; it has no adapter-specific branch, so adding an engine is one descriptor plus its
 `IAgentRuntime`, not another composition edit. The protocol settings are `WorkspacePath`, `GatewayBaseUrl`, `Provider`,
-`Model`, `Executable`, `StartTimeout`, `CommandTimeout`, and `ShutdownGrace`; the image's provider id is the default and
+`Model`, `Executable`, `StartTimeout`, `CommandTimeout`, `ShutdownGrace`, and `MaxRecordBytes`; the image's provider id is the default and
 the model is explicit because the Gateway exposes no catalogue. A command timeout is separate from a start timeout
 because a slow command may already have reached Pi, so its result is reported as indeterminate rather than refused.
 
@@ -80,16 +80,24 @@ is not queued and is reported as a failure, because claiming otherwise would be 
 unknown state rather than an idle run. Once the process has exited it reports `Finished` with `SessionKnown=true`, and
 an id the adapter never held reports `SessionKnown=false`, so a typo and a finished session are not the same answer.
 Pi records are relayed as `RuntimeEventSource.Agent`, never re-labelled as Supervisor observations. The relay is bounded:
-once 1024 records are buffered the oldest is dropped and the drop is counted and logged. No production consumer reads
-the relay yet, so the alternative — unbounded buffering — would grow on the hot stream; wiring it into the durable event
-log is a separate change.
+once 1024 records are buffered the oldest is dropped and the drop is counted and logged. The channel is kept for the
+bounded finished-session history too, so a consumer that subscribes after an explicit stop or an exit drains the same
+buffered tail instead of seeing an empty stream that is indistinguishable from an unknown id. No production consumer
+reads the relay yet, so the alternative — unbounded buffering — would grow on the hot stream; wiring it into the durable
+event log is a separate change. Each record is also bounded: `MaxRecordBytes` defaults to 16 MiB, and a record over it
+is discarded through its LF with a warning rather than ending the session. Pi 1.8.0 truncates ordinary tool output to
+50 KB, but inline image blocks and extension payloads are not covered by that limit, so the bound is a memory guard an
+operator can raise, not a claim about Pi's protocol.
 
 An exit is also a lifecycle event for the adapter: the session leaves the live table, the process handle is disposed
 after the pumps end, the token-bearing directory is removed, pending replies fail, and the event channel completes. A
-bounded history of finished ids lets a late status still say `Finished` rather than `unknown`, while neither the table
-nor the process handles grow with each exit. `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then kills the
-tree. The scripted Pi records whether it exited on stdin close before a kill, so the graceful path is observed rather
-than inferred. An exit is an adapter-session fact, not a run-completion command: the platform's reconciler owns ending a
+bounded history of finished ids lets a late status still say `Finished` rather than `unknown` and keeps the event tail
+reachable, while neither the table nor the process handles grow with each exit. A stdout pump that ends while the
+session is still live is treated the same way as an exit: the adapter kills the process tree, runs the same cleanup,
+and records a finished session, because a session whose only input stream is gone would otherwise look `Running` while
+every later command merely times out. `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then kills the tree. The
+scripted Pi records whether it exited on stdin close before a kill, so the graceful path is observed rather than
+inferred. An exit is an adapter-session fact, not a run-completion command: the platform's reconciler owns ending a
 run that has left `Starting`, and the adapter does not invent a run transition from a child process leaving. A command
 addressed to the finished session is refused, and a `RequestStatus` for an unknown id is a refusal rather than an
 "applied" observation of nothing.
@@ -118,23 +126,27 @@ path can observe a half-attached session.
 
 A generic line reader is not correct for Pi's JSONL protocol: U+2028 and U+2029 are valid inside JSON strings and a
 record may arrive across reads. `PiRpcJsonLineReader` splits only on LF, strips an optional preceding CR, and reassembles
-records across arbitrary reads. A malformed record ends the pending requests rather than being ignored as a partial
-command.
+records across arbitrary reads. A malformed record ends the session rather than being ignored as a partial command. A
+record over the configurable bound is discarded through its LF and the pump continues at the next record, so one large
+tool or image payload does not turn into a dead relay. The reader stops accumulating at the bound and discards the
+rest of that record.
 
 `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then calls `Process.Kill(entireProcessTree: true)` if the
-process is still alive. The post-kill wait has its own ceiling, so a stuck process cannot hold the stop forever. It
-waits for the stdout and stderr pumps, removes the agent directory, and disposes the process. The stop test gives the
-scripted Pi a grandchild and observes that it is gone, so a clean parent exit cannot stand in for a reaped tree; a
-second test observes the graceful marker Pi writes only when stdin close was enough.
+process is still alive. The post-kill wait has its own ceiling, and a kill that does not take logs the pid so an
+operator can find the orphan; a stuck process cannot hold the stop forever. It waits for the stdout and stderr pumps,
+removes the agent directory, and disposes the process. The stop test gives the scripted Pi a grandchild and observes
+that it is gone, so a clean parent exit cannot stand in for a reaped tree; a second test observes the graceful marker
+Pi writes only when stdin close was enough, with a grace long enough not to depend on runner scheduling.
 
 ### What this is not
 
 - **Not a real-provider proof.** The protocol is tested against a scripted executable; the opt-in test runs real Pi
   1.8.0 through a one-completion OpenAI-compatible stub ([`stub-openai-gateway.py`](../../scripts/ci/stub-openai-gateway.py))
   in the nightly/manual [Real Pi smoke](../../.github/workflows/real-pi-smoke.yml) job. That proves the adapter's
-  `models.json` shape, the `/v1/chat/completions` request, and an `agent_end`, with no provider key. It does not prove
-  provider streaming, steering during a tool call, or usage accounting against the real LLM Gateway; those stay
-  follow-ups.
+  `models.json` shape, the `/v1/chat/completions` request, the assistant text, and an `agent_end`, with no provider key.
+  The stub rejects a wrong path, a missing or wrong attempt token, and an unparsable body, and the job asserts that a
+  completion was actually served. It does not prove provider streaming, steering during a tool call, or usage
+  accounting against the real LLM Gateway; those stay follow-ups.
 - **Not a Copilot adapter.** ADR-0006 remains open.
 - **Not image wiring.** `images/agent-pi-dotnet` still does not start this Supervisor; the adapter is composed by the
   Supervisor host, and a Job-side composition is a separate change.
@@ -170,10 +182,16 @@ second test observes the graceful marker Pi writes only when stdin close was eno
 - `Stop_RemovesTheTokenBearingDirectory_AndKillsTheProcessTree` reads the grandchild pid and polls until it disappears;
   `Stop_ClosesStdinAndLetsPiExitGracefullyBeforeKillingIt` observes Pi's graceful marker.
 - `GetStatus_ReportsFinishedInsteadOfThrowing_AfterPiExits`, `GetStatus_DistinguishesAnUnknownSessionFromAFinishedOne`,
-  and `Events_AreRelayedAsAgentSourcedPiEvents` cover the status and event paths.
-- `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, CRLF stripping, and an oversized record;
-  `SupervisorRuntimeOptionsTests` covers the section, the default, and the unknown-adapter refusal.
+  `Events_AreRelayedAsAgentSourcedPiEvents`, `Events_AfterTheSessionExits_ReturnTheBufferedTail`, and
+  `Events_AfterAnExplicitStop_ReturnTheBufferedTail` cover the status and event paths.
+- `AProtocolFailure_EndsTheSessionAsFinished_AndKillsTheProcessTree` emits a malformed record mid-session and observes
+  the adapter reap it rather than leaving a live-looking session; `ARecordOverTheConfiguredBound_IsDropped_AndTheSessionStaysLive`
+  proves one oversized record is dropped and the next command still succeeds.
+- `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, CRLF stripping, and an oversized record
+  that is skipped before the next record is read; `SupervisorRuntimeOptionsTests` covers the section, the defaults,
+  and the unknown-adapter refusal.
 - The opt-in `RealPi_CompletesAPromptThroughTheGateway_WhenTheOptInIsSet` is skipped unless `FORGEFLEET_REAL_PI=1` and
   the Gateway endpoint, model, and attempt token are supplied. A local run on 2026-12-10 with Pi 1.8.0 and
-  `scripts/ci/stub-openai-gateway.py` passed in 218 ms; the stub observed `POST /v1/chat/completions` with the
-  configured model. The same command runs in `.github/workflows/real-pi-smoke.yml`.
+  `scripts/ci/stub-openai-gateway.py` passed in 299 ms; the strict stub observed `POST /v1/chat/completions` with the
+  configured model and a valid attempt token, and served one completion. The same command runs in
+  `.github/workflows/real-pi-smoke.yml`.

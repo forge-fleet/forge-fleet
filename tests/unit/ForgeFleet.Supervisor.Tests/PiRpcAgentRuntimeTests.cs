@@ -342,7 +342,9 @@ public sealed class PiRpcAgentRuntimeTests
         Assert.NotNull(status);
         Assert.Equal(AgentRunState.Finished, status.State);
         Assert.True(status.SessionKnown);
-        Assert.False(Directory.Exists(pi.AgentDirectory()), "A PI exit left the token-bearing directory behind.");
+        Assert.True(
+            await WaitForDirectoryToDisappear(pi.AgentDirectory()),
+            "A PI exit left the token-bearing directory behind.");
     }
 
     [Fact]
@@ -363,13 +365,114 @@ public sealed class PiRpcAgentRuntimeTests
     public async Task Stop_ClosesStdinAndLetsPiExitGracefullyBeforeKillingIt()
     {
         using var pi = new FakePiExecutable();
-        var runtime = CreateRuntime(Options(pi));
+        var options = Options(pi);
+        // This test is about behaviour, not timing: the 150 ms used by the kill-path test is a coin-flip on a
+        // loaded runner for a child that has to notice EOF, write a marker, and exit.
+        options.ShutdownGrace = TimeSpan.FromSeconds(5);
+        var runtime = CreateRuntime(options);
         var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
 
         await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
 
         Assert.True(pi.ExitedGracefully(), "The adapter had to kill a Pi that would have exited on stdin close.");
         Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public async Task ARecordOverTheConfiguredBound_IsDropped_AndTheSessionStaysLive()
+    {
+        using var pi = new FakePiExecutable(oversizedOnSteer: true);
+        var options = Options(pi);
+        options.MaxRecordBytes = 1024;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        try
+        {
+            var steer = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("continue", DeliveryMode.Enqueue, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Applied, steer.Status);
+            var status = await runtime.GetStatusAsync(session.SessionId, CancellationToken.None);
+            Assert.Equal(AgentRunState.Running, status.State);
+            Assert.True(status.SessionKnown);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task AProtocolFailure_EndsTheSessionAsFinished_AndKillsTheProcessTree()
+    {
+        using var pi = new FakePiExecutable(spawnGrandchild: true, malformedOnSteer: true);
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+        var grandchild = pi.GrandchildProcessId();
+
+        await runtime.SteerAsync(
+            session.SessionId,
+            new AgentInstruction("break the stream", DeliveryMode.Enqueue, "operator"),
+            CancellationToken.None);
+
+        var status = await WaitForFinishedAsync(runtime, session.SessionId);
+
+        Assert.Equal(AgentRunState.Finished, status.State);
+        Assert.True(status.SessionKnown);
+        Assert.True(
+            await WaitForProcessToDisappear(grandchild),
+            "A dead stdout pump left the process tree running.");
+        Assert.True(
+            await WaitForDirectoryToDisappear(pi.AgentDirectory()),
+            "A dead stdout pump left the token-bearing directory behind.");
+    }
+
+    [Fact]
+    public async Task Events_AfterTheSessionExits_ReturnTheBufferedTail()
+    {
+        using var pi = new FakePiExecutable(exitAfterGetState: true);
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(
+            AgentTaskFor(pi.Workspace, instruction: "do the work"),
+            CancellationToken.None);
+
+        await WaitForFinishedAsync(runtime, session.SessionId);
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var types = new List<string>();
+        await foreach (var runtimeEvent in runtime.EventsAsync(session.SessionId, cancellation.Token))
+        {
+            types.Add(runtimeEvent.Type);
+        }
+
+        Assert.Contains("agent_start", types);
+    }
+
+    [Fact]
+    public async Task Events_AfterAnExplicitStop_ReturnTheBufferedTail()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(
+            AgentTaskFor(pi.Workspace, instruction: "do the work"),
+            CancellationToken.None);
+
+        await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var types = new List<string>();
+        await foreach (var runtimeEvent in runtime.EventsAsync(session.SessionId, cancellation.Token))
+        {
+            types.Add(runtimeEvent.Type);
+        }
+
+        Assert.Contains("agent_start", types);
+        var status = await runtime.GetStatusAsync(session.SessionId, CancellationToken.None);
+        Assert.Equal(AgentRunState.Finished, status.State);
+        Assert.True(status.SessionKnown);
     }
 
     [Fact]
@@ -463,13 +566,15 @@ public sealed class PiRpcAgentRuntimeTests
         }, CancellationToken.None);
 
         var sawEnd = false;
+        var assistantText = string.Empty;
         try
         {
             using var wait = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             await foreach (var runtimeEvent in runtime.EventsAsync(session.SessionId, wait.Token))
             {
-                if (runtimeEvent.Type is "agent_end" or "agent_settled")
+                if (runtimeEvent.Type == "agent_end")
                 {
+                    assistantText = AssistantText(runtimeEvent.Payload ?? string.Empty);
                     sawEnd = true;
                     break;
                 }
@@ -489,6 +594,44 @@ public sealed class PiRpcAgentRuntimeTests
         }
 
         Assert.True(sawEnd, "Pi did not finish a turn through the Gateway.");
+        Assert.Contains("OK", assistantText, StringComparison.Ordinal);
+    }
+
+    private static string AssistantText(string payload)
+    {
+        using var document = JsonDocument.Parse(payload);
+        if (!document.RootElement.TryGetProperty("messages", out var messages)
+            || messages.ValueKind != JsonValueKind.Array)
+        {
+            return string.Empty;
+        }
+
+        var texts = new List<string>();
+        foreach (var message in messages.EnumerateArray())
+        {
+            if (message.ValueKind != JsonValueKind.Object
+                || !message.TryGetProperty("role", out var role)
+                || role.GetString() != "assistant"
+                || !message.TryGetProperty("content", out var content)
+                || content.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var part in content.EnumerateArray())
+            {
+                if (part.ValueKind == JsonValueKind.Object
+                    && part.TryGetProperty("type", out var type)
+                    && type.GetString() == "text"
+                    && part.TryGetProperty("text", out var text)
+                    && text.ValueKind == JsonValueKind.String)
+                {
+                    texts.Add(text.GetString()!);
+                }
+            }
+        }
+
+        return string.Join('\n', texts);
     }
 
     private static string RequiredEnvironment(string name) =>
@@ -528,6 +671,39 @@ public sealed class PiRpcAgentRuntimeTests
         };
 
     private static bool IsProcessAlive(int processId) => Directory.Exists($"/proc/{processId}");
+
+    private static async Task<RuntimeStatus> WaitForFinishedAsync(PiRpcAgentRuntime runtime, string sessionId)
+    {
+        RuntimeStatus? status = null;
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            status = await runtime.GetStatusAsync(sessionId, CancellationToken.None);
+            if (status.State == AgentRunState.Finished && status.SessionKnown)
+            {
+                return status;
+            }
+
+            await Task.Delay(50, CancellationToken.None);
+        }
+
+        Assert.NotNull(status);
+        return status;
+    }
+
+    private static async Task<bool> WaitForDirectoryToDisappear(string path)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (!Directory.Exists(path))
+            {
+                return true;
+            }
+
+            await Task.Delay(50, CancellationToken.None);
+        }
+
+        return false;
+    }
 
     private static async Task<bool> WaitForProcessToDisappear(int processId)
     {

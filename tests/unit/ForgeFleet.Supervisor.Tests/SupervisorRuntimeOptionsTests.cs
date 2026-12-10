@@ -27,6 +27,7 @@ public sealed class SupervisorRuntimeOptionsTests
         Assert.Equal(TimeSpan.FromSeconds(30), options.StartTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), options.CommandTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), options.ShutdownGrace);
+        Assert.Equal(PiRpcJsonLineReader.DefaultMaxRecordBytes, options.MaxRecordBytes);
     }
 
     [Fact]
@@ -40,7 +41,8 @@ public sealed class SupervisorRuntimeOptionsTests
             ("Supervisor:Runtime:Model", "the-model"),
             ("Supervisor:Runtime:StartTimeout", "00:00:09"),
             ("Supervisor:Runtime:CommandTimeout", "00:00:07"),
-            ("Supervisor:Runtime:ShutdownGrace", "00:00:03"));
+            ("Supervisor:Runtime:ShutdownGrace", "00:00:03"),
+            ("Supervisor:Runtime:MaxRecordBytes", "1048576"));
 
         var options = SupervisorRuntimeOptions.Bind(configuration);
 
@@ -52,6 +54,7 @@ public sealed class SupervisorRuntimeOptionsTests
         Assert.Equal(TimeSpan.FromSeconds(9), options.StartTimeout);
         Assert.Equal(TimeSpan.FromSeconds(7), options.CommandTimeout);
         Assert.Equal(TimeSpan.FromSeconds(3), options.ShutdownGrace);
+        Assert.Equal(1048576, options.MaxRecordBytes);
     }
 
     [Fact]

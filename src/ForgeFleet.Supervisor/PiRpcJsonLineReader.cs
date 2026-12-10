@@ -8,8 +8,15 @@ namespace ForgeFleet.Supervisor;
 /// A generic line reader is not sufficient because it may split on U+2028 and U+2029, which are valid inside a JSON
 /// string, and because a record can arrive across more than one read. SPEC §16.7.
 /// </summary>
-public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = 1024 * 1024)
+public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = PiRpcJsonLineReader.DefaultMaxRecordBytes)
 {
+    /// <summary>
+    /// Pi 1.8.0 truncates ordinary tool output to 50 KB, but inline image blocks and extension payloads are not
+    /// covered by that limit. The bound is a memory guard, not a protocol ceiling: an operator can raise it, and one
+    /// oversized record is dropped rather than ending the session.
+    /// </summary>
+    public const int DefaultMaxRecordBytes = 16 * 1024 * 1024;
+
     private readonly int _maxRecordBytes = maxRecordBytes > 0
         ? maxRecordBytes
         : throw new ArgumentOutOfRangeException(nameof(maxRecordBytes), "A record bound must be positive.");
@@ -21,11 +28,18 @@ public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = 1024
     /// Reads one UTF-8 record, or <see langword="null"/> at end of stream. Blank records are skipped because LF is
     /// the only framing boundary and a trailing LF is not a record.
     /// </summary>
+    /// <remarks>
+    /// A record over the bound is consumed through its LF before <see cref="PiRpcRecordTooLargeException"/> is
+    /// thrown, so the next call resumes at a record boundary and the caller can drop one record without losing the
+    /// stream. An unterminated oversize record is discarded to end of stream.
+    /// </remarks>
     public async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken = default)
     {
         while (true)
         {
             var record = new ArrayBufferWriter<byte>();
+            long recordBytes = 0;
+            var oversize = false;
             var sawBytes = false;
 
             while (true)
@@ -48,16 +62,35 @@ public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = 1024
 
                 sawBytes = true;
                 var newline = Array.IndexOf(_buffer, (byte)'\n', _position, _length - _position);
+                var end = newline < 0 ? _length : newline;
+                var segment = _buffer.AsSpan(_position, end - _position);
+                recordBytes += segment.Length;
+
+                // Stop accumulating as soon as the bound is crossed, and keep discarding until the LF. The bound is
+                // about memory, not about refusing the stream: the pump logs and skips this one record.
+                if (!oversize && recordBytes > _maxRecordBytes)
+                {
+                    oversize = true;
+                }
+
+                if (!oversize)
+                {
+                    record.Write(segment);
+                }
+
                 if (newline < 0)
                 {
-                    Append(record, _buffer.AsSpan(_position, _length - _position));
                     _position = _length;
                     continue;
                 }
 
-                Append(record, _buffer.AsSpan(_position, newline - _position));
                 _position = newline + 1;
                 break;
+            }
+
+            if (oversize)
+            {
+                throw new PiRpcRecordTooLargeException(recordBytes, _maxRecordBytes);
             }
 
             var bytes = record.WrittenSpan;
@@ -72,17 +105,19 @@ public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = 1024
             }
         }
     }
+}
 
-    private void Append(ArrayBufferWriter<byte> record, ReadOnlySpan<byte> bytes)
-    {
-        // The read loop has no other ceiling: a child that never sends LF would otherwise make the adapter allocate
-        // until the process dies. Refuse the record instead; the pump turns this into an ended stream. SPEC §16.7.
-        if (bytes.Length > _maxRecordBytes - record.WrittenCount)
-        {
-            throw new InvalidDataException(
-                $"A Pi RPC record exceeded the {_maxRecordBytes}-byte bound before its LF.");
-        }
+/// <summary>
+/// One Pi RPC record exceeded <see cref="MaxRecordBytes"/>. The reader has already resynchronized past the record's
+/// LF, so the pump can continue with the next record. SPEC §16.7.
+/// </summary>
+public sealed class PiRpcRecordTooLargeException(long recordBytes, int maxRecordBytes)
+    : IOException(
+        $"A Pi RPC record exceeded the {maxRecordBytes}-byte bound; {recordBytes} bytes were discarded through its LF.")
+{
+    /// <summary>The number of bytes read for the discarded record.</summary>
+    public long RecordBytes { get; } = recordBytes;
 
-        record.Write(bytes);
-    }
+    /// <summary>The configured bound that was exceeded.</summary>
+    public int MaxRecordBytes { get; } = maxRecordBytes;
 }

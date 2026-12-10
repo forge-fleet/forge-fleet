@@ -57,15 +57,44 @@ jobs:
           FORGEFLEET_PI_MODEL: test-model
           FORGEFLEET_PI_ATTEMPT_TOKEN: stub-token
         run: |
-          python3 scripts/ci/stub-openai-gateway.py 8099 &
+          set -euo pipefail
+          stub_log="$RUNNER_TEMP/stub-openai-gateway.log"
+          python3 scripts/ci/stub-openai-gateway.py 8099 >"$stub_log" 2>&1 &
           stub_pid=$!
-          trap 'kill "$stub_pid" 2>/dev/null || true' EXIT
+          cleanup() {
+            status=$?
+            kill "$stub_pid" 2>/dev/null || true
+            wait "$stub_pid" 2>/dev/null || true
+            if [ "$status" -ne 0 ]; then
+              cat "$stub_log"
+            fi
+          }
+          trap cleanup EXIT
+
+          ready=0
           for _ in $(seq 1 50); do
             if curl -fsS http://127.0.0.1:8099/v1/models >/dev/null; then
+              ready=1
               break
             fi
             sleep 0.1
           done
+          if [ "$ready" -ne 1 ]; then
+            cat "$stub_log"
+            echo "stub gateway did not start" >&2
+            exit 1
+          fi
+
           dotnet test tests/unit/ForgeFleet.Supervisor.Tests \
             --filter "FullyQualifiedName~RealPi" \
             --logger "console;verbosity=normal"
+
+          # `agent_end` is also emitted for a failed completion, so the stub's own count is the assertion that
+          # the adapter's models.json reached POST /v1/chat/completions with the attempt token.
+          stats=$(curl -fsS http://127.0.0.1:8099/__stats)
+          echo "stub stats: $stats"
+          if ! python3 -c 'import json,sys; s=json.loads(sys.argv[1]); sys.exit(0 if s.get("completions", 0) > 0 else 1)' "$stats"; then
+            cat "$stub_log"
+            echo "stub gateway served no completion" >&2
+            exit 1
+          fi
