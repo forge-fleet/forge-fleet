@@ -256,6 +256,39 @@ After changing the model:
 dotnet ef migrations add <Name> --project src/ForgeFleet.ControlPlane   --output-dir Persistence/Migrations
 ```
 
+### Binding legacy runs to revisions
+
+`20261210000644_BindAgentRunToTaskRevision` refuses to run when a legacy `agent_runs` row cannot be
+bound to exactly one task revision instead of deleting the row or guessing:
+
+- `TaskId` is not a positive minted key, the task does not exist, or the task belongs to another project.
+  The migration reports how many rows are affected and writes nothing.
+- More than one legacy run resolves to the same `(TaskId, RequirementsRevision)` at its claim time
+  (`StartedAt`, or `CreatedAt` when it never started). The new rule is one run per revision, so the
+  migration refuses rather than pairing a run with a revision it did not execute or letting the unique
+  index fail after the backfill.
+
+Inspect the rows before changing anything:
+
+```sql
+SELECT r."RunId", r."ProjectId", r."TaskId", r."CreatedAt", r."StartedAt"
+FROM control_plane.agent_runs r
+WHERE r."TaskId" !~ '^[1-9][0-9]*$'
+   OR NOT EXISTS (
+       SELECT 1
+       FROM control_plane.tasks t
+       JOIN control_plane.task_revisions tr ON tr."TaskId" = t."TaskId"
+       WHERE t."TaskId" = CASE WHEN r."TaskId" ~ '^[1-9][0-9]*$' THEN r."TaskId"::bigint END
+         AND t."ProjectId" = r."ProjectId");
+```
+
+For rows whose task is missing or in the wrong project, restore the task and its first revision under
+the run's project, or export the run history and remove those rows from the Control Plane. For duplicate
+bindings, reconcile the surplus runs deliberately: export anything you need to keep, then remove the
+extra run rows (their events and commands cascade) or reset a local database. Do not leave two runs
+claiming one revision, and do not merge their history. Then apply the migration again:
+`dotnet ef database update --project src/ForgeFleet.ControlPlane`.
+
 ## Build and test
 
 ```bash

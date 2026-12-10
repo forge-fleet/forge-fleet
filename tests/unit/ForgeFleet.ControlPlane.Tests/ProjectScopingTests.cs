@@ -130,6 +130,49 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task CreateWithAnotherProjectsTask_AndAFreshAttempt_Is404_AndWritesNothing()
+    {
+        // The attempt lookup is global, so a reused attempt returns before the task's project is checked.
+        // A fresh attempt and key reach that check: B naming A's task must get the same 404 as an unknown
+        // task, and no run or event may be written into either project. ADR-0030.
+        using var bootstrapA = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-a", scoping: ProjectScopingOptions.NoClaim);
+        using var bootstrapAClient = bootstrapA.CreateClient();
+        using var bootstrapB = new ControlPlaneFactory(
+            fixture.ConnectionString, subject: "owner-b", scoping: ProjectScopingOptions.NoClaim);
+        using var bootstrapBClient = bootstrapB.CreateClient();
+
+        var projectA = await CreateProjectAsync(bootstrapAClient);
+        var projectB = await CreateProjectAsync(bootstrapBClient);
+
+        using var ownerA = FactoryFor(projectA, "owner-a");
+        using var ownerB = FactoryFor(projectB, "owner-b");
+        using var clientB = ownerB.CreateClient();
+
+        var taskId = ownerA.SeedTask();
+        var attemptId = $"attempt-{Guid.NewGuid():n}";
+        var response = await PostRunAsync(clientB, attemptId, $"key-{Guid.NewGuid():n}", taskId);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("TaskNotFound", problem["reason"]?.GetValue<string>());
+
+        using (var scope = ownerA.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            Assert.Empty(await db.AgentRuns.Where(r => r.ProjectId == projectA).ToListAsync());
+            Assert.Empty(await db.AgentEvents.ToListAsync());
+        }
+
+        using (var scope = ownerB.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            Assert.Empty(await db.AgentRuns.Where(r => r.ProjectId == projectB).ToListAsync());
+        }
+    }
+
+    [Fact]
     public async Task SubmittingACommandToAnotherProjectsRun_Is404_AndWritesNothing()
     {
         // The write side is scoped like the read side: a Steer aimed at A's run from a token bound to B

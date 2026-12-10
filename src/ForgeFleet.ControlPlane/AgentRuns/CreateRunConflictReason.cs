@@ -1,9 +1,9 @@
 namespace ForgeFleet.ControlPlane.AgentRuns;
 
 /// <summary>
-/// Why a create conflicted with the run the attempt already has. Each value is an explicit refusal
-/// so a client is never left believing a second run exists when the attempt already had one.
-/// Maps to an <see cref="AgentRunErrorCode"/> on the wire. SPEC §12.3, §16.3.
+/// Why a create was refused. Each value is an explicit refusal so a client is never left believing a
+/// second run exists when the attempt already had one, or that a revision it named exists when it does
+/// not. Maps to an <see cref="AgentRunErrorCode"/> on the wire. SPEC §12.3, §16.3.
 /// </summary>
 public enum CreateRunConflictReason
 {
@@ -27,6 +27,13 @@ public enum CreateRunConflictReason
     /// silently do stale work, so the caller must create a run for the current revision. SPEC §11.1, §11.4.
     /// </summary>
     RequirementsRevisionSuperseded,
+
+    /// <summary>
+    /// The task has no such requirements revision — the caller named a future or otherwise unknown number.
+    /// This is not supersession: the task never had that revision, so the answer is <c>404</c> rather than
+    /// telling the caller a newer revision superseded it. SPEC §11.1, §12.3.
+    /// </summary>
+    RequirementsRevisionNotFound,
 
     /// <summary>
     /// The task revision already has a run. A revision is executed at most once, so a second attempt for

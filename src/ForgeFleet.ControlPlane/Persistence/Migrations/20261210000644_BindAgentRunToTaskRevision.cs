@@ -43,86 +43,122 @@ public partial class _20261210000644_BindAgentRunToTaskRevision : Migration
             nullable: true);
 
         // A legacy run named its task as text. Its task may now be a minted key, but a row whose TaskId is
-        // not a positive integer or has no task revision cannot be bound to the new composite foreign key.
-        // Refuse the migration with the offending count rather than deleting rows or inventing a revision.
+        // not a positive integer, has no task revision, or names another project's task cannot be bound to
+        // the new composite foreign key. Refuse the migration with the offending count rather than deleting
+        // rows, inventing a revision, or copying another project's instruction onto the run.
+        migrationBuilder.Sql(
+            """
+            DROP TABLE IF EXISTS _agent_run_revision_binding;
+
+            CREATE TEMP TABLE _agent_run_revision_binding (
+                "RunId" bigint PRIMARY KEY,
+                "TaskId" bigint NOT NULL,
+                "RequirementsRevision" bigint NOT NULL,
+                "RepositoryUrl" character varying(200) NOT NULL,
+                "Branch" character varying(200) NOT NULL,
+                "Instruction" text NOT NULL
+            ) ON COMMIT DROP;
+            """);
+
         migrationBuilder.Sql(
             """
             DO $$
             DECLARE
                 unmatchable bigint;
-                ambiguous bigint;
+                duplicate_bindings bigint;
             BEGIN
                 SELECT count(*) INTO unmatchable
                 FROM control_plane.agent_runs r
                 WHERE r."TaskId" !~ '^[1-9][0-9]*$'
                    OR NOT EXISTS (
                        SELECT 1
-                       FROM control_plane.task_revisions tr
-                       WHERE tr."TaskId" = CASE
+                       FROM control_plane.tasks t
+                       JOIN control_plane.task_revisions tr
+                         ON tr."TaskId" = t."TaskId"
+                       WHERE t."TaskId" = CASE
                            WHEN r."TaskId" ~ '^[1-9][0-9]*$' THEN r."TaskId"::bigint
                            ELSE NULL
-                       END);
+                       END
+                         AND t."ProjectId" = r."ProjectId");
 
                 IF unmatchable > 0 THEN
                     RAISE EXCEPTION
-                        'Cannot bind % agent_runs row(s): their TaskId is not a minted task with a requirements revision.',
+                        'Cannot bind % agent_runs row(s): their TaskId is not a minted task in the run''s project with a requirements revision.',
                         unmatchable;
                 END IF;
 
-                SELECT count(*) INTO ambiguous
+                -- The revision a run executed is the one current at its claim time: when the Worker claimed
+                -- it (StartedAt) or, for a run that never started, when it was created. A run that predates
+                -- every revision falls back to the earliest revision, because no revision existed when it
+                -- was claimed. The highest revision at or before the claim time is the current one, so a run
+                -- created after revision 2 gets revision 2, not revision 1 merely because it is the first run.
+                INSERT INTO _agent_run_revision_binding
+                    ("RunId", "TaskId", "RequirementsRevision", "RepositoryUrl", "Branch", "Instruction")
+                SELECT
+                    claimed."RunId",
+                    claimed."TaskId",
+                    rev."RequirementsRevision",
+                    rev."RepositoryUrl",
+                    rev."Branch",
+                    rev."Instruction"
                 FROM (
-                    SELECT r."TaskId"
+                    SELECT
+                        r."RunId",
+                        r."TaskId"::bigint AS "TaskId",
+                        COALESCE(r."StartedAt", r."CreatedAt") AS "ClaimedAt"
                     FROM control_plane.agent_runs r
-                    GROUP BY r."TaskId"
-                    HAVING count(*) > (
-                        SELECT count(*)
-                        FROM control_plane.task_revisions tr
-                        WHERE tr."TaskId" = r."TaskId"::bigint)
-                ) AS tasks_with_more_runs_than_revisions;
+                ) AS claimed
+                JOIN LATERAL (
+                    SELECT
+                        tr."RequirementsRevision",
+                        tr."RepositoryUrl",
+                        tr."Branch",
+                        tr."Instruction"
+                    FROM control_plane.task_revisions tr
+                    WHERE tr."TaskId" = claimed."TaskId"
+                    ORDER BY
+                        CASE WHEN tr."CreatedAt" <= claimed."ClaimedAt" THEN 0 ELSE 1 END,
+                        CASE WHEN tr."CreatedAt" <= claimed."ClaimedAt"
+                             THEN tr."RequirementsRevision" END DESC NULLS LAST,
+                        CASE WHEN tr."CreatedAt" > claimed."ClaimedAt"
+                             THEN tr."RequirementsRevision" END ASC NULLS LAST
+                    LIMIT 1
+                ) AS rev ON true;
 
-                IF ambiguous > 0 THEN
+                -- A legacy task could have more runs than revisions, or several retries claimed after the
+                -- same revision. The new rule binds a revision to at most one run, so that shape cannot be
+                -- represented without guessing. Refuse it with the count and the runbook rather than pairing
+                -- a run with a revision it did not execute or letting the unique index fail later.
+                SELECT count(*) INTO duplicate_bindings
+                FROM (
+                    SELECT 1
+                    FROM _agent_run_revision_binding
+                    GROUP BY "TaskId", "RequirementsRevision"
+                    HAVING count(*) > 1
+                ) AS duplicate_bindings;
+
+                IF duplicate_bindings > 0 THEN
                     RAISE EXCEPTION
-                        'Cannot bind % task(s): they have more agent_runs than requirements revisions, so a unique (TaskId, RequirementsRevision) binding cannot be inferred.',
-                        ambiguous;
+                        'Cannot bind % task revision(s): more than one legacy agent_runs row resolves to the same (TaskId, RequirementsRevision) at its claim time, so the new one-run-per-revision rule cannot be enforced. Reconcile the extra legacy runs before upgrading; see docs/dev-setup.md#binding-legacy-runs-to-revisions.',
+                        duplicate_bindings;
                 END IF;
             END $$;
             """);
 
-        // Pair a task's runs with its revisions in chronological order. A run created before revisions
-        // existed is bound to the earliest revision; the newest run gets the newest revision. The pairing is
-        // deterministic and never leaves a run on a revision another run already owns. SPEC §11.1.
+        // Copy the revision current at each run's claim time onto the run. The snapshot is what the
+        // inspection and lease surfaces return, so it must be the revision the run really executed rather
+        // than whichever row happened to share its ordinal. SPEC §11.1, §11.4.
         migrationBuilder.Sql(
             """
-            WITH ranked_runs AS (
-                SELECT
-                    r."RunId",
-                    r."TaskId"::bigint AS "TaskId",
-                    row_number() OVER (
-                        PARTITION BY r."TaskId"
-                        ORDER BY r."CreatedAt", r."RunId") AS ordinal
-                FROM control_plane.agent_runs r
-            ),
-            ranked_revisions AS (
-                SELECT
-                    tr."TaskId",
-                    tr."RequirementsRevision",
-                    tr."Instruction",
-                    tr."RepositoryUrl",
-                    tr."Branch",
-                    row_number() OVER (
-                        PARTITION BY tr."TaskId"
-                        ORDER BY tr."RequirementsRevision") AS ordinal
-                FROM control_plane.task_revisions tr
-            )
             UPDATE control_plane.agent_runs r
-            SET "RequirementsRevision" = rev."RequirementsRevision",
-                "RepositoryUrl" = rev."RepositoryUrl",
-                "Branch" = rev."Branch",
-                "Instruction" = rev."Instruction"
-            FROM ranked_runs run
-            JOIN ranked_revisions rev
-              ON rev."TaskId" = run."TaskId" AND rev.ordinal = run.ordinal
-            WHERE r."RunId" = run."RunId";
+            SET "RequirementsRevision" = binding."RequirementsRevision",
+                "RepositoryUrl" = binding."RepositoryUrl",
+                "Branch" = binding."Branch",
+                "Instruction" = binding."Instruction"
+            FROM _agent_run_revision_binding binding
+            WHERE r."RunId" = binding."RunId";
+
+            DROP TABLE _agent_run_revision_binding;
             """);
 
         // Tighten only after every row has a snapshot. The conversion is explicit so a legacy text id is
