@@ -430,6 +430,7 @@ tests/unit/                    xUnit suites, one per host project
 | [docs/adr](docs/adr/README.md)                                                                   | Why the code is shaped this way, decision by decision.                      |
 | [docs/dev-setup.md](docs/dev-setup.md)                                                           | Building, running, and configuring each host locally.                       |
 | [docs/m0-poc.md](docs/m0-poc.md)                                                                 | What the PoC actually proved, and what it did not.                          |
+| [docs/architecture/component-map.md](docs/architecture/component-map.md)                        | What runs where, how each arrow authenticates, and what is built versus designed. |
 | [docs/security/threat-model.md](docs/security/threat-model.md)                                   | Threat model, trust boundaries, and which controls are still design only.   |
 | [docs/egress-profiles.md](docs/egress-profiles.md)                                               | How outbound access is catalogued and enforced.                             |
 | [docs/architecture/infrastructure-management.md](docs/architecture/infrastructure-management.md) | Cluster installation, GitOps, and ownership.                                |
