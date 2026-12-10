@@ -86,6 +86,7 @@ public static class AgentEventEndpoints
             runId,
             page.NextSequence,
             page.HasMore,
+            page.HistoryExpired,
             [.. page.Events.Select(AgentEventResponse.FromDomain)]));
     }
 

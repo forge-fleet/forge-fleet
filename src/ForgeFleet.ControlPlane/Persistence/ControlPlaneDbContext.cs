@@ -175,6 +175,11 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             run.HasIndex(r => new { r.State, r.CleanupStatus });
             run.HasIndex(r => new { r.FinishedAt, r.CleanupCompletedAt })
                 .HasFilter("\"CleanupCompletedAt\" IS NOT NULL");
+
+            // Retention selects finished runs by FinishedAt alone. The existing composite index starts
+            // with the same column but is filtered to completed cleanup, so the sweep needs its own
+            // partial index to find every expired run without scanning the table. SPEC §19, ADR-0042.
+            run.HasIndex(r => r.FinishedAt).HasFilter("\"FinishedAt\" IS NOT NULL");
             run.HasOne<ProjectRecord>()
                 .WithMany()
                 .HasForeignKey(r => r.ProjectId)

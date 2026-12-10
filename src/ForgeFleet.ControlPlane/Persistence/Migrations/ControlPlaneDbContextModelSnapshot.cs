@@ -16,7 +16,7 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261210000644_BindAgentRunToTaskRevision";
+    public override string LastMigrationId => "20261210120000_AddEventHistoryRetention";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -122,6 +122,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("Deadline")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<long?>("EventHistoryPrunedThroughSequence")
+                    .HasColumnType("bigint");
+
                 b.Property<DateTimeOffset?>("FinishedAt")
                     .HasColumnType("timestamp with time zone");
 
@@ -192,6 +195,9 @@ partial class ControlPlaneDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("GitHubTokenExpiresAt")
                     .HasFilter("\"GitHubTokenExpiresAt\" IS NOT NULL");
+
+                b.HasIndex("FinishedAt")
+                    .HasFilter("\"FinishedAt\" IS NOT NULL");
 
                 b.HasIndex("FinishedAt", "CleanupCompletedAt")
                     .HasFilter("\"CleanupCompletedAt\" IS NOT NULL");

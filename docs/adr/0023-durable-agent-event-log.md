@@ -2,7 +2,7 @@
 
 |                  |                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**       | Accepted (PoC scope)                                                                                                                                                                                                                                                                                                                                                                                                   |
+| **Status**       | Accepted (PoC scope); retention extended by [ADR-0042](0042-event-retention-by-run-age.md)                                                                                                                                                                                                                                                              |
 | **Date**         | 2026-12-04                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **Spec**         | [§10 Data model](../../SPEC.md#10-data-model) · [§12.3 Control Plane API](../../SPEC.md#123-control-plane-api--agent-runs) · [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19 Reliability, data, and operations](../../SPEC.md#19-reliability-data-and-operations) · [§27 Contract status](../../SPEC.md#27-contract-status)                                                      |
 | **Related**      | [ADR index](README.md) · [ADR-0004](0004-postgresql-storage.md) storage and outbox · [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0022](0022-command-delivery-pull.md) command delivery pull · [ADR-0025](0025-worker-registration-and-readiness.md) worker registration · [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog)                                       |
@@ -58,10 +58,12 @@ row.
 
 ### The sequence is per run, assigned at the write, and unique by index
 
-`Sequence` is a per-run stream, dense from 1, assigned by the writer. Ordering is therefore a
+`Sequence` is a per-run stream, dense from 1 at the write, assigned by the writer. Ordering is therefore a
 property of the write rather than of a timestamp two writers can tie, and the unique index on
 `(RunId, Sequence)` makes "no two writers produce the same number" a database guarantee rather than
-an application convention. This is the same shape `commands` already uses.
+an application convention. Retention may later delete a prefix and leave a gap; it never renumbers a
+survivor, and the pruned high-water mark keeps a later append above a deleted number (ADR-0042).
+This is the same shape `commands` already uses.
 
 Two kinds of writer share one run's stream: a command submission, and a lease claim or delivery
 transition. A command submission takes the run's row lock (`RowLocks.LockRunAsync`) before it reads or
@@ -168,6 +170,12 @@ balancer sees the same history.
 The event log is currently **unbounded**. That is a deliberate, recorded gap rather than an
 oversight: [§19](../../SPEC.md#19-reliability-data-and-operations) names a disk-full incident as a
 failure mode, and an event row is small relative to a checkpoint or an image but is not free at scale.
+
+> **Status note:** the gap recorded in this section is now closed by
+> [ADR-0042](0042-event-retention-by-run-age.md), which implements a bounded, configuration-driven
+> sweep over finished runs and an explicit history-expired marker. The operational procedure is the
+> [event-retention runbook](../runbooks/event-retention.md). The shape below is kept as the record of
+> what was deferred and why.
 
 - **Why not prune now:** nothing has run long enough to produce retention data, and a pruning policy
   chosen without it would either delete evidence an operator was reading or fail to bound the table.

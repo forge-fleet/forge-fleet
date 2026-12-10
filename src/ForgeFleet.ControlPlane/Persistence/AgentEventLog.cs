@@ -49,12 +49,14 @@ internal static class AgentEventLog
                     || postgres.Detail?.Contains(SequenceIndex, StringComparison.Ordinal) == true)));
 
     /// <summary>
-    /// The next free sequence for a run: one past the highest written. Two transactions that compute
-    /// the same value collide on the unique index, so the database, not the read, is what serializes
-    /// them. A command submission holds the run's row lock, but the read is still not race-free for every
-    /// writer: a lease operation that appends to the stream in its own transaction does not take that
-    /// lock. Every writer therefore treats a collision as an ordinary retry via
-    /// <see cref="IsSequenceCollision"/>. ADR-0023.
+    /// The next free sequence for a run: one past the highest written, and never below the retention
+    /// sweep's high-water mark. Two transactions that compute the same value collide on the unique index,
+    /// so the database, not the read, is what serializes them. A command submission holds the run's row
+    /// lock, but the read is still not race-free for every writer: a lease operation that appends to the
+    /// stream in its own transaction does not take that lock. Every writer therefore treats a collision
+    /// as an ordinary retry via <see cref="IsSequenceCollision"/>. The high-water mark matters after a
+    /// prune removed every row: without it the next append would restart at 1 and reuse a deleted
+    /// number. ADR-0023, ADR-0042.
     /// </summary>
     public static async Task<long> NextSequenceAsync(
         ControlPlaneDbContext db,
@@ -66,7 +68,12 @@ internal static class AgentEventLog
             .Select(e => (long?)e.Sequence)
             .MaxAsync(cancellationToken);
 
-        return (highest ?? 0) + 1;
+        var prunedThrough = await db.AgentRuns
+            .Where(r => r.RunId == runId)
+            .Select(r => r.EventHistoryPrunedThroughSequence)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        return Math.Max(highest ?? 0, prunedThrough ?? 0) + 1;
     }
 
     /// <summary>

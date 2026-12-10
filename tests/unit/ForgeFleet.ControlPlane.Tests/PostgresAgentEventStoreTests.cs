@@ -167,4 +167,69 @@ Now,
 
         Assert.Null(await store.ReadAsync(7544, _projectId, 0, 10, CancellationToken.None));
     }
+
+    [Fact]
+    public async Task APruneBetweenThePageReadAndTheMarkerRead_ReturnsHistoryExpired_NotAStaleEmptyPage()
+    {
+        long runId;
+
+        await using (var seed = await CreateDbContextAsync())
+        {
+            var taskId = await TestTasks.SeedAsync(seed, _projectId);
+            var run = new AgentRunRecord
+            {
+                ProjectId = _projectId,
+                TaskId = taskId,
+                RequirementsRevision = 1,
+                RepositoryUrl = "https://github.com/acme/repo.git",
+                Branch = "main",
+                Instruction = "do the work",
+                AgentId = "developer",
+                AttemptId = "attempt-race-marker",
+                State = AgentRunState.Finished,
+                FinishedAt = Now.AddDays(-40),
+                Deadline = Now.AddHours(1),
+                CreatedAt = Now.AddHours(-2),
+            };
+
+            seed.AgentRuns.Add(run);
+            await seed.SaveChangesAsync();
+            runId = run.RunId;
+
+            seed.AgentEvents.Add(new AgentEventRecord
+            {
+                RunId = runId,
+                Sequence = 1,
+                Type = AgentEventNames.RunStarted,
+                Source = AgentEventSource.Observed,
+                OccurredAt = Now.AddDays(-40),
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        // The read is paused just before its event query runs. The prune commits in that window and
+        // empties the page. Reading the marker after the page is what keeps the answer honest.
+        var interceptor = new PauseBeforeEventReadInterceptor();
+        await using var readDb = new ControlPlaneDbContext(fixture.BuildOptions(interceptor));
+        var store = new PostgresAgentEventStore(readDb);
+        var read = store.ReadAsync(runId, _projectId, 0, 10, CancellationToken.None);
+
+        await interceptor.Reached.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await using (var pruneDb = await CreateDbContextAsync())
+        {
+            await new PostgresEventRetentionStore(pruneDb).PruneExpiredAsync(
+                Now.AddDays(-30),
+                [],
+                1000,
+                CancellationToken.None);
+        }
+
+        interceptor.Resume();
+        var page = await read;
+
+        Assert.NotNull(page);
+        Assert.Empty(page.Events);
+        Assert.True(page.HistoryExpired);
+    }
 }
