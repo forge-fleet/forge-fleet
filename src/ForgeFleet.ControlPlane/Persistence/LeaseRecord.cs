@@ -26,7 +26,7 @@ public sealed class LeaseRecord
     /// <summary>Null while held. Set when the lease expires or is released.</summary>
     public DateTimeOffset? EndedAt { get; set; }
 
-    public ForgeFleet.Contracts.Lifecycle.Lease ToDomain() => new()
+    public Contracts.Lifecycle.Lease ToDomain() => new()
     {
         LeaseId = LeaseId,
         RunId = RunId,
