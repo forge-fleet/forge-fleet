@@ -66,9 +66,18 @@ export interface TaskPage {
   tasks: TaskSummary[];
 }
 
-/** The body of POST /v1/auth/login. The token stays in memory; the API is the authority on its claims. */
+/**
+ * The body of POST /v1/auth/login. There is no token: it is set as an HttpOnly cookie the page cannot read, so this
+ * carries only when the session ends. ADR-0048.
+ */
 export interface LoginResponse {
-  token: string;
+  expiresAt: string;
+}
+
+/** The body of GET /v1/auth/me: who the server says the cookie's caller is. ADR-0048. */
+export interface OperatorSession {
+  actorId: string;
+  projectId: number;
   expiresAt: string;
 }
 

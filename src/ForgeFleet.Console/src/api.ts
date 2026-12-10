@@ -6,6 +6,7 @@ import type {
   CommandListPage,
   CommandPermissions,
   LoginResponse,
+  OperatorSession,
   ProblemDetails,
   SubmitCommand,
   Task,
@@ -65,19 +66,19 @@ function newIdempotencyKey(): string {
 }
 
 export function createHttpApi(
-  token: string,
   projectId: number,
   fetchImpl: typeof fetch = fetch,
 ): ConsoleApi {
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const headers = new Headers(init?.headers);
     headers.set('Accept', 'application/json');
-    headers.set('Authorization', `Bearer ${token}`);
     if (init?.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
 
-    const response = await fetchImpl(path, { ...init, headers });
+    // The credential is the HttpOnly session cookie, which the browser attaches to a same-origin request on its own.
+    // Sending it explicitly is not possible and is the point: script cannot read it. ADR-0048.
+    const response = await fetchImpl(path, { ...init, headers, credentials: 'same-origin' });
 
     if (response.status === 401) {
       throw new UnauthorizedError();
@@ -122,9 +123,8 @@ export function createHttpApi(
 }
 
 /**
- * Exchanges configured operator credentials for a project-scoped token. The request carries no project or
- * capability; the server takes both from its configuration, and every later call is authorized from the token.
- * The token is returned to the caller and held in React state only. ADR-0003.
+ * Exchanges operator credentials for a session. The request carries no project or capability; the server takes both
+ * from the stored user, sets the HttpOnly cookie, and returns only when the session ends. ADR-0048.
  */
 export async function login(
   username: string,
@@ -133,6 +133,7 @@ export async function login(
 ): Promise<LoginResponse> {
   const response = await fetchImpl('/v1/auth/login', {
     method: 'POST',
+    credentials: 'same-origin',
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
@@ -145,4 +146,27 @@ export async function login(
   }
 
   return (await response.json()) as LoginResponse;
+}
+
+/** Reads who the current session is, or null when the cookie is absent or refused. ADR-0048. */
+export async function currentOperator(fetchImpl: typeof fetch = fetch): Promise<OperatorSession | null> {
+  const response = await fetchImpl('/v1/auth/me', {
+    credentials: 'same-origin',
+    headers: { Accept: 'application/json' },
+  });
+
+  if (response.status === 401) {
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new ApiError(response.status, await readProblem(response));
+  }
+
+  return (await response.json()) as OperatorSession;
+}
+
+/** Clears the session cookie. Idempotent and safe to call when already signed out. ADR-0048. */
+export async function logout(fetchImpl: typeof fetch = fetch): Promise<void> {
+  await fetchImpl('/v1/auth/logout', { method: 'POST', credentials: 'same-origin' });
 }

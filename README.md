@@ -231,8 +231,8 @@ grants, and GitHub App configuration — is in [docs/dev-setup.md](docs/dev-setu
 
 The React console in `src/ForgeFleet.Console` lists a project's tasks and opens a task detail page with
 the run timeline, event history, command delivery status, and the actions the API's
-`command-permissions` read allows. It signs in at `POST /v1/auth/login` and holds the token in memory
-only; a `401` from any later read returns it to sign-in. Run it against the Control Plane in another
+`command-permissions` read allows. It signs in at `POST /v1/auth/login`, which sets an `HttpOnly`
+session cookie; a `401` from any later read returns it to sign-in. Run it against the Control Plane in another
 terminal:
 
 ```bash
@@ -243,8 +243,8 @@ npm run dev                    # proxies /v1 to http://127.0.0.1:5031
 
 `make dev-stack` starts it with the other three, bound to `127.0.0.1` ([ADR-0046](docs/adr/0046-local-dev-stack.md)).
 
-The Control Plane mints the token from a configured operator, so the project and capabilities come
-from configuration rather than from anything pasted into the page. Put a local operator and its
+The Control Plane checks the user in `control_plane.users` and sets an `HttpOnly` session cookie, so a reload stays
+signed in and the page never reads the token ([ADR-0048](docs/adr/0048-console-session-cookie.md)). Put a local operator and its
 password in the ignored `src/ForgeFleet.ControlPlane/appsettings.local.json` (see
 [dev-setup](docs/dev-setup.md#operator-console-sign-in)); the Development signing key is the one
 `dotnet user-jwts` owns. The production issuer remains deferred ([ADR-0003](docs/adr/0003-development-jwt-authentication.md)).

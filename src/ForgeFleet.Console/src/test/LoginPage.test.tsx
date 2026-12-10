@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from '../auth';
 import { LoginPage } from '../pages/LoginPage';
-import { makeToken } from './fakes';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -28,14 +27,20 @@ afterEach(() => {
 });
 
 describe('LoginPage', () => {
-  it('exchanges credentials for a token and holds it in memory instead of localStorage', async () => {
+  it('signs in from the cookie session and never holds the token', async () => {
     const user = userEvent.setup();
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      jsonResponse({
-        token: makeToken(12, 'operator-7'),
-        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      }),
-    );
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const loginBody = { expiresAt };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const path = String(input);
+      // The login sets the HttpOnly cookie; this test cannot see it, which is the property under test. The console
+      // then asks who the server says it is and signs in from that answer. ADR-0048.
+      if (path === '/v1/auth/me') {
+        return jsonResponse({ actorId: 'operator-7', projectId: 12, expiresAt });
+      }
+
+      return jsonResponse(loginBody);
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     render(
@@ -50,32 +55,40 @@ describe('LoginPage', () => {
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
     expect(await screen.findByText('signed-in:operator-7:12')).toBeInTheDocument();
-    expect(window.localStorage.length).toBe(0);
-    expect(window.sessionStorage.length).toBe(0);
+    // The console stores the session nowhere: the credential is the cookie, and these must stay empty.
+    expect(window.localStorage).toHaveLength(0);
+    expect(window.sessionStorage).toHaveLength(0);
 
-    const [path, init] = fetchMock.mock.calls[0]!;
-    expect(path).toBe('/v1/auth/login');
-    expect(init?.method).toBe('POST');
-    expect(JSON.parse(String(init?.body))).toEqual({
+    const loginCall = fetchMock.mock.calls.find(([input]) => String(input) === '/v1/auth/login')!;
+    expect(loginCall[1]?.method).toBe('POST');
+    expect(loginCall[1]?.credentials).toBe('same-origin');
+    expect(JSON.parse(String(loginCall[1]?.body))).toEqual({
       username: 'local-operator',
       password: 'correct horse battery staple',
     });
+
+    // The token is not in the response body, so there is nothing for a script to read here.
+    expect(loginBody).not.toHaveProperty('token');
   });
 
   it('reports an invalid credential without signing in', async () => {
     const user = userEvent.setup();
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        jsonResponse(
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/v1/auth/me') {
+          return jsonResponse({ title: 'Authentication required' }, 401);
+        }
+
+        return jsonResponse(
           {
             title: 'Authentication failed',
             detail: 'The username or password is not valid.',
             reason: 'InvalidCredentials',
           },
           401,
-        ),
-      ),
+        );
+      }),
     );
 
     render(
@@ -95,17 +108,18 @@ describe('LoginPage', () => {
     expect(screen.getByText('signed-out')).toBeInTheDocument();
   });
 
-  it('refuses a token that carries no project claim', async () => {
+  it('does not sign in when the login sets no cookie the server accepts', async () => {
     const user = userEvent.setup();
-    const encode = (value: object) => btoa(JSON.stringify(value)).replaceAll('=', '');
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        jsonResponse({
-          token: `${encode({ alg: 'none' })}.${encode({ sub: 'operator-7' })}.signature`,
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-        }),
-      ),
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/v1/auth/me') {
+          // No cookie reached the server, or it was refused: there is no session to restore.
+          return jsonResponse({ title: 'Authentication required' }, 401);
+        }
+
+        return jsonResponse({ expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+      }),
     );
 
     render(
@@ -119,7 +133,7 @@ describe('LoginPage', () => {
     await user.type(screen.getByLabelText('Password'), 'secret');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/project claim/);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cookie was not accepted/i);
     expect(screen.getByText('signed-out')).toBeInTheDocument();
   });
 });

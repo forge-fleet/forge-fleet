@@ -13,7 +13,7 @@ describe('createHttpApi', () => {
     const fetchImpl = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({}),
     );
-    const api = createHttpApi('operator-token', 7, fetchImpl as typeof fetch);
+    const api = createHttpApi(7, fetchImpl as typeof fetch);
 
     await api.listTasks();
     await api.getTask(3);
@@ -35,7 +35,9 @@ describe('createHttpApi', () => {
 
     const submitInit = fetchImpl.mock.calls[6]![1]!;
     const headers = new Headers(submitInit.headers);
-    expect(headers.get('Authorization')).toBe('Bearer operator-token');
+    // No Authorization header: the credential is the HttpOnly cookie the browser attaches. ADR-0048.
+    expect(headers.get('Authorization')).toBeNull();
+    expect(submitInit.credentials).toBe('same-origin');
     expect(headers.get('Idempotency-Key')).toBeTruthy();
     expect(submitInit.method).toBe('POST');
   });
@@ -44,7 +46,7 @@ describe('createHttpApi', () => {
     const fetchImpl = vi.fn(
       async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({}),
     );
-    const api = createHttpApi('operator-token', 7, fetchImpl as typeof fetch);
+    const api = createHttpApi(7, fetchImpl as typeof fetch);
 
     await api.listRuns(3, 10);
     await api.listEvents(10, 5);
@@ -71,7 +73,7 @@ describe('createHttpApi', () => {
         403,
       ),
     );
-    const api = createHttpApi('operator-token', 7, fetchImpl as typeof fetch);
+    const api = createHttpApi(7, fetchImpl as typeof fetch);
 
     await expect(
       api.submitCommand(10, { type: 'Kill', expectedRunVersion: 5 }),
@@ -88,16 +90,19 @@ describe('createHttpApi', () => {
 });
 
 describe('login', () => {
-  it('posts the configured credentials and returns the minted token', async () => {
+  it('posts the configured credentials and receives only the session expiry', async () => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      jsonResponse({ token: 'signed-token', expiresAt: '2026-12-10T16:00:00Z' }),
+      jsonResponse({ expiresAt: '2026-12-10T16:00:00Z' }),
     );
 
     const response = await login('local-operator', 'secret', fetchImpl as typeof fetch);
 
-    expect(response.token).toBe('signed-token');
+    // The token is the HttpOnly cookie the browser stored; the body must not carry it. ADR-0048.
+    expect(response.expiresAt).toBe('2026-12-10T16:00:00Z');
+    expect(response).not.toHaveProperty('token');
     expect(fetchImpl).toHaveBeenCalledWith('/v1/auth/login', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'local-operator', password: 'secret' }),
     });

@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Claims;
+using ForgeFleet.ControlPlane.Projects;
 using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.ControlPlane.Auth;
@@ -12,6 +15,8 @@ public static class LoginEndpoints
     public static IEndpointRouteBuilder MapLoginEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost("/v1/auth/login", LoginAsync);
+        endpoints.MapPost("/v1/auth/logout", Logout);
+        endpoints.MapGet("/v1/auth/me", CurrentOperator);
         return endpoints;
     }
 
@@ -26,12 +31,14 @@ public static class LoginEndpoints
         IAccessTokenIssuer issuer,
         IUserStore users,
         IHostEnvironment environment,
+        HttpResponse response,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(issuer);
         ArgumentNullException.ThrowIfNull(users);
         ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(response);
 
         var configured = options.Value;
         if (!environment.IsDevelopment())
@@ -76,8 +83,51 @@ public static class LoginEndpoints
             return InvalidCredentials();
         }
 
+        // The token leaves in an HttpOnly cookie, not in the body: the console cannot read it and script cannot steal
+        // it. The response says only when the session ends. ADR-0048.
         var issued = issuer.Issue(user);
-        return Results.Ok(new LoginResponse(issued.Token, issued.ExpiresAt));
+        response.AppendOperatorCookie(issued);
+        return Results.Ok(new LoginResponse(issued.ExpiresAt));
+    }
+
+    /// <summary>
+    /// Who the cookie's caller is, so the console can restore a session after a reload without ever reading the token.
+    /// The claims come from the validated bearer identity, exactly as every other endpoint reads them; this endpoint
+    /// adds no authority. <c>401</c> when there is no valid cookie. ADR-0048.
+    /// </summary>
+    private static IResult CurrentOperator(ClaimsPrincipal user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        // The project claim is the request a project-scoped endpoint proves ownership of; here it is only reported back
+        // so the console can address the caller's own project. A caller with no identity is refused. ADR-0030, ADR-0048.
+        if (OperatorIdentity.ActorIdOf(user) is not { } actorId
+            || user.FindFirstValue(ProjectIdentity.ClaimType) is not { Length: > 0 } projectClaim
+            || !long.TryParse(projectClaim, NumberStyles.Integer, CultureInfo.InvariantCulture, out var projectId))
+        {
+            return Problem(
+                "Authentication required",
+                "No session cookie names an operator and a project.",
+                StatusCodes.Status401Unauthorized,
+                LoginErrorCode.InvalidCredentials);
+        }
+
+        // The console uses the expiry for display only; the bearer pipeline has already refused an expired token, so a
+        // valid session is the answer. The cookie's own MaxAge is what ends it. ADR-0048.
+        return Results.Ok(new OperatorSessionResponse(actorId, projectId));
+    }
+
+    /// <summary>
+    /// Clears the session cookie. It is not authenticated and always <c>204</c>: signing out is idempotent, and a
+    /// caller with no cookie is already signed out. The token itself stays valid until it expires, because it is a
+    /// stateless JWT; a server-side revocation list is not part of this decision. ADR-0048.
+    /// </summary>
+    private static IResult Logout(HttpResponse response)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+
+        response.DeleteOperatorCookie();
+        return Results.NoContent();
     }
 
     private static IResult InvalidCredentials() =>

@@ -6,7 +6,7 @@ import { UnauthorizedError } from '../api';
 import { ApiProvider } from '../apiContext';
 import { AuthProvider, useAuth } from '../auth';
 import { TaskListPage } from '../pages/TaskListPage';
-import { fakeApi, makeTask, makeToken } from './fakes';
+import { fakeApi, makeTask } from './fakes';
 
 function SessionProbe() {
   const { session } = useAuth();
@@ -16,7 +16,7 @@ function SessionProbe() {
 function renderList(api: ReturnType<typeof fakeApi>) {
   return render(
     <MemoryRouter>
-      <AuthProvider initialToken={makeToken()}>
+      <AuthProvider initialSession={{ actorId: 'operator-42', projectId: 7 }}>
         <ApiProvider value={api}>
           <TaskListPage />
           <SessionProbe />

@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { login } from '../api';
+import { currentOperator, login } from '../api';
 import { useAuth } from '../auth';
 
 /**
- * The credentials are exchanged at POST /v1/auth/login for a project-scoped token. The token is held in React
- * state only, never in localStorage, sessionStorage, or a cookie, the API remains the authority that validates
- * it, and a 401 on any later read returns the operator here. SPEC §16.10, ADR-0003.
+ * The credentials are exchanged at POST /v1/auth/login for an HttpOnly session cookie. The page never holds the token,
+ * a reload restores the session from the cookie, and a 401 on any later read returns the operator here. SPEC §16.10,
+ * ADR-0003, ADR-0048.
  */
 export function LoginPage() {
   const { signIn } = useAuth();
@@ -18,8 +18,8 @@ export function LoginPage() {
     <main className="login-page">
       <h1>Forge Fleet Console</h1>
       <p className="muted">
-        Sign in with the operator account configured on the Control Plane. The token is kept in memory for
-        this tab and is discarded when the page is reloaded.
+        Sign in with the operator account configured on the Control Plane. The session is kept in an HttpOnly cookie,
+        so a reload stays signed in and script cannot read the token.
       </p>
       <form
         onSubmit={(event) => {
@@ -28,7 +28,14 @@ export function LoginPage() {
           setError(null);
 
           void login(username.trim(), password)
-            .then((response) => signIn(response.token))
+            .then(() => currentOperator())
+            .then((operator) => {
+              if (operator === null) {
+                throw new Error('The session cookie was not accepted.');
+              }
+
+              signIn({ actorId: operator.actorId, projectId: operator.projectId });
+            })
             .catch((signInError: unknown) => {
               setError(
                 signInError instanceof Error
