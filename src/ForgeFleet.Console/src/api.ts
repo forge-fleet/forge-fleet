@@ -2,6 +2,7 @@ import type {
   AgentEventPage,
   AgentRunPage,
   CommandAccepted,
+  CommandInspection,
   CommandListPage,
   CommandPermissions,
   ProblemDetails,
@@ -41,6 +42,7 @@ export interface ConsoleApi {
   listRuns(taskId: number, after?: number): Promise<AgentRunPage>;
   listEvents(runId: number, after?: number): Promise<AgentEventPage>;
   listCommands(runId: number, after?: number): Promise<CommandListPage>;
+  getCommand(runId: number, commandId: number): Promise<CommandInspection>;
   getCommandPermissions(runId: number): Promise<CommandPermissions>;
   submitCommand(runId: number, command: SubmitCommand): Promise<CommandAccepted>;
 }
@@ -105,6 +107,8 @@ export function createHttpApi(
       request<CommandListPage>(
         `/v1/agent-runs/${runId}/commands?max=200${after ? `&after=${after}` : ''}`,
       ),
+    getCommand: (runId, commandId) =>
+      request<CommandInspection>(`/v1/agent-runs/${runId}/commands/${commandId}`),
     getCommandPermissions: (runId) =>
       request<CommandPermissions>(`/v1/agent-runs/${runId}/command-permissions`),
     submitCommand: (runId, command) =>

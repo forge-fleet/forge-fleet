@@ -1,9 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
-import type { AgentEventPage } from '../types';
+import type { AgentEventPage, AgentRunPage, CommandAccepted } from '../types';
 import { ApiProvider } from '../apiContext';
 import { AuthProvider } from '../auth';
 import { TaskDetailPage } from '../pages/TaskDetailPage';
@@ -11,6 +11,7 @@ import {
   fakeApi,
   makeCommand,
   makeEvent,
+  makeInspection,
   makePermissions,
   makeRun,
   makeTask,
@@ -19,11 +20,13 @@ import {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
+    reject = rejectPromise;
   });
 
-  return { promise, resolve };
+  return { promise, reject, resolve };
 }
 
 function renderPage(api: ReturnType<typeof fakeApi>) {
@@ -234,7 +237,8 @@ describe('TaskDetailPage', () => {
     expect(screen.queryByText(/undefined/)).not.toBeInTheDocument();
   });
 
-  it('pages through runs, events, and commands instead of stopping at the first page', async () => {
+  it('loads older runs and the next event and command pages on demand', async () => {
+    const user = userEvent.setup();
     const api = fakeApi({
       listRuns: vi.fn(async (_taskId: number, after?: number) =>
         after === undefined
@@ -279,9 +283,15 @@ describe('TaskDetailPage', () => {
     renderPage(api);
 
     expect(await screen.findByRole('button', { name: /Run 11/ })).toBeInTheDocument();
+    expect(await screen.findByText('RunStarted')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Run 10/ })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Load more runs' }));
+    expect(await screen.findByRole('button', { name: /Run 10/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Load more history' }));
     expect(await screen.findByText('CheckpointSaved')).toBeInTheDocument();
     expect(await screen.findByText('Pause')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /Run 10/ })).toBeInTheDocument();
   });
 
   it('renders an expired event history instead of claiming nothing happened', async () => {
@@ -394,6 +404,185 @@ describe('TaskDetailPage', () => {
     );
   });
 
+
+  it('ignores a run poll that started before the Kill re-read', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let killed = false;
+      let runReads = 0;
+      const stalePoll = deferred<AgentRunPage>();
+      const runningPage: AgentRunPage = {
+        nextRunId: null,
+        hasMore: false,
+        runs: [makeRun({ state: 'Running' })],
+      };
+      const terminatingPage: AgentRunPage = {
+        nextRunId: null,
+        hasMore: false,
+        runs: [makeRun({ state: 'Terminating' })],
+      };
+
+      const api = fakeApi({
+        listRuns: vi.fn(async () => {
+          runReads += 1;
+          if (runReads === 1) {
+            return runningPage;
+          }
+
+          if (runReads === 2) {
+            return stalePoll.promise;
+          }
+
+          return killed ? terminatingPage : runningPage;
+        }),
+        getCommandPermissions: vi.fn(async () =>
+          makePermissions({
+            Kill: { allowed: true, reason: null, confirmation: 'Required' },
+          }),
+        ),
+        submitCommand: vi.fn(async () => {
+          killed = true;
+          return { commandId: 99, runId: 10, status: 'Accepted', sequence: 1 };
+        }),
+      });
+
+      renderPage(api);
+
+      expect((await screen.findAllByText('Running')).length).toBeGreaterThan(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(() => expect(api.listRuns).toHaveBeenCalledTimes(2));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Kill' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm Kill' }));
+
+      expect((await screen.findAllByText('Terminating')).length).toBeGreaterThan(0);
+      await waitFor(() => expect(api.listRuns).toHaveBeenCalledTimes(3));
+
+      stalePoll.resolve(runningPage);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByText('Running')).not.toBeInTheDocument();
+      expect(screen.getAllByText('Terminating').length).toBeGreaterThan(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores an older detail read for the same run', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let eventReads = 0;
+      const stalePoll = deferred<AgentEventPage>();
+      const api = fakeApi({
+        listEvents: vi.fn(async () => {
+          eventReads += 1;
+          if (eventReads === 1) {
+            return {
+              runId: 10,
+              nextSequence: 1,
+              hasMore: false,
+              historyExpired: false,
+              events: [makeEvent({ eventId: 1, sequence: 1, type: 'BeforeKill' })],
+            };
+          }
+
+          if (eventReads === 2) {
+            return stalePoll.promise;
+          }
+
+          return {
+            runId: 10,
+            nextSequence: 2,
+            hasMore: false,
+            historyExpired: false,
+            events: [makeEvent({ eventId: 2, sequence: 2, type: 'AfterKill' })],
+          };
+        }),
+        getCommandPermissions: vi.fn(async () =>
+          makePermissions({
+            Kill: { allowed: true, reason: null, confirmation: 'Required' },
+          }),
+        ),
+      });
+
+      renderPage(api);
+
+      expect(await screen.findByText('BeforeKill')).toBeInTheDocument();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      await waitFor(() => expect(api.listEvents).toHaveBeenCalledTimes(2));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Kill' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm Kill' }));
+      expect(await screen.findByText('AfterKill')).toBeInTheDocument();
+
+      stalePoll.resolve({
+        runId: 10,
+        nextSequence: 1,
+        hasMore: false,
+        historyExpired: false,
+        events: [makeEvent({ eventId: 3, sequence: 3, type: 'StalePollEvent' })],
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByText('StalePollEvent')).not.toBeInTheDocument();
+      expect(screen.getByText('AfterKill')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not show a stale submission refusal under another selected run', async () => {
+    const user = userEvent.setup();
+    const submission = deferred<CommandAccepted>();
+    const api = fakeApi({
+      listRuns: vi.fn(async () => ({
+        nextRunId: null,
+        hasMore: false,
+        runs: [makeRun({ runId: 11 }), makeRun({ runId: 10 })],
+      })),
+      getCommandPermissions: vi.fn(async (runId: number) =>
+        makePermissions(
+          {
+            Kill: { allowed: true, reason: null, confirmation: 'Required' },
+          },
+          runId,
+        ),
+      ),
+      submitCommand: vi.fn(async () => submission.promise),
+    });
+
+    renderPage(api);
+
+    await user.click(await screen.findByRole('button', { name: 'Kill' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm Kill' }));
+    await user.click(screen.getByRole('button', { name: /Run 10/ }));
+
+    await act(async () => {
+      submission.reject(
+        new ApiError(403, {
+          title: 'Forbidden',
+          detail: 'The kill capability is required.',
+          capability: 'kill',
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/missing capability 'kill'/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Run 10/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  });
+
   it('re-reads the command list so a delivery status can advance after submission', async () => {
     const user = userEvent.setup();
     let applied = false;
@@ -403,18 +592,22 @@ describe('TaskDetailPage', () => {
           Steer: { allowed: true, reason: null, confirmation: 'NotRequired' },
         }),
       ),
-      listCommands: vi.fn(async () => ({
+      listCommands: vi.fn(async (_runId: number, after?: number) => ({
         runId: 10,
         nextSequence: 1,
         hasMore: false,
-        commands: [
-          makeCommand({
-            commandId: 99,
-            type: 'Steer',
-            deliveryStatus: applied ? 'Applied' : 'Accepted',
-          }),
-        ],
+        commands:
+          after === undefined
+            ? [makeCommand({ commandId: 99, type: 'Steer', deliveryStatus: 'Accepted' })]
+            : [],
       })),
+      getCommand: vi.fn(async () =>
+        makeInspection({
+          commandId: 99,
+          deliveryStatus: applied ? 'Applied' : 'Accepted',
+          leaseEpoch: applied ? 2 : null,
+        }),
+      ),
       submitCommand: vi.fn(async () => {
         applied = true;
         return { commandId: 99, runId: 10, status: 'Accepted', sequence: 1 };
@@ -428,5 +621,6 @@ describe('TaskDetailPage', () => {
     await user.click(screen.getByRole('button', { name: 'Send Steer' }));
 
     expect(await screen.findByText('Applied')).toBeInTheDocument();
+    expect(await screen.findByText('Delivered at lease epoch 2')).toBeInTheDocument();
   });
 });
