@@ -270,6 +270,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
 
         return await channel.SteerAsync(
+            instruction.SteerKey,
             instruction.Message,
             _options.SteerTimeout,
             cancellationToken).ConfigureAwait(false);

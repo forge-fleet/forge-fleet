@@ -11,7 +11,8 @@ internal sealed record PiSteerLaunch(int Port, string KeyFile);
 /// <summary>
 /// The Pi extension's loopback steering channel. The extension is a separate process inside Pi, so this is the only
 /// path an <c>Immediate</c> instruction takes; it never writes Pi's stdin and never falls back to the queued RPC
-/// command. The key authenticates the adapter to the extension and is checked before a request leaves this process.
+/// command. The presented attempt key is checked against this session's key before a delivery request leaves this
+/// process, and the extension repeats the check because it is the process that can act on the message.
 /// SPEC §16.3, §16.7, ADR-0043.
 /// </summary>
 internal sealed class PiSteerChannel
@@ -129,10 +130,19 @@ internal sealed class PiSteerChannel
     /// not that the agent complied. SPEC §16.3, §12.3.
     /// </summary>
     public async Task<DeliveryResult> SteerAsync(
+        string? presentedKey,
         string message,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
+        if (!SteerKey.Matches(_key, presentedKey))
+        {
+            return new DeliveryResult(
+                DeliveryStatus.Rejected,
+                "The attempt's steer key is missing or does not match; the extension was not contacted.",
+                RuntimeErrorCodes.SteerKeyRejected);
+        }
+
         using var request = new HttpRequestMessage(HttpMethod.Post, _steerUri)
         {
             Content = JsonContent.Create(new SteerRequest(message), options: PiRpcJson.SerializerOptions),

@@ -82,10 +82,12 @@ returns `Rejected` with `RuntimeErrorCodes.UnsupportedDeliveryMode`; an unreacha
 returns `Failed` with `AdapterUnavailable`. It never sends Pi's RPC `steer` command and never turns the instruction into
 an `Enqueue`.
 
-The extension compares the request's key with the one it read from the file. A missing key means no channel was
-created, so no request is sent at all; a wrong key makes the health check answer `401`, which leaves the session
-queue-only, and a delivery is then a local refusal with no `POST /steer`. The extension's `401` is the negative control
-issue #110 asks for. A bad credential is not retried or downgraded to the queue.
+The Supervisor carries the attempt key it received from the lease on each `AgentInstruction`, so the adapter can
+present it unchanged. `PiSteerChannel` compares that presented key with this session's key in constant time before
+creating an HTTP request; a missing or wrong value is `Rejected` with the permanent `RuntimeErrorCodes.SteerKeyRejected`
+and the extension receives no request at all. The extension repeats the comparison because it is the process that can
+act on the message. A wrong key at startup also makes the health check answer `401`, which leaves the session
+queue-only. A bad credential is not retried or downgraded to the queue.
 
 A `POST /steer` is acknowledged only after `pi.sendUserMessage(..., { deliverAs: "steer" })` returns. The adapter then
 reports `Applied`, which means the instruction was accepted for the current turn, not that the agent complied. A
@@ -136,11 +138,14 @@ port 80 or 443. The extension is loaded with `-e` rather than discovered from a 
   session is queue-only, and asserts a `Rejected`/`UnsupportedDeliveryMode` answer with no stdin write.
 - `Immediate_WhenTheExtensionRefuses_Fails_AndNeverFallsBackToStdin` makes `/steer` answer `500`, observes `Failed` and
   no stdin write.
-- `Immediate_WhenTheExtensionRejectsTheAttemptKey_LeavesTheSessionQueueOnly_AndSendsNoSteerRequest` starts with a key
-  the extension does not accept: the health check answers `401`, the session stays queue-only, `Immediate` is
-  rejected, and the extension log contains that health check but no `/steer` request. The missing-key case is covered
-  by `Immediate_WithAMissingSteerKey_LeavesTheSessionQueueOnly_AndRefusesWithoutARequest`, which asserts no extension
-  request and no stdin write.
+- `Immediate_WithAWrongDeliveredSteerKey_IsRefusedBeforeTheExtensionReceivesARequest` starts a reachable session,
+  clears the health-check log, and sends an `Immediate` whose instruction carries a different key. It asserts
+  `Rejected`/`SteerKeyRejected`, an empty extension request log, and no stdin write.
+  `Immediate_WithAMissingDeliveredSteerKey_IsRefusedBeforeTheExtensionReceivesARequest` does the same with no key on
+  the instruction. `Immediate_WhenTheExtensionRejectsTheAttemptKey_LeavesTheSessionQueueOnly_AndSendsNoSteerRequest`
+  covers a key the extension rejects at startup: the health check answers `401`, the session stays queue-only, and
+  `Immediate` is rejected with no `/steer` request. `Immediate_WithAMissingSteerKey_LeavesTheSessionQueueOnly_AndRefusesWithoutARequest`
+  covers a task that carries no key at all, which creates no channel and therefore sends no request.
 - `Immediate_WhenTheExtensionPackageIsMissing_IsQueueOnlyEvenIfAListenerAnswers` puts the channel endpoint in front of
   a listener but points `ExtensionPath` at a missing package: no key file is written, neither channel environment
   variable is exported, `-e` is absent, and the listener sees nothing.

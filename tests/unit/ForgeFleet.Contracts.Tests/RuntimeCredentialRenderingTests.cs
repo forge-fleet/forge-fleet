@@ -1,3 +1,4 @@
+using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Runtime;
 
 namespace ForgeFleet.Contracts.Tests;
@@ -50,6 +51,21 @@ public sealed class RuntimeCredentialRenderingTests
         Assert.DoesNotContain("attempt-token-value", rendered, StringComparison.Ordinal);
         Assert.DoesNotContain("steer-key-value", rendered, StringComparison.Ordinal);
         Assert.Contains("attemptToken=present", rendered, StringComparison.Ordinal);
+        Assert.Contains("steerKey=present", rendered, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AgentInstruction_NeverRendersTheSteerKey()
+    {
+        var instruction = new AgentInstruction(
+            "steer me",
+            DeliveryMode.Immediate,
+            "operator",
+            "steer-key-value");
+
+        var rendered = instruction.ToString();
+
+        Assert.DoesNotContain("steer-key-value", rendered, StringComparison.Ordinal);
         Assert.Contains("steerKey=present", rendered, StringComparison.Ordinal);
     }
 }

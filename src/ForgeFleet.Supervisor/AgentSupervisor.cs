@@ -20,7 +20,7 @@ public sealed class AgentSupervisor(
     ILogger<AgentSupervisor> logger) : IAgentRunHost, IAgentCommandDispatcher
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<long, string> _sessions = [];
+    private readonly Dictionary<long, SessionHandle> _sessions = [];
 
     /// <summary>The adapter's advertised capabilities, so a caller can inspect what this Supervisor can offer.</summary>
     public RuntimeCapabilities Capabilities => runtime.Capabilities;
@@ -60,7 +60,7 @@ public sealed class AgentSupervisor(
 
         lock (_gate)
         {
-            _sessions[assignment.RunId] = session.SessionId;
+            _sessions[assignment.RunId] = new SessionHandle(session.SessionId, assignment.SteerKey);
         }
 
         if (logger.IsEnabled(LogLevel.Information))
@@ -87,7 +87,7 @@ public sealed class AgentSupervisor(
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        string sessionId;
+        SessionHandle session;
         lock (_gate)
         {
             if (!_sessions.TryGetValue(runId, out var found))
@@ -99,16 +99,16 @@ public sealed class AgentSupervisor(
                     $"No runtime session is running for run '{runId}'.");
             }
 
-            sessionId = found;
+            session = found;
         }
 
         return command.Type switch
         {
-            AgentCommandType.Steer => await SteerAsync(sessionId, command, cancellationToken),
-            AgentCommandType.RequestStatus => await StatusAsync(sessionId, cancellationToken),
+            AgentCommandType.Steer => await SteerAsync(session, command, cancellationToken),
+            AgentCommandType.RequestStatus => await StatusAsync(session.SessionId, cancellationToken),
             AgentCommandType.Pause or AgentCommandType.Resume or AgentCommandType.Checkpoint
                 or AgentCommandType.Finalize or AgentCommandType.Cancel => NotYetSupported(command),
-            AgentCommandType.Kill => await AbortAsync(sessionId, cancellationToken),
+            AgentCommandType.Kill => await AbortAsync(session.SessionId, cancellationToken),
             AgentCommandType.ExtendBudget => CommandApplication.Refused(
                 RuntimeErrorCodes.UnsupportedCommand,
                 "A budget extension is a Gateway operation; the Supervisor does not apply it to a runtime."),
@@ -120,23 +120,25 @@ public sealed class AgentSupervisor(
 
     public async Task StopAsync(long runId, CancellationToken cancellationToken)
     {
-        string? sessionId;
+        SessionHandle? session;
         lock (_gate)
         {
-            if (!_sessions.Remove(runId, out sessionId))
+            if (!_sessions.Remove(runId, out var found))
             {
                 return;
             }
+
+            session = found;
         }
 
         // Tell the adapter, not just this dictionary: otherwise a refused report or a lost lease leaves an orphan
         // session running. The interface has a stop operation precisely so a real adapter can honour this contract.
         // SPEC §16.7.
-        await runtime.StopSessionAsync(sessionId, cancellationToken);
+        await runtime.StopSessionAsync(session.SessionId, cancellationToken);
     }
 
     private async Task<CommandApplication> SteerAsync(
-        string sessionId,
+        SessionHandle session,
         RuntimeCommand command,
         CancellationToken cancellationToken)
     {
@@ -147,8 +149,12 @@ public sealed class AgentSupervisor(
                 "A steer without a message carries no instruction.");
         }
 
-        var instruction = new AgentInstruction(message, command.Mode, command.CommandId.ToString(CultureInfo.InvariantCulture));
-        var result = await runtime.SteerAsync(sessionId, instruction, cancellationToken);
+        var instruction = new AgentInstruction(
+            message,
+            command.Mode,
+            command.CommandId.ToString(CultureInfo.InvariantCulture),
+            session.SteerKey);
+        var result = await runtime.SteerAsync(session.SessionId, instruction, cancellationToken);
 
         return result.Status switch
         {
@@ -197,4 +203,7 @@ public sealed class AgentSupervisor(
         CommandApplication.Refused(
             RuntimeErrorCodes.UnsupportedCommand,
             $"The Supervisor does not apply '{command.Type}' yet.");
+
+    /// <summary>The live session plus the attempt key the lease carried, so a delivery can present it unchanged.</summary>
+    private sealed record SessionHandle(string SessionId, string? SteerKey);
 }
