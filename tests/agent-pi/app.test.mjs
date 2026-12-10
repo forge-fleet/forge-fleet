@@ -94,7 +94,9 @@ test('the shipped defaults are the port and grace the Supervisor config names', 
 
 test('a connection that sends no start frame is dropped and frees the slot for the next one', async () => {
     // A listener is reachable by any process in the Pod, including the untrusted agent. A silent connection must not hold
-    // the one session slot forever, so it is closed at the start-frame deadline and the slot is released. ADR-0045.
+    // the one session slot forever, so it is closed at the start-frame deadline and the slot is released. The release is
+    // proven by the *next* connection receiving a record, which a connection destroyed on accept cannot produce.
+    // ADR-0045.
     const server = createBridgeServer({ graceMs: 100, startFrameMs: 150, log: () => {} });
     await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
     const port = server.address().port;
@@ -102,20 +104,34 @@ test('a connection that sends no start frame is dropped and frees the slot for t
     try {
         const silent = net.connect(port, LOOPBACK);
         await new Promise((resolve) => silent.on('connect', resolve));
-
-        // The deadline closes this socket without a start frame. If the slot were still held, the second connection
-        // would be destroyed on accept instead of being served.
         await new Promise((resolve) => silent.on('close', resolve));
 
-        const accepted = net.connect(port, LOOPBACK);
-        const refused = await new Promise((resolve) => {
-            accepted.once('close', () => resolve(!accepted.destroyed || true));
-            accepted.once('connect', () => resolve(true));
-            accepted.once('error', () => resolve(false));
+        const next = net.connect(port, LOOPBACK);
+        next.setEncoding('utf8');
+        let received = '';
+        next.on('data', (chunk) => {
+            received += chunk;
+        });
+        await new Promise((resolve) => next.on('connect', resolve));
+
+        // A frame the bridge answers as a refusal: no working directory. A destroyed-on-accept socket yields no line, so a
+        // JSON reply here proves the slot was released and this session is being served.
+        next.write(`${JSON.stringify({ id: 'slot-check', type: 'start', executable: '/bin/sh', arguments: ['-c', 'exit 0'], environment: {} })}\n`);
+
+        await new Promise((resolve, reject) => {
+            const deadline = setTimeout(() => reject(new Error('no reply within the deadline')), 3000);
+            next.on('data', () => {
+                if (received.includes('\n')) {
+                    clearTimeout(deadline);
+                    resolve();
+                }
+            });
         });
 
-        accepted.destroy();
-        assert.equal(refused, true);
+        const reply = JSON.parse(received.split('\n')[0]);
+        assert.equal(reply.id, 'slot-check');
+        assert.equal(reply.success, false);
+        next.destroy();
     } finally {
         await new Promise((resolve) => server.close(resolve));
     }

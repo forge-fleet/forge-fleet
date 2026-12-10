@@ -14,6 +14,16 @@ export const DEFAULT_START_FRAME_MS = 10000;
 // test binds 0 to get an ephemeral port, so the port is deliberately not a parameter here.
 export function createBridgeServer({ graceMs, startFrameMs = DEFAULT_START_FRAME_MS, log }) {
   let busy = false;
+  let busyLogged = false;
+
+  // One line while the bridge is occupied, not one per attempt: the Supervisor retries, and the operator needs to know
+  // the slot is held, not how many times it was asked. Reset when a session starts so a later busy period logs again.
+  const logOnce = (kind) => {
+    if (kind === 'busy' && !busyLogged) {
+      busyLogged = true;
+      log('refusing a connection: a session is already active');
+    }
+  };
 
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     // One session at a time, never two writers to the same Pi. A connection that arrives while a session is live is
@@ -21,12 +31,18 @@ export function createBridgeServer({ graceMs, startFrameMs = DEFAULT_START_FRAME
     // bridge is still reaping the previous Pi's process group is an ordinary retry rather than a start failure. A queue
     // would let any loopback client — including the untrusted agent — hold a place the Supervisor needs.
     if (busy) {
-      log('refusing a connection: a session is already active');
-      socket.destroy();
+      // A record rather than a bare close. The Supervisor retries a connection reset until its start timeout, so a
+      // silent close would be indistinguishable from a broken bridge and would be retried for the whole deadline. An
+      // explicit refusal is a single retry after a short wait, not a flood of connects. ADR-0045.
+      logOnce('busy');
+      if (!socket.destroyed) {
+        socket.end(`${JSON.stringify({ type: 'event', event: 'busy' })}\n`);
+      }
       return;
     }
 
     busy = true;
+    busyLogged = false;
     serveSession(socket, {
       graceMs,
       startFrameMs,

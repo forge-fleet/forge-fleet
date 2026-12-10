@@ -62,28 +62,42 @@ internal sealed class PiBridgeTransport : PiTransport
         {
             throw new PiRpcStartException(
                 RuntimeErrorCodes.AdapterUnavailable,
-                "Supervisor:Runtime:BridgeEndpoint must be a loopback http(s) URL with an explicit port.");
+                "Supervisor:Runtime:BridgeEndpoint must be an IPv4 loopback http URL with an explicit port and no path.");
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(options.StartTimeout);
 
+        var delay = TimeSpan.FromMilliseconds(25);
         while (true)
         {
-            var attempt = await ConnectAndStartAsync(options, workspace, agentDirectory, providerId, model, steering, deadline.Token)
-                .ConfigureAwait(false);
-            if (attempt.Transport is not null)
-            {
-                return attempt.Transport;
-            }
-
-            // A bridge serves one session at a time and releases its slot when the previous connection closes, which is
-            // a moment after the Supervisor stopped reading it. A sequential attempt is not a second Supervisor
-            // contending for the session, so a short bounded wait is correct; a bridge that is genuinely occupied
-            // exhausts the start timeout and the start is refused. ADR-0045.
             try
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(25), deadline.Token).ConfigureAwait(false);
+                var attempt = await ConnectAndStartAsync(options, workspace, agentDirectory, providerId, model, steering, deadline.Token)
+                    .ConfigureAwait(false);
+                if (attempt.Transport is not null)
+                {
+                    return attempt.Transport;
+                }
+            }
+            catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The start deadline, not the caller, cancelled this attempt: a bridge that never acknowledged is a
+                // refusal, not a cancellation that may escape as an unhandled exception from the Supervisor loop.
+                // SPEC §16.7, ADR-0045.
+                throw new PiRpcStartException(
+                    RuntimeErrorCodes.AdapterUnavailable,
+                    $"The Pi bridge at {options.BridgeEndpoint} did not accept a session before the start timeout.",
+                    exception);
+            }
+
+            // A bridge serves one session at a time and releases its slot when the previous connection closes. A
+            // sequential attempt is a retry, not a second Supervisor contending for the session. The wait backs off so a
+            // genuinely occupied bridge costs a handful of attempts rather than one every 25 ms, and the deadline turns
+            // it into a refusal. ADR-0045.
+            try
+            {
+                await Task.Delay(delay, deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -92,6 +106,8 @@ internal sealed class PiBridgeTransport : PiTransport
                     $"The Pi bridge at {options.BridgeEndpoint} did not accept a session before the start timeout.",
                     exception);
             }
+
+            delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 1000));
         }
     }
 
@@ -111,7 +127,7 @@ internal sealed class PiBridgeTransport : PiTransport
         {
             throw new PiRpcStartException(
                 RuntimeErrorCodes.AdapterUnavailable,
-                "Supervisor:Runtime:BridgeEndpoint must be a loopback http(s) URL with an explicit port.");
+                "Supervisor:Runtime:BridgeEndpoint must be an IPv4 loopback http URL with an explicit port and no path.");
         }
 
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
@@ -166,8 +182,10 @@ internal sealed class PiBridgeTransport : PiTransport
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The caller withdrew the start. That is not an adapter failure, so it propagates as the cancellation every
-            // other await in the start path produces rather than becoming `AdapterUnavailable`. SPEC §16.7.
+            // The token that cancelled this attempt is the caller's or the start deadline; the retry loop tells them
+            // apart. Disposal happens here either way, and the loop converts the deadline case to a refusal while the
+            // caller's cancellation propagates as the cancellation every other await in the start path produces.
+            // SPEC §16.7.
             await DisposeConnectionAsync(network, socket).ConfigureAwait(false);
             throw;
         }
@@ -241,9 +259,9 @@ internal sealed class PiBridgeTransport : PiTransport
     }
 
     /// <summary>
-    /// Reads the one-line acknowledgement. A connection that closes before it is not a refusal: the bridge refused this
-    /// session on accept because another was live, and the caller retries until the start timeout. <see langword="null"/>
-    /// is that transient close. ADR-0045.
+    /// Reads the one-line acknowledgement. A <c>busy</c> event means the bridge was serving another session and the
+    /// caller retries after a short wait; a close with no record is a broken bridge and becomes a refusal rather than an
+    /// unbounded retry. <see langword="null"/> is the busy case. ADR-0045.
     /// </summary>
     private static async Task<byte[]?> ReadAcknowledgedAsync(
         NetworkStream network,
@@ -258,7 +276,11 @@ internal sealed class PiBridgeTransport : PiTransport
             var read = await network.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
-                return null;
+                // The bridge said nothing. That is a broken bridge, not a busy one, so it is refused rather than
+                // retried for the whole start timeout.
+                throw new PiRpcStartException(
+                    RuntimeErrorCodes.AdapterUnavailable,
+                    "The Pi bridge closed the connection without accepting or refusing the session.");
             }
 
             var newline = Array.IndexOf(buffer, (byte)'\n', 0, read);
@@ -281,8 +303,27 @@ internal sealed class PiBridgeTransport : PiTransport
             var line = Encoding.UTF8
                 .GetString(accumulated.GetBuffer(), 0, (int)accumulated.Length)
                 .TrimEnd('\r');
+
+            if (IsBusyRecord(line))
+            {
+                return null;
+            }
+
             ReadAcknowledgement(line, requestId);
             return remainder;
+        }
+    }
+
+    private static bool IsBusyRecord(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            return PiRpcJson.ReadString(document.RootElement, "event") == "busy";
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -353,8 +394,10 @@ internal sealed class PiBridgeTransport : PiTransport
 
         if (!IPAddress.TryParse(parsed.Host, out var address)
             || address.AddressFamily != AddressFamily.InterNetwork
-            || !IPAddress.IsLoopback(address))
+            || !IPAddress.IsLoopback(address)
+            || (parsed.AbsolutePath.Length > 1))
         {
+            // A path is not a prefix this transport honours; accepting one would silently ignore it.
             return false;
         }
 

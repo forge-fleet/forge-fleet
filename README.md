@@ -295,9 +295,10 @@ loopback, so a sidecar Supervisor with a separate PID namespace can drive it
 Pi loads with `-e` ([ADR-0043](docs/adr/0043-pi-immediate-steering-extension-channel.md)). The two are one
 package because they are one image's code with one loopback constant (`loopback.mjs`) between them, but they
 stay separate modules and separate processes: the bridge is Pi's parent and owns the start-frame allowlist and the
-process-group reaper, and the extension runs inside Pi and imports only the loopback constant. The C# `PiEnvironment`
-allowlist and the bridge's `BASE_ENVIRONMENT` are two lists of the same shape, not one shared value, because they
-govern two different processes.
+process-group reaper, and the extension runs inside Pi and imports only the loopback constant. The C# `PiEnvironment` allowlist and the
+bridge's `BASE_ENVIRONMENT` are two separate lists for two different operating environments — a Linux container needs
+`USER`/`LOGNAME`/`SHELL`, a Windows host needs its own names — and both apply the same policy: no name that holds a
+credential.
 
 The **Supervisor** is a separate image, [images/supervisor](images/supervisor), and the agent images do
 not contain it. It runs as its own container beside the agent in the attempt Pod, so the untrusted agent

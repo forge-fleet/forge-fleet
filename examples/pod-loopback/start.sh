@@ -60,11 +60,26 @@ start_bridge() {
 }
 
 probe() {
-    mkdir -p "$state"
-    # A second container in the same network namespace. The probe sends the start frame the adapter sends and reads the
-    # reply the real `pi` in the image produces, so a pass means the bridge started Pi and relayed its records.
+    # The volume the Supervisor writes and Pi reads is a host directory here, mounted into the bridge container at the
+    # agent's path. The probe writes a minimal models.json into it *from its own container* and names that same path in
+    # the frame, so Pi reading it proves the path crosses the container boundary rather than resolving inside one
+    # container. uid 10001 must be able to write it: the directory is created 0777 with the file 0644, both thrown away
+    # by `delete`, because a credential-free probe config is the only thing it holds and it never leaves the host.
+    # Never remove "$state" here: the bridge container already bind-mounted it, and recreating the directory would leave
+    # the mount pointing at a deleted inode. Only create what is missing beneath it.
+    mkdir -p "$state/probe-agent" && chmod -R 0777 "$state"
+    cat > "$state/probe-agent/models.json" <<'JSON'
+{"providers":{"probe":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"no-provider","models":[{"id":"probe"}]}}}
+JSON
+    chmod -R 0777 "$state/probe-agent"
+
+    # A second container in the same network namespace and with the same volume mounted at the same path. It sends the
+    # start frame the adapter sends and reads the reply the real `pi` in the image produces, so a pass means the bridge
+    # started Pi, Pi read the config the probe wrote across the boundary, and its records came back.
     docker run --rm --network "container:$agent" \
         -v "$dir/probe.mjs:/probe.mjs:ro" \
+        -v "$state:/var/run/forge-fleet/agent" \
+        -e PROBE_AGENT_DIR=/var/run/forge-fleet/agent/probe-agent \
         --entrypoint node "$image" /probe.mjs "http://127.0.0.1:$port"
 }
 
