@@ -101,7 +101,6 @@ Deployment — the P1 foundation chart and CRDs exist, but nothing is deployed o
 with the local cluster guide in [docs/guides/local-macos-k3s.md](docs/guides/local-macos-k3s.md).
 The GitOps choice is [ADR-0013](docs/adr/0013-argocd-gitops.md).
 
-
 Observability — the `/metrics` counters, the trace attribute allowlist, and what a status view shows that is
 not derivable yet — is in [docs/observability.md](docs/observability.md); the decision that every metric is a
 read over a durable table and that one allowlist serves both surfaces is
