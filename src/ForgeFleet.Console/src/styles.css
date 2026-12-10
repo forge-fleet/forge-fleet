@@ -1,0 +1,359 @@
+:root {
+  color: #1f2933;
+  background: #f5f7fa;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 1px solid #9aa5b1;
+  background: #fff;
+  border-radius: 0.375rem;
+  padding: 0.4rem 0.8rem;
+}
+
+button:hover {
+  background: #eef2f7;
+}
+
+button.danger {
+  border-color: #b02a37;
+  color: #b02a37;
+}
+
+button.danger:hover {
+  background: #fbeaec;
+}
+
+.app-shell {
+  min-height: 100vh;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1.5rem;
+  background: #102a43;
+  color: #fff;
+}
+
+.app-header .muted {
+  color: #bcccdc;
+  margin-left: auto;
+}
+
+.brand {
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.app-main,
+.login-page {
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.login-page {
+  max-width: 36rem;
+}
+
+label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.75rem;
+}
+
+input,
+textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  border: 1px solid #9aa5b1;
+  border-radius: 0.375rem;
+  padding: 0.5rem;
+}
+
+textarea {
+  min-height: 7rem;
+}
+
+.muted {
+  color: #616e7c;
+}
+
+.form-error,
+.refusal {
+  border: 1px solid #b02a37;
+  background: #fbeaec;
+  color: #7a1c25;
+  border-radius: 0.375rem;
+  padding: 0.75rem 1rem;
+}
+
+.offline-banner {
+  border: 1px solid #8a6d00;
+  background: #fff8db;
+  color: #6b5300;
+  border-radius: 0.375rem;
+  padding: 0.75rem 1rem;
+  font-weight: 600;
+}
+
+.task-list,
+.run-timeline,
+.command-list,
+.event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.task-row,
+.run-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+  width: 100%;
+  border: 1px solid #d9e2ec;
+  border-radius: 0.5rem;
+  background: #fff;
+  padding: 0.75rem 1rem;
+  text-align: left;
+  text-decoration: none;
+  color: inherit;
+}
+
+.run-card {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.run-card.selected {
+  border-color: #2680c2;
+  box-shadow: inset 0 0 0 1px #2680c2;
+}
+
+.run-card-title,
+.task-title {
+  font-weight: 700;
+}
+
+.run-card-meta,
+.command-heading,
+.event-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.run-card-detail,
+.task-detail,
+.command-detail,
+.event-detail {
+  color: #616e7c;
+  font-size: 0.9rem;
+}
+
+.badge {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0.1rem 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.badge-state {
+  background: #e3f8ff;
+  color: #035388;
+  border-color: #b3ecff;
+}
+
+.badge-finished,
+.badge-completed {
+  background: #e3f9e5;
+  color: #0e5814;
+  border-color: #b7ebc0;
+}
+
+.badge-failed,
+.badge-lost,
+.badge-killed,
+.badge-cancelled {
+  background: #fbeaec;
+  color: #7a1c25;
+  border-color: #f5c2c7;
+}
+
+.badge-offline {
+  background: #fff8db;
+  color: #6b5300;
+  border-color: #e6c84f;
+}
+
+.badge-observed {
+  background: #eef2f7;
+  color: #334e68;
+  border-color: #d9e2ec;
+}
+
+.badge-self-reported {
+  background: #fff1e6;
+  color: #8a3d00;
+  border-color: #ffd0a8;
+}
+
+.badge-delivery-accepted {
+  background: #eef2f7;
+  color: #334e68;
+  border-color: #bcccdc;
+}
+
+.badge-delivery-delivered,
+.badge-delivery-acknowledged {
+  background: #e3f8ff;
+  color: #035388;
+  border-color: #b3ecff;
+}
+
+.badge-delivery-applied {
+  background: #e3f9e5;
+  color: #0e5814;
+  border-color: #b7ebc0;
+}
+
+.badge-delivery-rejected,
+.badge-delivery-expired,
+.badge-delivery-failed,
+.badge-delivery-superseded {
+  background: #fbeaec;
+  color: #7a1c25;
+  border-color: #f5c2c7;
+}
+
+.instruction pre {
+  white-space: pre-wrap;
+  background: #fff;
+  border: 1px solid #d9e2ec;
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+.run-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.run-facts dt {
+  font-size: 0.8rem;
+  color: #616e7c;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.run-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.command-row,
+.event-row {
+  background: #fff;
+  border: 1px solid #d9e2ec;
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+
+.command-type,
+.event-type {
+  font-weight: 700;
+}
+
+.event-sequence {
+  color: #829ab1;
+}
+
+.submission {
+  border: 1px solid #2680c2;
+  background: #e3f8ff;
+  border-radius: 0.375rem;
+  padding: 0.75rem 1rem;
+}
+
+.command-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.action-form {
+  flex: 1 1 20rem;
+  background: #fff;
+  border: 1px solid #d9e2ec;
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+}
+
+.budget-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 0.5rem 1rem;
+}
+
+.budget-form legend {
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+}
+
+.budget-form button {
+  align-self: end;
+}
+
+.confirmation-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(15 23 42 / 55%);
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.confirmation-panel {
+  background: #fff;
+  border-radius: 0.5rem;
+  padding: 1.25rem;
+  max-width: 30rem;
+  width: 100%;
+}
+
+.confirmation-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
