@@ -65,6 +65,11 @@ spec:
         # This is a model capability, not a budget grant — the Gateway still caps the attempt.
         - { name: PI_CONTEXT_WINDOW, value: "262144" }
         - { name: PI_MAX_OUTPUT_TOKENS, value: "32768" }
+        # The node has 14 CPUs but this container is limited to 4. Without this, MSBuild, the Roslyn
+        # compiler server, and `dotnet test` each size their workers to 14 and a build OOMs inside a
+        # memory limit that assumed a smaller parallel footprint. DOTNET_PROCESSOR_COUNT makes what
+        # .NET sees for sizing match the CPU limit. See the resources note below.
+        - { name: DOTNET_PROCESSOR_COUNT, value: "2" }
       # Both identities come from Secrets, never from this file, so the example carries no
       # personal data. Create them from your own git config and gh token:
       #
@@ -82,11 +87,24 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: { drop: ["ALL"] }
-      # Storage is bounded with the workspace in mind: a .NET restore plus a build writes to the
-      # emptyDir, so an unbounded one lets a runaway build fill the node.
+        # A review builds and tests the repository, which is the one workload here that can exceed a
+        # small limit. Two things made 2Gi OOM:
+        #
+        #   * The container sees the node's CPU count (14 here), and MSBuild, the Roslyn compiler
+        #     server, and `dotnet test` all scale workers to it, so a 2-CPU limit ran 14-way builds.
+        #     DOTNET_PROCESSOR_COUNT makes what .NET sizes itself against match the limit.
+        #   * The page cache for the restored packages, the workspace, and the obj/bin output counts
+        #     against `memory.max` too. A clean `dotnet test` of this repository reached 2047 MiB
+        #     of a 2048 MiB limit, so the limit was the whole budget and nothing was left for the
+        #     kernel's bookkeeping.
+        #
+        # The limit is now larger than any measured run (see docs/dev-setup.md § Resource size) and
+        # the env below removes the over-parallelism. Storage is bounded with the workspace in mind:
+        # a .NET restore plus a build writes to the emptyDir, so an unbounded one lets a runaway
+        # build fill the node.
       resources:
-        requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 1Gi }
-        limits: { cpu: "2", memory: 2Gi, ephemeral-storage: 8Gi }
+        requests: { cpu: 100m, memory: 1Gi, ephemeral-storage: 1Gi }
+        limits: { cpu: "4", memory: 6Gi, ephemeral-storage: 10Gi }
       volumeMounts:
         - { name: workspace, mountPath: /workspace }
   volumes:
