@@ -7,6 +7,7 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Configuration.AddLocalSettingsFile();
 
 var options = SupervisorControlPlaneOptions.Bind(builder.Configuration);
+var runtimeOptions = SupervisorRuntimeOptions.Bind(builder.Configuration);
 
 // A Supervisor that cannot reach the Control Plane cannot report the run it starts, and a run the platform does not
 // see as running is one nobody can end. Refuse to start instead of idling, exactly as the Worker does.
@@ -23,16 +24,24 @@ if (options.HeartbeatInterval <= TimeSpan.Zero || options.PollInterval <= TimeSp
 }
 
 builder.Services.AddSingleton(options);
+builder.Services.AddSingleton(runtimeOptions);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddHttpClient<IWorkerClient, ControlPlaneWorkerClient>();
 builder.Services.AddHttpClient<ILeaseClient, ControlPlaneLeaseClient>();
 builder.Services.AddHttpClient<ICommandClient, ControlPlaneCommandClient>();
 builder.Services.AddHttpClient<IRunStartClient, ControlPlaneRunStartClient>();
 
-// The first adapter is deterministic and proves the contract: it advertises Queueing only, so an Immediate steer is
-// a real capability refusal, and it records what it accepted so the refusal is observable. A real coding engine is a
-// separate change and must not assume this fake's behaviour holds for it. SPEC §16.7.
-builder.Services.AddSingleton<IAgentRuntime, FakeAgentRuntime>();
+// The adapter is config-selected and never silently replaced. The fake remains the default for local development and
+// contract tests; the Pi adapter speaks the real RPC protocol when Supervisor:Runtime:Adapter is Pi. An unknown value
+// has already been refused by SupervisorRuntimeOptions.Bind. SPEC §16.7.
+if (string.Equals(runtimeOptions.Adapter, SupervisorRuntimeOptions.PiAdapter, StringComparison.Ordinal))
+{
+    builder.Services.AddSingleton<IAgentRuntime, PiRpcAgentRuntime>();
+}
+else
+{
+    builder.Services.AddSingleton<IAgentRuntime, FakeAgentRuntime>();
+}
 builder.Services.AddSingleton<IAgentRunHost, AgentSupervisor>();
 
 builder.Services.AddHostedService(sp => new SupervisorLoop(
