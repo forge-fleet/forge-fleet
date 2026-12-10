@@ -79,7 +79,7 @@ jobs:
       # which address the bridge binds. Node is already installed for the console, and these tests need no Docker, no
       # cluster, and no real Pi. ADR-0045.
       - name: Test the agent-side bridge
-        run: node --test tests/agent-pi/
+        run: node --test tests/agent-pi/*.test.mjs
 
       # The agent and skill frontmatter is YAML that nothing else reads at build time. An
       # unquoted `: ` in a `description` turns the file into a parse error that the editor and
