@@ -61,7 +61,8 @@ public sealed class CommandListEndpointTests(PostgresFixture fixture)
         {
             Content = JsonContent.Create(new
             {
-                taskId = "task-1",
+                taskId = _factory.SeedTask(),
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
             }),
@@ -370,7 +371,7 @@ public sealed class CommandListEndpointTests(PostgresFixture fixture)
         using var clientB = ownerB.CreateClient();
 
         // A run really exists in project A, created through the endpoint under A's own token.
-        var runId = await CreateRunAsync(clientA);
+        var runId = await CreateRunAsync(clientA, projectA);
 
         Assert.Equal(
             HttpStatusCode.OK,
@@ -437,13 +438,25 @@ public sealed class CommandListEndpointTests(PostgresFixture fixture)
         return (await response.Content.ReadFromJsonAsync<JsonObject>())!["projectId"]!.GetValue<long>();
     }
 
-    private static async Task<long> CreateRunAsync(HttpClient client)
+    private static async Task<long> CreateRunAsync(HttpClient client, long projectId)
     {
+        var taskResponse = await client.PostAsync(
+            $"/v1/projects/{projectId.ToString(CultureInfo.InvariantCulture)}/tasks",
+            JsonContent.Create(new
+            {
+                instruction = "do the work",
+                repositoryUrl = TestTasks.RepositoryUrl,
+                branch = TestTasks.Branch,
+            }));
+        taskResponse.EnsureSuccessStatusCode();
+        var taskId = (await taskResponse.Content.ReadFromJsonAsync<JsonObject>())!["taskId"]!.GetValue<long>();
+
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = JsonContent.Create(new
             {
-                taskId = "task-1",
+                taskId,
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
             }),

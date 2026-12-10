@@ -13,7 +13,7 @@ public sealed class DisabledGitHubCredentialClient : IGitHubCredentialClient
 
     public bool Enabled => false;
 
-    public Task<GitHubCredentialOutcome> MintAsync(string taskId, CancellationToken cancellationToken) =>
+    public Task<GitHubCredentialOutcome> MintAsync(string? repositoryUrl, CancellationToken cancellationToken) =>
         Task.FromResult<GitHubCredentialOutcome>(new GitHubCredentialOutcome.NotRequired());
 
     public Task<GitHubCredentialOutcome> RevokeAsync(

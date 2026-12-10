@@ -29,6 +29,8 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
         await using var db = await fixture.CreateDbContextAsync();
         _projectId = await TestProjects.SeedAsync(db);
+        // One revision per run id this class uses, so each seeded run has its own revision. SPEC §11.1.
+        await TestTasks.SeedAsync(db, _projectId, revisions: 250);
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
@@ -66,7 +68,11 @@ public sealed class PostgresRunReconcilerStoreTests(PostgresFixture fixture)
         {
             RunId = runId,
             ProjectId = _projectId,
-            TaskId = "task-1",
+            TaskId = 1,
+            RequirementsRevision = runId,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = deadline ?? at.AddHours(1),

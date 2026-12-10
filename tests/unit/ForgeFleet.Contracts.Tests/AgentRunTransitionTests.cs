@@ -10,7 +10,11 @@ public sealed class AgentRunTransitionTests
     {
         RunId = 1,
         ProjectId = 1,
-        TaskId = "task-1",
+        TaskId = 1,
+        RequirementsRevision = 1,
+        RepositoryUrl = "https://github.com/acme/repo.git",
+        Branch = "main",
+        Instruction = "do the work",
         AgentId = "developer",
         AttemptId = "attempt-1",
         Deadline = Now.AddMinutes(90),

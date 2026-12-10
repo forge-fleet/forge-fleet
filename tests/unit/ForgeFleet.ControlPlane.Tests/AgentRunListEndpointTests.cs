@@ -38,13 +38,14 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
     private Task<HttpResponseMessage> ListAsync(string? query = null) =>
         _client.GetAsync($"/v1/agent-runs{query}");
 
-    private async Task<long> CreateRunAsync(string? taskId = null, string? agentId = null)
+    private async Task<long> CreateRunAsync(long? taskId = null, string? agentId = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = JsonContent.Create(new
             {
-                taskId = taskId ?? "task-1",
+                taskId = taskId ?? _factory.SeedTask(),
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = agentId ?? "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 30,
@@ -119,7 +120,7 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
         // Three runs exist before paging begins; one is inserted while the caller is between pages.
         for (var i = 0; i < 3; i++)
         {
-            await CreateRunAsync(taskId: $"seed-{i.ToString(CultureInfo.InvariantCulture)}");
+            await CreateRunAsync();
         }
 
         var first = await (await ListAsync("?max=2")).Content.ReadFromJsonAsync<JsonObject>();
@@ -131,7 +132,7 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
 
         // A run created after the first page gets a larger id, so it sorts below the cursor and cannot
         // be paged over, skipped, or repeated. It is the newest run, which the caller has already passed.
-        var concurrent = await CreateRunAsync(taskId: "concurrent");
+        var concurrent = await CreateRunAsync();
         Assert.True(concurrent > firstIds[0], "a later create always has the larger id");
 
         var rest = await (await ListAsync($"?max=2&after={cursor.ToString(CultureInfo.InvariantCulture)}"))
@@ -169,14 +170,16 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
     [Fact]
     public async Task List_FiltersByTaskAgentAndAttempt()
     {
-        var wanted = await CreateRunAsync(taskId: "task-a", agentId: "developer");
-        await CreateRunAsync(taskId: "task-b", agentId: "reviewer");
+        var taskA = _factory.SeedTask();
+        var taskB = _factory.SeedTask();
+        var wanted = await CreateRunAsync(taskId: taskA, agentId: "developer");
+        await CreateRunAsync(taskId: taskB, agentId: "reviewer");
 
-        var byTask = await (await ListAsync("?taskId=task-a")).Content.ReadFromJsonAsync<JsonObject>();
+        var byTask = await (await ListAsync($"?taskId={taskA.ToString(CultureInfo.InvariantCulture)}")).Content.ReadFromJsonAsync<JsonObject>();
         Assert.Equal(wanted, Assert.Single(byTask!["runs"]!.AsArray())!["runId"]!.GetValue<long>());
 
         var byAgent = await (await ListAsync("?agentId=reviewer")).Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("task-b", Assert.Single(byAgent!["runs"]!.AsArray())!["taskId"]!.GetValue<string>());
+        Assert.Equal(taskB, Assert.Single(byAgent!["runs"]!.AsArray())!["taskId"]!.GetValue<long>());
 
         await using var scope = _factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
@@ -257,13 +260,21 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
         await using (var scope = _factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var taskId = await TestTasks.SeedAsync(
+                db,
+                _factory.ProjectId,
+                revisions: AgentRunListEndpoints.MaxPageSize + 5);
             for (var i = 0; i < AgentRunListEndpoints.MaxPageSize + 5; i++)
             {
                 db.AgentRuns.Add(new AgentRunRecord
                 {
                     RunId = i + 1,
                     ProjectId = _factory.ProjectId,
-                    TaskId = "task-1",
+                    TaskId = taskId,
+                    RequirementsRevision = i + 1,
+                    RepositoryUrl = TestTasks.RepositoryUrl,
+                    Branch = TestTasks.Branch,
+                    Instruction = TestTasks.Instruction,
                     AgentId = "developer",
                     AttemptId = $"attempt-seed-{i.ToString(CultureInfo.InvariantCulture)}",
                     State = AgentRunState.Pending,
@@ -296,13 +307,30 @@ public sealed class AgentRunListEndpointTests(PostgresFixture fixture)
         return body!["projectId"]!.GetValue<long>();
     }
 
+    private static async Task<long> CreateTaskAsync(HttpClient client)
+    {
+        var response = await client.PostAsync(
+            "/v1/tasks",
+            JsonContent.Create(new
+            {
+                instruction = "do the work",
+                repositoryUrl = TestTasks.RepositoryUrl,
+                branch = TestTasks.Branch,
+            }));
+        response.EnsureSuccessStatusCode();
+
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        return body!["taskId"]!.GetValue<long>();
+    }
+
     private static async Task CreateRunForAsync(HttpClient client)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = JsonContent.Create(new
             {
-                taskId = "task-1",
+                taskId = await CreateTaskAsync(client),
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 30,

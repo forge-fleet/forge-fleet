@@ -26,6 +26,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
         await using var db = await fixture.CreateDbContextAsync();
         _projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, _projectId);
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
@@ -50,13 +51,17 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
     /// Seeds a Running run at version 2 by walking the table, then persisting it. The attempt id
     /// derives from the run id because a run is unique per attempt.
     /// </summary>
-    private static async Task SeedRunningRunAsync(ControlPlaneDbContext db, long runId = 1)
+    private static async Task SeedRunningRunAsync(ControlPlaneDbContext db, long runId = 1, long taskId = 1)
     {
         var run = new AgentRun
         {
             RunId = runId,
             ProjectId = _projectId,
-            TaskId = "task-1",
+            TaskId = taskId,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
             Deadline = Now.AddHours(1),
@@ -70,17 +75,23 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await db.SaveChangesAsync();
     }
 
-    private static NewAgentRun NewRun(string attemptId, string key, DateTimeOffset now) => new()
-    {
-        ProjectId = _projectId,
-        TaskId = "task-1",
-        AgentId = "developer",
-        AttemptId = attemptId,
-        Deadline = now.AddHours(1),
-        CreatedAt = now,
-        IdempotencyKey = key,
-        ActorId = "owner-1",
-    };
+    private static NewAgentRun NewRun(
+        string attemptId,
+        string key,
+        DateTimeOffset now,
+        long taskId = 1,
+        long requirementsRevision = 1) => new()
+        {
+            ProjectId = _projectId,
+            TaskId = taskId,
+            RequirementsRevision = requirementsRevision,
+            AgentId = "developer",
+            AttemptId = attemptId,
+            Deadline = now.AddHours(1),
+            CreatedAt = now,
+            IdempotencyKey = key,
+            ActorId = "owner-1",
+        };
 
     private static AgentCommand Command(
         AgentCommandType type,
@@ -277,6 +288,7 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
         await using (var reseed = await fixture.CreateDbContextAsync())
         {
             _projectId = await TestProjects.SeedAsync(reseed);
+            await TestTasks.SeedAsync(reseed, _projectId);
         }
 
         await using (var wrongStateDb = await fixture.CreateDbContextAsync())
@@ -285,7 +297,11 @@ public sealed class PostgresAgentRunStoreTests(PostgresFixture fixture)
             {
                 RunId = 1,
                 ProjectId = _projectId,
-                TaskId = "task-1",
+                TaskId = 1,
+                RequirementsRevision = 1,
+                RepositoryUrl = "https://github.com/acme/repo.git",
+                Branch = "main",
+                Instruction = "do the work",
                 AgentId = "developer",
                 AttemptId = "attempt-1",
                 Deadline = Now.AddHours(1),
@@ -460,6 +476,7 @@ Now,
         await using (var reseed = await fixture.CreateDbContextAsync())
         {
             _projectId = await TestProjects.SeedAsync(reseed);
+            await TestTasks.SeedAsync(reseed, _projectId);
         }
 
         await using var killDb = await fixture.CreateDbContextAsync();
@@ -575,7 +592,7 @@ Now,
     {
         await using var db = await fixture.CreateDbContextAsync();
         await SeedRunningRunAsync(db, 1);
-        await SeedRunningRunAsync(db, 2);
+        await SeedRunningRunAsync(db, 2, await TestTasks.SeedAsync(db, _projectId));
         var store = await CreateStoreAsync();
 
         var first = await store.SubmitAsync(Command(AgentCommandType.Steer, 2, "k1", 1), _projectId, Now, default);
@@ -916,7 +933,11 @@ Now,
     {
         var store = await CreateStoreAsync();
         await store.CreateAsync(NewRun("attempt-a", "key-a", Now), Now, default);
-        await store.CreateAsync(NewRun("attempt-b", "key-b", Now), Now, default);
+        await using (var taskDb = await fixture.CreateDbContextAsync())
+        {
+            var taskId = await TestTasks.SeedAsync(taskDb, _projectId);
+            await store.CreateAsync(NewRun("attempt-b", "key-b", Now, taskId), Now, default);
+        }
 
         var page = await store.ListAsync(
             new AgentRunListQuery(_projectId, null, null, null, null, null, null, 50),
@@ -940,12 +961,17 @@ Now,
         // genuinely cheaper, so a small table would not prove the index is the one the list gets.
         await using (var seed = await fixture.CreateDbContextAsync())
         {
+            var taskId = await TestTasks.SeedAsync(seed, _projectId, revisions: 400);
             for (var i = 0; i < 400; i++)
             {
                 seed.AgentRuns.Add(new AgentRunRecord
                 {
                     ProjectId = _projectId,
-                    TaskId = "task-1",
+                    TaskId = taskId,
+                    RequirementsRevision = i + 1,
+                    RepositoryUrl = TestTasks.RepositoryUrl,
+                    Branch = TestTasks.Branch,
+                    Instruction = TestTasks.Instruction,
                     AgentId = "developer",
                     AttemptId = $"attempt-seed-{i.ToString(CultureInfo.InvariantCulture)}",
                     State = AgentRunState.Pending,

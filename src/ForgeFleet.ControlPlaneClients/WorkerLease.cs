@@ -12,7 +12,11 @@ public sealed record WorkerLease(
     DateTimeOffset ExpiresAt,
     string? AttemptToken = null,
     string AttemptId = "",
-    string TaskId = "",
+    long TaskId = 0,
+    long RequirementsRevision = 0,
+    string RepositoryUrl = "",
+    string Branch = "",
+    string Instruction = "",
     string? InstallationToken = null,
     DateTimeOffset? InstallationTokenExpiresAt = null)
 {
@@ -23,6 +27,7 @@ public sealed record WorkerLease(
     /// </summary>
     public override string ToString() =>
         $"WorkerLease(leaseId={LeaseId}, runId={RunId}, epoch={LeaseEpoch}, expires={ExpiresAt:O}, " +
+        $"taskId={TaskId}, requirementsRevision={RequirementsRevision}, " +
         $"attemptToken={(AttemptToken is null ? "none" : "present")}, " +
         $"installationToken={(InstallationToken is null ? "none" : "present")})";
 }

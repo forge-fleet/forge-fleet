@@ -26,7 +26,7 @@ public sealed class SupervisorLoopTests
     };
 
     private static WorkerLease Lease() =>
-        new(1, 1, 3, Now.AddSeconds(60), AttemptId: "attempt-1", TaskId: "task-1");
+        new(1, 1, 3, Now.AddSeconds(60), AttemptId: "attempt-1", TaskId: 1);
 
     [Fact]
     public async Task AClaimedRun_StartsTheAdapter_ReportsRunning_ThenAppliesAndReportsTheCommandsAnswer()

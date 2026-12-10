@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -19,12 +20,16 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
 {
     private ControlPlaneFactory _factory = null!;
     private HttpClient _client = null!;
+    private long _taskId;
+    private long _requirementsRevision;
 
     public async Task InitializeAsync()
     {
         await fixture.ResetAsync();
         _factory = new ControlPlaneFactory(fixture.ConnectionString);
         _client = _factory.CreateClient();
+        _taskId = _factory.SeedTask();
+        _requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision;
     }
 
     public Task DisposeAsync()
@@ -34,13 +39,15 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         return Task.CompletedTask;
     }
 
-    private static object Body(
+    private object Body(
         string? attemptId = null,
-        string? taskId = "task-1",
+        long? taskId = null,
         string? agentId = "developer",
-        int? durationMinutes = 30) => new
+        int? durationMinutes = 30,
+        long? requirementsRevision = null) => new
         {
-            taskId,
+            taskId = taskId ?? _taskId,
+            requirementsRevision = requirementsRevision ?? _requirementsRevision,
             agentId,
             attemptId = attemptId ?? $"attempt-{Guid.NewGuid():n}",
             durationMinutes,
@@ -88,6 +95,14 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var stored = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
         Assert.Equal(attemptId, stored.AttemptId);
         Assert.Equal(Contracts.Lifecycle.AgentRunState.Pending, stored.State);
+        Assert.Equal(_taskId, stored.TaskId);
+        Assert.Equal(_requirementsRevision, stored.RequirementsRevision);
+        Assert.Equal(TestTasks.RepositoryUrl, stored.RepositoryUrl);
+        Assert.Equal(TestTasks.Branch, stored.Branch);
+        Assert.Equal(TestTasks.Instruction, stored.Instruction);
+
+        var task = await db.Tasks.SingleAsync(t => t.TaskId == _taskId);
+        Assert.Equal(Contracts.Tasks.TaskState.Ready, task.State);
 
         var events = await db.AgentEvents.ToListAsync();
         Assert.Single(events);
@@ -150,8 +165,9 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var attemptId = $"attempt-{Guid.NewGuid():n}";
         var key = $"key-{Guid.NewGuid():n}";
 
-        var first = await PostAsync(Body(attemptId, taskId: "task-a"), key);
-        var second = await PostAsync(Body(attemptId, taskId: "task-b"), key);
+        var otherTaskId = _factory.SeedTask();
+        var first = await PostAsync(Body(attemptId), key);
+        var second = await PostAsync(Body(attemptId, taskId: otherTaskId), key);
 
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
@@ -165,7 +181,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await SendWithKeyAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 deadline,
@@ -189,7 +206,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 10,
@@ -206,7 +224,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 deadline = DateTimeOffset.UtcNow.AddMinutes(-1),
@@ -225,7 +244,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 10,
@@ -253,7 +273,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     public async Task Create_MissingAttemptId_Is400()
     {
         var response = await PostAsync(
-            new { taskId = "task-1", agentId = "developer", durationMinutes = 10 },
+            new { taskId = _taskId, requirementsRevision = _requirementsRevision, agentId = "developer", durationMinutes = 10 },
             $"key-{Guid.NewGuid():n}");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -302,7 +322,7 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     public async Task Create_MissingField_Is400_WithAStableReason()
     {
         var response = await PostAsync(
-            new { taskId = "task-1", agentId = "developer", durationMinutes = 10 },
+            new { taskId = _taskId, requirementsRevision = _requirementsRevision, agentId = "developer", durationMinutes = 10 },
             $"key-{Guid.NewGuid():n}");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
@@ -312,36 +332,161 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Create_PaddedButStorableIdentifier_IsAccepted_ThenStoredTrimmed()
+    public async Task Create_MissingTaskId_Is400_WithAStableReason()
     {
-        // Length is judged on the stored value, so incidental padding that trims within the column is
-        // accepted and stored trimmed, exactly as before the shared identifier rule. Refusing it would
-        // tighten the run API for no gain. SPEC §12.3.
-        var taskId = "  " + new string('t', 200) + "  ";
-        var response = await PostAsync(Body(taskId: taskId), $"key-{Guid.NewGuid():n}");
+        var response = await PostAsync(
+            new
+            {
+                requirementsRevision = _requirementsRevision,
+                agentId = "developer",
+                attemptId = $"attempt-{Guid.NewGuid():n}",
+                durationMinutes = 10,
+            },
+            $"key-{Guid.NewGuid():n}");
 
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.True(body!["runId"]!.GetValue<long>() > 0);
-
-        // Stored trimmed, so the read-back matches what the client sent minus the padding.
-        var get = await _client.GetAsync($"/v1/agent-runs/{body["runId"]!.GetValue<long>()}");
-        get.EnsureSuccessStatusCode();
-        var run = await get.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal(taskId.Trim(), run!["taskId"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("RequiredFieldMissing", problem["reason"]?.GetValue<string>());
     }
 
     [Fact]
-    public async Task Create_IdentifierWithTrailingWhitespace_IsAccepted_AndStoredTrimmed()
+    public async Task Create_MissingRequirementsRevision_Is400_WithAStableReason()
     {
-        // A trailing newline is trimmed and stored clean; refusing it would tighten the run API. SPEC §12.3.
-        var response = await PostAsync(Body(taskId: "task-1\n"), $"key-{Guid.NewGuid():n}");
+        var response = await PostAsync(
+            new
+            {
+                taskId = _taskId,
+                agentId = "developer",
+                attemptId = $"attempt-{Guid.NewGuid():n}",
+                durationMinutes = 10,
+            },
+            $"key-{Guid.NewGuid():n}");
 
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        var get = await _client.GetAsync($"/v1/agent-runs/{body!["runId"]!.GetValue<long>()}");
-        var run = await get.Content.ReadFromJsonAsync<JsonObject>();
-        Assert.Equal("task-1", run!["taskId"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("RequiredFieldMissing", problem["reason"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_UnknownTask_Is404_WithAStableReason()
+    {
+        var response = await PostAsync(
+            Body(taskId: long.MaxValue),
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("TaskNotFound", problem["reason"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Create_SupersededRevision_Is409_AndWritesNoRun()
+    {
+        var revised = await AddRevisionAsync();
+        Assert.Equal(HttpStatusCode.OK, revised.StatusCode);
+
+        var response = await PostAsync(
+            Body(requirementsRevision: _requirementsRevision),
+            $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("RequirementsRevisionSuperseded", problem["reason"]?.GetValue<string>());
+
+        await AssertNoRunWasWritten();
+    }
+
+    [Fact]
+    public async Task Create_RevisionThatAlreadyHasARun_Is409_AndWritesNoSecondRun()
+    {
+        var first = await PostAsync(Body(), $"key-{Guid.NewGuid():n}");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+
+        var second = await PostAsync(Body(), $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        var problem = await second.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("TaskRevisionAlreadyHasRun", problem["reason"]?.GetValue<string>());
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Single(await db.AgentRuns.ToListAsync());
+        Assert.Single(await db.AgentEvents.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Create_TaskThatIsNotReady_Is409_AndWritesNoRun()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var task = await db.Tasks.SingleAsync(t => t.TaskId == _taskId);
+            task.State = Contracts.Tasks.TaskState.Running;
+            await db.SaveChangesAsync();
+        }
+
+        var response = await PostAsync(Body(), $"key-{Guid.NewGuid():n}");
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("TaskNotReady", problem["reason"]?.GetValue<string>());
+
+        await AssertNoRunWasWritten();
+    }
+
+    [Fact]
+    public async Task Create_SnapshotsTheRevision_SoALaterRevisionCannotChangeTheRun()
+    {
+        var created = await PostAsync(Body(), $"key-{Guid.NewGuid():n}");
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var runId = (await created.Content.ReadFromJsonAsync<JsonObject>())!["runId"]!.GetValue<long>();
+
+        var revised = await AddRevisionAsync();
+        Assert.Equal(HttpStatusCode.OK, revised.StatusCode);
+
+        // The task now points elsewhere, but the accepted run keeps the instruction and branch it was
+        // created with: a new revision changes future work, never work already handed out. SPEC §11.1.
+        var inspection = await _client.GetAsync(
+            $"/v1/agent-runs/{runId.ToString(CultureInfo.InvariantCulture)}");
+        Assert.Equal(HttpStatusCode.OK, inspection.StatusCode);
+
+        var body = await inspection.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(body);
+        Assert.Equal(_requirementsRevision, body["requirementsRevision"]!.GetValue<long>());
+        Assert.Equal(TestTasks.RepositoryUrl, body["repositoryUrl"]!.GetValue<string>());
+        Assert.Equal(TestTasks.Branch, body["branch"]!.GetValue<string>());
+        Assert.Equal(TestTasks.Instruction, body["instruction"]!.GetValue<string>());
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var stored = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+        Assert.Equal(TestTasks.RepositoryUrl, stored.RepositoryUrl);
+        Assert.Equal(TestTasks.Branch, stored.Branch);
+        Assert.Equal(TestTasks.Instruction, stored.Instruction);
+    }
+
+    private async Task<HttpResponseMessage> AddRevisionAsync() =>
+        await _client.PostAsync(
+            $"/v1/tasks/{_taskId.ToString(CultureInfo.InvariantCulture)}/revisions",
+            JsonContent.Create(new
+            {
+                instruction = "revised requirements",
+                repositoryUrl = "https://github.com/acme/other.git",
+                branch = "feature",
+            }));
+
+    private async Task AssertNoRunWasWritten()
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        Assert.Empty(await db.AgentRuns.ToListAsync());
+        Assert.Empty(await db.AgentEvents.ToListAsync());
     }
 
     [Fact]
@@ -365,7 +510,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 10,
@@ -386,7 +532,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 10,
@@ -406,7 +553,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 durationMinutes = 100_000_000,
@@ -422,7 +570,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var response = await PostAsync(
             new
             {
-                taskId = "task-1",
+                taskId = _taskId,
+                requirementsRevision = _requirementsRevision,
                 agentId = "developer",
                 attemptId = $"attempt-{Guid.NewGuid():n}",
                 deadline = DateTimeOffset.Parse("9999-12-31T23:59:59+00:00", CultureInfo.InvariantCulture),
@@ -449,7 +598,8 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
         var deadline = clock.GetUtcNow().AddSeconds(2);
         var body = new
         {
-            taskId = "task-1",
+            taskId = _taskId,
+            requirementsRevision = _requirementsRevision,
             agentId = "developer",
             attemptId,
             deadline,

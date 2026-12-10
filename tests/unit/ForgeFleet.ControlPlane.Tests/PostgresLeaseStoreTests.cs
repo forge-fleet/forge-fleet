@@ -28,6 +28,7 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
         // endpoint, so they seed the project the row is bound to. SPEC §10, ADR-0030.
         await using var db = await fixture.CreateDbContextAsync();
         _projectId = await TestProjects.SeedAsync(db);
+        await TestTasks.SeedAsync(db, _projectId);
     }
 
     public Task DisposeAsync() => Task.CompletedTask;
@@ -54,7 +55,8 @@ public sealed class PostgresLeaseStoreTests(PostgresFixture fixture)
             new NewAgentRun
             {
                 ProjectId = _projectId,
-                TaskId = "task-1",
+                TaskId = 1,
+                RequirementsRevision = 1,
                 AgentId = "developer",
                 AttemptId = $"attempt-{runId.ToString(CultureInfo.InvariantCulture)}",
                 Deadline = now.AddHours(1),

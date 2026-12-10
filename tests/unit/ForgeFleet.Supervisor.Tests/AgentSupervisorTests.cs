@@ -30,9 +30,13 @@ public sealed class AgentSupervisorTests
     private static AgentRunAssignment Assignment() => new()
     {
         RunId = 1,
-        TaskId = "task-1",
+        TaskId = 1,
         AttemptId = "attempt-1",
         LeaseEpoch = 1,
+        RequirementsRevision = 7,
+        RepositoryUrl = "https://github.com/acme/repo.git",
+        Branch = "feature/issue-72",
+        Instruction = "Bind the run to the task revision.",
     };
 
     [Fact]
@@ -44,6 +48,24 @@ public sealed class AgentSupervisorTests
 
         Assert.True(report.Started);
         Assert.Null(report.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Start_PassesTheRunsRevisionAndSnapshotToTheAdapter_Unchanged()
+    {
+        var (supervisor, runtime) = Create();
+        var assignment = Assignment();
+
+        await supervisor.StartAsync(assignment, CancellationToken.None);
+
+        // SPEC §16.6: the adapter starts the work the control plane accepted, not a task it re-reads. The
+        // revision, repository, branch, and instruction are the run's snapshot and must arrive verbatim.
+        var started = Assert.Single(runtime.StartedTasks);
+        Assert.Equal(assignment.TaskId, started.TaskId);
+        Assert.Equal(assignment.RequirementsRevision, started.RequirementsRevision);
+        Assert.Equal(assignment.RepositoryUrl, started.RepositoryUrl);
+        Assert.Equal(assignment.Branch, started.Branch);
+        Assert.Equal(assignment.Instruction, started.Instruction);
     }
 
     [Fact]

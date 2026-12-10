@@ -120,7 +120,13 @@ public sealed class RunStartEndpointTests(PostgresFixture fixture)
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
             Content = new StringContent(
-                JsonSerializer.Serialize(new { taskId = "task-1", agentId = "developer", attemptId = $"attempt-{Guid.NewGuid():n}" }),
+                JsonSerializer.Serialize(new
+                {
+                    taskId = _factory.SeedTask(),
+                    requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
+                    agentId = "developer",
+                    attemptId = $"attempt-{Guid.NewGuid():n}",
+                }),
                 Encoding.UTF8,
                 "application/json"),
         };

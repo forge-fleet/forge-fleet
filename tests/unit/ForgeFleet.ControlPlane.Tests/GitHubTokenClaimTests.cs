@@ -52,9 +52,8 @@ public sealed class GitHubTokenClaimTests(PostgresFixture fixture)
         new(JsonSerializer.Serialize(content), Encoding.UTF8, "application/json");
 
     /// <summary>
-    /// Creates a task with a repository binding and then a run that names it, so a claim resolves the binding the
-    /// same way production does rather than from a seeded row. The run's <c>TaskId</c> is the minted key, which is
-    /// how the claim finds the revision until #72 puts the snapshot on the run. ADR-0039.
+    /// Creates a task with a repository binding and then a run that names it, so a claim mints for the repository
+    /// snapshotted onto the run rather than for one the test seeded there directly. ADR-0039.
     /// </summary>
     private static async Task<long> CreateRunForRepositoryAsync(HttpClient client, long projectId)
     {
@@ -74,7 +73,8 @@ public sealed class GitHubTokenClaimTests(PostgresFixture fixture)
             Content = new StringContent(
                 JsonSerializer.Serialize(new
                 {
-                    taskId = taskId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    taskId,
+                    requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
                     agentId = "developer",
                     attemptId = $"attempt-{Guid.NewGuid():n}",
                 }),
@@ -531,26 +531,16 @@ public sealed class GitHubTokenClaimTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task A_run_with_no_repository_binding_claims_without_an_installation_token()
+    public async Task A_broker_that_requires_no_token_grants_the_claim_without_one()
     {
-        // The substitute reports "no binding" the way the real service does when the task names no repository.
-        // The rule itself — a task id that is not a minted key, and a task with no revision, both meaning "no
-        // token needed" — is asserted against the real service in GitHubCredentialSealingTests, because a
-        // substitute here would only be asserting its own flag. ADR-0039.
+        // The substitute reports "no token needed" the way the real service does when the deployment has no
+        // GitHub App configured. The rule itself is asserted against the real service in
+        // GitHubCredentialSealingTests, because a substitute here would only be asserting its own flag. ADR-0039.
         var github = new RecordingGitHubCredentialClient { NotRequired = true };
         using var factory = Factory(github);
         using var client = factory.CreateClient();
         await RegisterWorkerAsync(client);
-
-        // A run whose task names no repository: the claim asks, the answer is "no token needed", and the lease is
-        // granted without one. The text task id is a run created before intake minted keys, which is the one case
-        // the bridge in GitHubCredentialService treats as unbound. ADR-0039.
-        using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
-        {
-            Content = Json(new { taskId = "task-legacy", agentId = "developer", attemptId = $"attempt-{Guid.NewGuid():n}" }),
-        };
-        create.Headers.Add("Idempotency-Key", $"key-{Guid.NewGuid():n}");
-        (await client.SendAsync(create)).EnsureSuccessStatusCode();
+        await CreateRunForRepositoryAsync(client, _projectId);
 
         var response = await ClaimAsync(client);
 

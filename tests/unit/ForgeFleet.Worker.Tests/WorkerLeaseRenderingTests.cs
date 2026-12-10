@@ -18,7 +18,7 @@ public sealed class WorkerLeaseRenderingTests
             DateTimeOffset.UnixEpoch,
             AttemptToken: "attempt-token-plaintext",
             AttemptId: "attempt-1",
-            TaskId: "1",
+            TaskId: 1,
             InstallationToken: "ghs_installation_token_plaintext");
 
         var rendered = lease.ToString();

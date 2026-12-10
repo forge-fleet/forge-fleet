@@ -34,10 +34,10 @@ public sealed class AgentSupervisor(
             RunId = assignment.RunId,
             TaskId = assignment.TaskId,
             AttemptId = assignment.AttemptId,
-            // No requirements revision is carried by a lease today, so the adapter is told the run's first
-            // revision rather than a number invented here. SPEC §16.6 leaves resume to a later change.
-            RequirementsRevision = 1,
-            Instruction = null,
+            RequirementsRevision = assignment.RequirementsRevision,
+            RepositoryUrl = assignment.RepositoryUrl,
+            Branch = assignment.Branch,
+            Instruction = assignment.Instruction,
             // The attempt-scoped credential the lease carried, if any. The adapter presents it to the Gateway; it is
             // never the provider key. LLM-01.
             AttemptToken = assignment.AttemptToken,

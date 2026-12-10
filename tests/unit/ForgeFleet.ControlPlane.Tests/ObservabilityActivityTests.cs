@@ -95,7 +95,11 @@ public sealed class ObservabilityActivityTests
         {
             RunId = 42,
             ProjectId = 1,
-            TaskId = "task-1",
+            TaskId = 1,
+            RequirementsRevision = 1,
+            RepositoryUrl = "https://github.com/acme/repo.git",
+            Branch = "main",
+            Instruction = "do the work",
             AgentId = "developer",
             AttemptId = "attempt-42",
             Deadline = now.AddHours(1),

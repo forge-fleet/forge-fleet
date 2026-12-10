@@ -10,8 +10,8 @@ internal sealed class GitHubCredentialClient(GitHubCredentialService service) : 
 {
     public bool Enabled => service.Enabled;
 
-    public Task<GitHubCredentialOutcome> MintAsync(string taskId, CancellationToken cancellationToken) =>
-        service.MintAsync(taskId, cancellationToken);
+    public Task<GitHubCredentialOutcome> MintAsync(string? repositoryUrl, CancellationToken cancellationToken) =>
+        service.MintAsync(repositoryUrl, cancellationToken);
 
     public Task<GitHubCredentialOutcome> RevokeAsync(
         GitHubInstallationCredential? sealedToken,

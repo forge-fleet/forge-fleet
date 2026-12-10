@@ -11,6 +11,18 @@ public enum AgentRunErrorCode
     /// <summary>No run exists with that id. SPEC §12.3.</summary>
     RunNotFound,
 
+    /// <summary>The task does not exist in the caller's project. SPEC §12.3, ADR-0030.</summary>
+    TaskNotFound,
+
+    /// <summary>The task has a newer requirements revision than the run requested. SPEC §11.1.</summary>
+    RequirementsRevisionSuperseded,
+
+    /// <summary>The requested task revision already has a run. SPEC §11.1, §16.4.</summary>
+    TaskRevisionAlreadyHasRun,
+
+    /// <summary>The task is not in a state that accepts a run. SPEC §11.1.</summary>
+    TaskNotReady,
+
     /// <summary>The attempt already has a run and this create is not a replay of it. SPEC §10, §16.4.</summary>
     AttemptAlreadyHasRun,
 

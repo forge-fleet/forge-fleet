@@ -1,7 +1,6 @@
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.ControlPlane.Persistence;
 using ForgeFleet.Integrations;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.ControlPlane.GitHub;
@@ -26,34 +25,29 @@ namespace ForgeFleet.ControlPlane.GitHub;
 /// </para>
 /// </remarks>
 public sealed class GitHubCredentialService(
-    ControlPlaneDbContext db,
     IGitHubTokenBroker broker,
     IOptions<GitHubIntegrationOptions> options,
-    ILogger<GitHubCredentialService> logger,
-    Func<string, CancellationToken, Task<string?>>? repositoryUrlOf = null)
+    ILogger<GitHubCredentialService> logger)
 {
     /// <summary>Whether this host is configured to mint. A host without App credentials mints nothing.</summary>
     public bool Enabled => options.Value.Enabled;
 
     /// <summary>
-    /// Mints a token for the repository the run's task names, sealed and ready to persist.
+    /// Mints a token for the repository the run snapshotted, sealed and ready to persist.
     /// </summary>
     /// <remarks>
-    /// The repository URL currently lives on the task revision rather than on the run, because binding a run
-    /// to a revision snapshot is issue #72. Until that lands, the run's <c>TaskId</c> is resolved to the task's
-    /// current revision here; a task id that is not a minted key names no revision, so the run needs no token.
-    /// That is a bridge, not the final shape: when #72 puts the snapshot on the run this lookup disappears.
+    /// The URL is passed in from the run row rather than looked up from the task: the run must keep the
+    /// binding it was created with even after the task gains a revision that points elsewhere. SPEC §11.1,
+    /// ADR-0039.
     /// </remarks>
-    public async Task<GitHubCredentialOutcome> MintAsync(string taskId, CancellationToken cancellationToken)
+    public async Task<GitHubCredentialOutcome> MintAsync(string? repositoryUrl, CancellationToken cancellationToken)
     {
         if (!Enabled)
         {
             return new GitHubCredentialOutcome.NotRequired();
         }
 
-        var repositoryUrl = await (repositoryUrlOf ?? ReadRepositoryUrlAsync)(taskId, cancellationToken);
-
-        if (repositoryUrl is null)
+        if (string.IsNullOrWhiteSpace(repositoryUrl))
         {
             return new GitHubCredentialOutcome.NotRequired();
         }
@@ -84,7 +78,7 @@ public sealed class GitHubCredentialService(
             // A rejected key is caught here too, and deliberately: it is a configuration fault, not a caller
             // error, so it must become the documented 503 and a requeue rather than a 500 escaping the claim.
             // The reason is safe to log; a request body or a credential is not. SPEC §18.1, SPEC §19.
-            logger.LogWarning(ex, "Could not mint a GitHub installation token for task {TaskId}.", taskId);
+            logger.LogWarning(ex, "Could not mint a GitHub installation token for the run's repository.");
             return new GitHubCredentialOutcome.Failed("The GitHub installation token could not be minted.");
         }
     }
@@ -137,29 +131,6 @@ public sealed class GitHubCredentialService(
     {
         record.GitHubTokenCiphertext = null;
         record.GitHubTokenExpiresAt = null;
-    }
-
-    /// <summary>
-    /// The repository URL the run's task names: its highest requirements revision. A task id that is not a minted key
-    /// names no revision, and a run created before intake minted keys is one such run. ADR-0039.
-    /// </summary>
-    private async Task<string?> ReadRepositoryUrlAsync(string taskId, CancellationToken cancellationToken)
-    {
-        if (!long.TryParse(
-                taskId,
-                System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var mintedTaskId))
-        {
-            return null;
-        }
-
-        return await db.TaskRevisions
-            .AsNoTracking()
-            .Where(revision => revision.TaskId == mintedTaskId)
-            .OrderByDescending(revision => revision.RequirementsRevision)
-            .Select(revision => revision.RepositoryUrl)
-            .FirstOrDefaultAsync(cancellationToken);
     }
 
     private byte[]? ReadKey() => GitHubIntegrationOptions.ReadSealingKey(options.Value.TokenSealingKey);

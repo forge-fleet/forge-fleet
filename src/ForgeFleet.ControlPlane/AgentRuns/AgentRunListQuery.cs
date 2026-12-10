@@ -19,7 +19,7 @@ namespace ForgeFleet.ControlPlane.AgentRuns;
 public sealed record AgentRunListQuery(
     long ProjectId,
     AgentRunState? State,
-    string? TaskId,
+    long? TaskId,
     string? AttemptId,
     string? AgentId,
     DateTimeOffset? CreatedAfter,

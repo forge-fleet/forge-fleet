@@ -44,7 +44,13 @@ public sealed class WorkspaceEndpointTests(PostgresFixture fixture)
     {
         using var create = new HttpRequestMessage(HttpMethod.Post, "/v1/agent-runs")
         {
-            Content = JsonContent.Create(new { taskId = "task-1", agentId = "developer", attemptId }),
+            Content = JsonContent.Create(new
+            {
+                taskId = _factory.SeedTask(),
+                requirementsRevision = Contracts.Tasks.TaskRevision.FirstRevision,
+                agentId = "developer",
+                attemptId,
+            }),
         };
         create.Headers.Add("Idempotency-Key", $"key-{attemptId}");
         (await _client.SendAsync(create)).EnsureSuccessStatusCode();

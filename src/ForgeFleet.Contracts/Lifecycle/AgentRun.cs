@@ -16,7 +16,24 @@ public sealed class AgentRun
     /// </summary>
     public required long ProjectId { get; init; }
 
-    public required string TaskId { get; init; }
+    /// <summary>The minted task key this run executes. SPEC §10.</summary>
+    public required long TaskId { get; init; }
+
+    /// <summary>
+    /// The requirements revision this run was created from. Fixed at create time, so a later revision of
+    /// the same task never changes what this run was asked to do. SPEC §11.1, §11.4.
+    /// </summary>
+    public required long RequirementsRevision { get; init; }
+
+    /// <summary>The repository URL snapshot this run was created from. SPEC §10, §11.1.</summary>
+    public required string RepositoryUrl { get; init; }
+
+    /// <summary>The branch snapshot this run was created from. SPEC §10, §11.1.</summary>
+    public required string Branch { get; init; }
+
+    /// <summary>The instruction snapshot this run was created from, stored verbatim. SPEC §11.4.</summary>
+    public required string Instruction { get; init; }
+
     public required string AgentId { get; init; }
     public required string AttemptId { get; init; }
     public string? WorkspaceId { get; init; }
@@ -111,7 +128,11 @@ public sealed class AgentRun
     public static AgentRun Create(
         long runId,
         long projectId,
-        string taskId,
+        long taskId,
+        long requirementsRevision,
+        string repositoryUrl,
+        string branch,
+        string instruction,
         string agentId,
         string attemptId,
         DateTimeOffset deadline,
@@ -119,7 +140,11 @@ public sealed class AgentRun
     {
         ArgumentOutOfRangeException.ThrowIfNegative(runId);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(projectId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(taskId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(taskId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requirementsRevision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryUrl);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(instruction);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId);
         ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
 
@@ -136,6 +161,10 @@ public sealed class AgentRun
             RunId = runId,
             ProjectId = projectId,
             TaskId = taskId,
+            RequirementsRevision = requirementsRevision,
+            RepositoryUrl = repositoryUrl,
+            Branch = branch,
+            Instruction = instruction,
             AgentId = agentId,
             AttemptId = attemptId,
             Deadline = deadline,
@@ -157,6 +186,10 @@ public sealed class AgentRun
             RunId = snapshot.RunId,
             ProjectId = snapshot.ProjectId,
             TaskId = snapshot.TaskId,
+            RequirementsRevision = snapshot.RequirementsRevision,
+            RepositoryUrl = snapshot.RepositoryUrl,
+            Branch = snapshot.Branch,
+            Instruction = snapshot.Instruction,
             AgentId = snapshot.AgentId,
             AttemptId = snapshot.AttemptId,
             WorkspaceId = snapshot.WorkspaceId,
