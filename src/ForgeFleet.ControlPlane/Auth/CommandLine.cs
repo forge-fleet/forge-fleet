@@ -11,6 +11,19 @@ namespace ForgeFleet.ControlPlane.Auth;
 /// </remarks>
 public sealed class CommandLine
 {
+    /// <summary>
+    /// Whether <paramref name="args"/> invoke <paramref name="verb"/>. The verb is the first argument, not any argument:
+    /// `Array.IndexOf` made `users create --username migrate` look like a `migrate` invocation, and `migrate` is dispatched
+    /// before `users`, so that command printed "migrations applied" and did nothing. A leading `--` is skipped because the
+    /// .NET host may pass it before the verb. ADR-0003, ADR-0047.
+    /// </summary>
+    public static bool IsVerb(string[] args, string verb)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        var index = args.Length > 0 && args[0] == "--" ? 1 : 0;
+        return args.Length > index && string.Equals(args[index], verb, StringComparison.Ordinal);
+    }
+
     private readonly List<KeyValuePair<string, string>> _pairs;
 
     private CommandLine(List<KeyValuePair<string, string>> pairs) => _pairs = pairs;

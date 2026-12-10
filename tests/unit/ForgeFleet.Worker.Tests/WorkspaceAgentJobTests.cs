@@ -98,4 +98,44 @@ public sealed class WorkspaceAgentJobTests
         }));
         Assert.True(WorkspaceAgentOptions.SatisfiesEnabledRequirements(AgentEnabled()));
     }
+
+    [Theory]
+    [InlineData("repo@sha256:")]
+    [InlineData("repo@sha256:abc")]
+    [InlineData("repo@sha256:000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("repo@sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    public void AMalformedDigestIsNotPinned(string image)
+    {
+        // The old gate was `Contains("@sha256:")`, which accepted a truncated digest and an empty one — both produce an
+        // image that can never resolve. The shape is exactly 64 lowercase hex characters (SEC-08).
+        Assert.False(WorkspaceAgentOptions.IsDigestPinned(image));
+    }
+
+    [Fact]
+    public void AnImageWithTheSwitchOffDoesNotStartAJob()
+    {
+        // Enabled is the switch and the only one. The template used to treat any non-empty Image as enabled, so an
+        // operator's explicit off-value did nothing and a tag-only image could reach a Job through that branch.
+        var desired = new WorkspaceTemplate(Workspace(), new WorkspaceAgentOptions
+        {
+            Enabled = false,
+            Image = "ghcr.io/forge-fleet/forge-fleet/agent-pi:latest",
+        }).Render(7, "attempt-agent");
+
+        Assert.Null(desired.Agent);
+    }
+
+    [Fact]
+    public void AnInvalidAgentSpecIsRefusedBeforeItReachesTheApiServer()
+    {
+        // A RunAsUser of 0, a relative workspace path or a negative backoff is rejected by the API server at apply, which
+        // the provisioner maps to Retry forever. Failing in Validate makes it a startup-shaped failure instead.
+        var options = Workspace();
+        Assert.Throws<InvalidOperationException>(() => new WorkspaceTemplate(options, new WorkspaceAgentOptions
+        {
+            Enabled = true,
+            Image = Image,
+            RunAsUser = 0,
+        }).Render(7, "attempt-agent"));
+    }
 }

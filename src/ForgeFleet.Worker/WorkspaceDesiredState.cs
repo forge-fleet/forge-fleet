@@ -50,8 +50,37 @@ public sealed record WorkspaceDesiredState
     /// complete, both policy types are present, and an allow list exists. The template is fixed, so failing
     /// here is a bug rather than a configuration to work around (SPEC §17 SEC-02, SEC-03).
     /// </summary>
+    /// <summary>
+    /// Rejects a value the API server would refuse, so a misconfiguration is a startup-shaped failure rather than a
+    /// provision that retries forever. The agent branch exists because the Job is the one object whose fields the template
+    /// copies straight from configuration (SPEC §16.7, ADR-0028).
+    /// </summary>
     public void Validate()
     {
+        if (Agent is { } agent)
+        {
+            if (!WorkspaceAgentOptions.IsDigestPinned(agent.Image))
+            {
+                throw new InvalidOperationException(
+                    $"The attempt Job's image '{agent.Image}' is not digest-pinned; SEC-08 requires name@sha256:<64 hex>.");
+            }
+
+            if (agent.RunAsUser <= 0)
+            {
+                throw new InvalidOperationException("The attempt Job's RunAsUser must be positive.");
+            }
+
+            if (string.IsNullOrWhiteSpace(agent.WorkspacePath) || !agent.WorkspacePath.StartsWith('/'))
+            {
+                throw new InvalidOperationException("The attempt Job's WorkspacePath must be an absolute path.");
+            }
+
+            if (agent.BackoffLimit < 0)
+            {
+                throw new InvalidOperationException("The attempt Job's BackoffLimit must not be negative.");
+            }
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(Namespace);
 
         foreach (var (key, value) in Labels)

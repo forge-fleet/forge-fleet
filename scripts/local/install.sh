@@ -29,7 +29,11 @@ dev_dir="${FORGEFLEET_INSTALL_DIR:-$repo_root/.dev/k8s}"
 dev_stack_dir="${FORGEFLEET_DEV_STACK_DIR:-$repo_root/.dev}"
 worker_id="${WORKER_ID:-worker-local}"
 timeout_seconds="${TIMEOUT_SECONDS:-300}"
-worker_image="${WORKER_IMAGE:-ghcr.io/forge-fleet/forge-fleet/worker:0.1.0}"
+# The Worker image. The default is a local build from this checkout, because a published tag does not exist until the
+# image workflow has run on `main` and a clone must work before that (P1 on #128). Set WORKER_IMAGE to a published
+# digest-pinned reference to skip the build.
+worker_image="${WORKER_IMAGE:-forgefleet/worker:local}"
+worker_image_built=0
 # The agent image the Worker starts per attempt. Empty keeps the namespace-only mode; a value must be digest-pinned, and
 # the chart refuses a tag-only one before the cluster sees it (SEC-08).
 agent_image="${AGENT_IMAGE:-}"
@@ -50,10 +54,30 @@ rand_base64() { openssl rand -base64 32; }
 # authenticate with no visible difference. Every read of one goes through here.
 read_secret() { tr -d '\r\n' <"$1"; }
 
+# Whether the file's JWT is still valid. The token is a credential with an `exp`; a file that exists is not the same as a
+# credential the Control Plane still accepts, and reusing an expired one makes a re-install report success while the
+# Worker is refused. The `exp` claim is read without verifying the signature: this side only needs to know whether to mint
+# a new one, and verification is the Control Plane's job (ADR-0003).
+worker_token_valid() {
+  [ -s "$worker_token_file" ] || return 1
+  local payload expiry now
+  payload=$(cut -d. -f2 "$worker_token_file" | tr '_-' '/+')
+  case $(( ${#payload} % 4 )) in
+    2) payload="$payload==" ;;
+    3) payload="$payload=" ;;
+  esac
+  expiry=$(printf '%s' "$payload" | openssl base64 -d -A 2>/dev/null \
+    | sed -n 's/.*"exp":\([0-9]*\).*/\1/p')
+  [ -n "$expiry" ] || return 1
+  now=$(date +%s)
+  # A minute of margin: a token that expires while the install runs is a token that fails immediately after it.
+  [ "$expiry" -gt "$((now + 60))" ]
+}
+
 ensure_worker_token() {
   mkdir -p "$dev_dir"
   chmod 700 "$dev_dir"
-  if [ -s "$worker_token_file" ]; then
+  if worker_token_valid; then
     return 0
   fi
 
@@ -96,12 +120,38 @@ apply_worker_secret() {
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 }
 
+# Build the Worker image when the reference is the default local tag. Docker Desktop's Kubernetes cannot see the host's
+# image store, so the build is loaded straight into the node's containerd — the same import the install used by hand.
+build_worker_image() {
+  case "$worker_image" in
+    *@sha256:*|ghcr.io/*)
+      return 0 ;;
+  esac
+  [ "${worker_image##*:}" = "local" ] || return 0
+  [ "$worker_image_built" = "1" ] && return 0
+
+  require docker
+  docker buildx build --build-context repo="$repo_root" \
+    --tag "$worker_image" --load "$repo_root/images/worker" >/dev/null \
+    || fail "the Worker image did not build"
+  # A kind node has its own image store; importing is what makes the tag resolvable inside the cluster. Skipped when the
+  # node is not a Docker container (a real cluster pulls from a registry the operator configured).
+  if docker exec -n desktop-control-plane true >/dev/null 2>&1; then
+    docker save "$worker_image" -o "$dev_dir/worker-image.tar" \
+      && docker exec -i desktop-control-plane ctr -n k8s.io images import - <"$dev_dir/worker-image.tar" >/dev/null \
+      && rm -f "$dev_dir/worker-image.tar"
+  fi
+  worker_image_built=1
+  log "worker image built: $worker_image"
+}
+
 install_worker() {
   helm upgrade --install "$release_worker" "$repo_root/charts/forgefleet-worker" \
     --namespace "$platform_namespace" \
     --set "namespace=$platform_namespace" \
-    --set "image.repository=${worker_image%:*}" \
-    --set "image.tag=${worker_image##*:}" \
+    --set-string "image.repository=${worker_image%:*}" \
+    --set-string "image.tag=${worker_image##*:}" \
+    --set "image.pullPolicy=IfNotPresent" \
     --set "controlPlane.baseUrl=$control_plane_url_in_cluster" \
     --set "controlPlanePolicy.offCluster.hostGatewayCIDR=$host_gateway_cidr" \
     --set "kubernetesApi.cidr=${api_endpoint%:*}/32" \
@@ -162,6 +212,7 @@ install() {
 
   ensure_core_namespace
   install_foundation
+  build_worker_image
   ensure_worker_token
   apply_worker_secret
   install_worker

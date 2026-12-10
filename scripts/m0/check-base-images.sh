@@ -32,6 +32,9 @@ images=(
   "images/supervisor/Dockerfile|mcr.microsoft.com/dotnet/runtime-deps|11.0"
   "images/agent-pi-dotnet/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
   "images/agent-pi-java/Dockerfile|docker.io/library/eclipse-temurin|25-jdk-jammy"
+  # The Worker image (#76). Same SDK and runtime digests as the gateway, listed per file so a drift is visible.
+  "images/worker/Dockerfile|mcr.microsoft.com/dotnet/sdk|11.0"
+  "images/worker/Dockerfile|mcr.microsoft.com/dotnet/aspnet|11.0"
 )
 
 stale=0
@@ -85,11 +88,11 @@ echo
 echo "Forge Fleet images referenced by the install charts:"
 
 # chart|values path to the image repository|values path to the digest
+# Only the charts an install actually runs. The Control Plane and Gateway charts exist but the local install keeps those
+# processes on the host (`make dev-stack`), and there is no chart at all for PostgreSQL, so listing them would report tags
+# for images nothing starts.
 charts=(
-  "charts/forgefleet-control-plane|image"
-  "charts/forgefleet-gateway|deployment.image"
   "charts/forgefleet-worker|image"
-  "charts/forgefleet-postgres|image"
 )
 
 unpinned=0

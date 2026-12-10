@@ -87,7 +87,7 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options, WorkspaceAgentOp
             },
         };
 
-        if (agent.Enabled || IsConfigured(agent))
+        if (agent.Enabled)
         {
             state = state with
             {
@@ -99,6 +99,16 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options, WorkspaceAgentOp
                     BackoffLimit = agent.BackoffLimit,
                     WorkspacePath = agent.WorkspacePath,
                     RunAsUser = agent.RunAsUser,
+                    // The LimitRange's per-container defaults, not the quota's namespace totals: one agent consuming the
+                    // whole namespace budget would leave nothing for a sidecar, and a hard-coded constant could exceed a
+                    // lowered quota and be refused by admission (SPEC §16.8).
+                    Resources = new WorkspaceAgentResources
+                    {
+                        RequestsCpu = options.LimitRange.DefaultRequestCpu,
+                        RequestsMemory = options.LimitRange.DefaultRequestMemory,
+                        LimitsCpu = options.LimitRange.DefaultCpu,
+                        LimitsMemory = options.LimitRange.DefaultMemory,
+                    },
                 },
             };
         }
@@ -111,13 +121,6 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options, WorkspaceAgentOp
     /// A value the template cannot render without. Refusing here is a startup-time-shaped failure promoted to
     /// render time: the Worker's host validates these too, so a blank one is a bug rather than a request.
     /// </summary>
-    /// <summary>
-    /// An image is what makes an agent; the other fields only shape it. A blank image with <c>Enabled</c> unset is the
-    /// namespace-only mode, while a configured image without the switch is still an intent the operator expressed and the
-    /// startup validation would otherwise have to duplicate this decision.
-    /// </summary>
-    private static bool IsConfigured(WorkspaceAgentOptions agent) => !string.IsNullOrWhiteSpace(agent.Image);
-
     private static string Required(string? value, string name) =>
         string.IsNullOrWhiteSpace(value)
             ? throw new InvalidOperationException(

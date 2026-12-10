@@ -109,14 +109,14 @@ worker-image-check:
 
 # Render the Worker chart and compare its ClusterRole with the permissions the Worker proves at startup, then remove one
 # verb from the rendered Role and require the comparison to fail. helm, ruby, and bash only; no cluster, no credential.
-# The same command the CI job runs.
+# ci.yml runs the same command in the required job.
 worker-rbac-check:
 	./scripts/worker/verify-worker-rbac.sh
 
-# Install the vertical slice's trusted half on the current kubectl context: namespaces, PostgreSQL, the ordered
-# migration, the LLM Gateway, the egress proxy, the Control Plane with the console, and the Worker. Docker Desktop's
-# Kubernetes is the documented target; see docs/guides/local-macos-k3s.md. Credentials are generated into .dev/k8s
-# (gitignored) on the first run and reused. Re-running converges; nothing is recreated. Issue #76, SPEC §20.1 AC-10.
+# Install the cluster side on the current kubectl context: the platform foundation, the Worker with its ServiceAccount and
+# RBAC, and the egress proxy only when INSTALL_EGRESS=true. PostgreSQL, the Control Plane and the LLM Gateway stay on the
+# host under `make dev-stack`; see docs/guides/local-macos-k3s.md §10.1. The Worker token is minted into .dev/k8s
+# (gitignored) and re-minted when it has expired. Re-running converges; nothing is recreated. Issue #76, SPEC §20.1 AC-10.
 install:
 	$(ROOT)/scripts/local/install.sh install
 
