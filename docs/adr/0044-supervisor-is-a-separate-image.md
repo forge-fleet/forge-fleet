@@ -20,8 +20,8 @@ Two problems made that shape wrong for the product, not merely for the build:
 1. **The agent and the Supervisor would share a uid and a PID namespace.** The Supervisor authenticates to the
    Control Plane with a bearer token. A process's environment is readable by its own uid through
    `/proc/<pid>/environ` on Linux, so a command the model runs in the same container could read the token from the
-   Supervisor's environment and impersonate it. [PiProcessFactory](../../src/ForgeFleet.Supervisor/PiProcessFactory.cs)
-   already gives the *child* Pi an allowlisted environment; that defends the child, not the sibling.
+   Supervisor's environment and impersonate it. [PiProcessTransport](../../src/ForgeFleet.Supervisor/PiProcessTransport.cs)
+   (then `PiProcessFactory`) already gives the *child* Pi an allowlisted environment; that defends the child, not the sibling.
    [SPEC §6.2](../../SPEC.md#62-what-talks-to-what) says "nothing in `ws-per-attempt` talks to the cloud host
    directly", and a same-container Supervisor is the largest version of that exception.
 2. **A .NET SDK in every agent image is a toolchain nobody asked for.** The agent image exists to carry Pi, a

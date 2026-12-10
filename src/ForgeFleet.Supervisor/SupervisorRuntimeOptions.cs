@@ -64,6 +64,22 @@ public sealed class SupervisorRuntimeOptions
     /// </summary>
     public string? BridgeEndpoint { get; set; }
 
+    /// <summary>
+    /// The directory Pi's configuration is written to in <see cref="TransportBridge"/> mode, as a path inside the agent
+    /// container. It must be a volume both containers mount: the Supervisor writes <c>models.json</c> and the steer key
+    /// here, and Pi reads them from the other container, whose filesystem namespace is otherwise separate. A relative
+    /// path, or the Supervisor's own temp directory, is refused rather than handed across the bridge as a path Pi
+    /// cannot open. ADR-0045.
+    /// </summary>
+    public string AgentDirectoryPath { get; set; } = "/var/run/forge-fleet/agent";
+
+    /// <summary>
+    /// The mount point of the shared attempt volume in the Supervisor container. The per-session directory is created
+    /// beneath it, so the path this host writes to and the <see cref="AgentDirectoryPath"/> it sends in the frame are
+    /// the same file under two mounts. Used only by <see cref="TransportBridge"/>. ADR-0045.
+    /// </summary>
+    public string SharedVolumePath { get; set; } = "/var/run/forge-fleet/agent";
+
     /// <summary>Whether a session reaches Pi over the bridge instead of starting it as a child.</summary>
     public bool UsesBridge =>
         string.Equals(Transport?.Trim(), TransportBridge, StringComparison.OrdinalIgnoreCase);
@@ -130,6 +146,25 @@ public sealed class SupervisorRuntimeOptions
         options.Transport = string.Equals(transport, TransportBridge, StringComparison.OrdinalIgnoreCase)
             ? TransportBridge
             : TransportProcess;
+
+        // The bridge hands a path to a process in another container. Both halves must be absolute, or the frame names a
+        // directory Pi cannot resolve, so a relative value is refused here rather than at the first session. The
+        // per-session directory keeps its 0700 mode under whichever mount the Supervisor sees. ADR-0045, LLM-01.
+        if (options.UsesBridge)
+        {
+            RequireAbsolute(options.AgentDirectoryPath, nameof(AgentDirectoryPath));
+            RequireAbsolute(options.SharedVolumePath, nameof(SharedVolumePath));
+        }
+
         return options;
+    }
+
+    private static void RequireAbsolute(string? path, string name)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        {
+            throw new InvalidOperationException(
+                $"Supervisor:Runtime:{name} must be an absolute path when Supervisor:Runtime:Transport is '{TransportBridge}'.");
+        }
     }
 }

@@ -17,7 +17,7 @@ const REFUSED = 'refused';
 // onRelease is called exactly once, when this session can no longer accept work: Pi exited, the frame was refused, or
 // the Supervisor's connection closed. The listener uses it to admit the next session, rather than waiting for the TCP
 // close event, which a half-closed socket can delay past the point where the Supervisor has given up.
-export function serveSession(socket, { graceMs, log, listenAddress, onRelease }) {
+export function serveSession(socket, { graceMs, startFrameMs, log, listenAddress, onRelease }) {
   let released = false;
   const release = () => {
     if (released) {
@@ -34,6 +34,27 @@ export function serveSession(socket, { graceMs, log, listenAddress, onRelease })
   let state = CONTROL;
   let child = null;
   let graceTimer = null;
+
+  // The start frame is the only thing that may occupy the slot before Pi exists. A listener is reachable by any process
+  // in the Pod, including the untrusted agent, so a silent connection that never frames must not hold the one session
+  // forever. A frame that has not arrived by the deadline closes the connection and frees the slot; the real Supervisor
+  // sends it immediately, so this only ever drops a client that is not it. ADR-0045.
+  let startDeadline = setTimeout(() => {
+    startDeadline = null;
+    if (state === CONTROL) {
+      log('dropping a connection that sent no start frame before the deadline');
+      socket.destroy();
+      release();
+    }
+  }, startFrameMs);
+  startDeadline.unref?.();
+
+  const clearStartDeadline = () => {
+    if (startDeadline !== null) {
+      clearTimeout(startDeadline);
+      startDeadline = null;
+    }
+  };
 
   const reply = (record) => {
     if (!socket.destroyed) {
@@ -79,6 +100,7 @@ export function serveSession(socket, { graceMs, log, listenAddress, onRelease })
 
   socket.on('end', () => stopChild('the Supervisor closed the bridge connection'));
   socket.on('close', () => {
+    clearStartDeadline();
     stopChild('the bridge connection closed');
     release();
   });
@@ -100,6 +122,7 @@ export function serveSession(socket, { graceMs, log, listenAddress, onRelease })
       const rest = control.subarray(newline + 1);
       control = null;
       state = STARTING;
+      clearStartDeadline();
       start(line, rest);
       return;
     }
@@ -154,7 +177,10 @@ export function serveSession(socket, { graceMs, log, listenAddress, onRelease })
         child.stdin.write(rest);
       }
 
-      child.stdout.pipe(socket);
+      // End the socket only once stdout has drained. `exit` fires before the pipe has flushed, so ending the socket
+      // there can drop Pi's last response through ERR_STREAM_WRITE_AFTER_END; the pipe's own `end` is the point at
+      // which every record has been handed to the socket. ADR-0045.
+      child.stdout.pipe(socket, { end: false });
       child.stdout.on('end', () => {
         if (!socket.destroyed) {
           socket.end();
@@ -180,9 +206,9 @@ export function serveSession(socket, { graceMs, log, listenAddress, onRelease })
         // Pi's own exit does not prove its group is empty: a tool can leave a daemon behind.
         killProcessGroup(child.pid);
         release();
-        if (!socket.destroyed) {
-          socket.end();
-        }
+
+        // Do not end the socket here: stdout may still hold the records Pi wrote before exiting, and the `end` handler
+        // above closes the socket once they are flushed. If the pipe is already gone, that handler has run.
       });
 
       child.once('error', (error) => {

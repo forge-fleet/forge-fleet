@@ -48,16 +48,25 @@ internal static class PiLaunch
         string agentDirectory,
         PiSteerLaunch? steering)
     {
+        return ExtraEnvironmentCore(options, agentDirectory, steering?.Port, steering?.KeyFile);
+    }
+
+    private static Dictionary<string, string> ExtraEnvironmentCore(
+        SupervisorRuntimeOptions options,
+        string agentDirectory,
+        int? steerPort,
+        string? steerKeyFile)
+    {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["PI_CODING_AGENT_DIR"] = agentDirectory,
         };
 
-        if (steering is not null)
+        if (steerPort is not null && steerKeyFile is not null)
         {
             environment["FORGEFLEET_STEER_PORT"] =
-                steering.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            environment["FORGEFLEET_STEER_KEY_FILE"] = steering.KeyFile;
+                steerPort.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            environment["FORGEFLEET_STEER_KEY_FILE"] = steerKeyFile;
             // The header name is not a secret, and the extension must read the same one the adapter sends. Keeping
             // it in the environment means the setting has one source rather than a hardcoded copy in the package.
             environment["FORGEFLEET_STEER_KEY_HEADER"] = options.Steering.KeyHeader;

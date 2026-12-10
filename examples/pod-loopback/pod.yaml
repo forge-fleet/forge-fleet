@@ -36,8 +36,6 @@ spec:
       env:
         # Loopback only: this port reaches the Supervisor container and nothing outside the Pod.
         - { name: FORGEFLEET_BRIDGE_PORT, value: "43124" }
-        # Pi needs a configuration directory; the workspace is where the probe starts it.
-        - { name: PI_CODING_AGENT_DIR, value: "/tmp/agent" }
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: { drop: ["ALL"] }
@@ -48,7 +46,7 @@ spec:
         limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi }
       volumeMounts:
         - { name: workspace, mountPath: /workspace }
-        - { name: agent-config, mountPath: /tmp/agent }
+        - { name: attempt-state, mountPath: "/var/run/forge-fleet/agent" }
     - name: supervisor
       image: forgefleet/supervisor:local
       imagePullPolicy: Never
@@ -60,16 +58,25 @@ spec:
         - { name: Supervisor__ControlPlane__Token, value: "not-used-by-this-recipe" }
         - { name: Supervisor__Runtime__Transport, value: "Bridge" }
         - { name: Supervisor__Runtime__BridgeEndpoint, value: "http://127.0.0.1:43124" }
+        # Both containers mount the same attempt volume at this path, so the per-session models.json and steer key the
+        # Supervisor writes are the files Pi opens in the agent container. ADR-0045.
+        - { name: Supervisor__Runtime__SharedVolumePath, value: "/var/run/forge-fleet/agent" }
+        - { name: Supervisor__Runtime__AgentDirectoryPath, value: "/var/run/forge-fleet/agent" }
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: { drop: ["ALL"] }
       resources:
         requests: { cpu: 50m, memory: 64Mi, ephemeral-storage: 64Mi }
         limits: { cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi }
+      volumeMounts:
+        - { name: workspace, mountPath: /workspace }
+        - { name: attempt-state, mountPath: "/var/run/forge-fleet/agent" }
   volumes:
     # An emptyDir is sized by the container's ephemeral-storage limit above; sizeLimit here would also work, and a
     # missing one is what lets a runaway write fill the node.
     - name: workspace
       emptyDir: { sizeLimit: 1Gi }
-    - name: agent-config
+    # The one volume both containers mount: the Supervisor writes the attempt credential file here and Pi reads it. It
+    # holds a credential for the life of the attempt, so it is an emptyDir (node-local, gone with the Pod) and not a PVC.
+    - name: attempt-state
       emptyDir: { sizeLimit: 64Mi }

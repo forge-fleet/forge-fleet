@@ -70,8 +70,17 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         _configuration.RequireGatewaySettings();
 
         var steerChannel = PiSteerChannel.Create(_options, task, _logger);
-        var agentDirectory = PiAgentDirectory.Create();
+
+        // In the bridge transport the directory must be on the volume both containers mount, and the frame must carry
+        // the path as the agent container sees it, because Pi runs there and its filesystem namespace is separate. The
+        // child transport shares this process's filesystem, so the temp directory and its own path are correct there.
+        // ADR-0045, LLM-01.
+        var agentDirectory = PiAgentDirectory.Create(_options.UsesBridge ? _options.SharedVolumePath : null);
+        var agentDirectoryForPi = _options.UsesBridge
+            ? AgentVisiblePath(_options.SharedVolumePath, _options.AgentDirectoryPath, agentDirectory)
+            : agentDirectory;
         var steerKeyFile = Path.Combine(agentDirectory, "steer-key");
+        var steerKeyFileForPi = Path.Combine(agentDirectoryForPi, "steer-key");
         PiSession? session = null;
 
         try
@@ -84,7 +93,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             {
                 await PiAgentDirectory.WriteSteerKeyAsync(agentDirectory, steerChannel.Key, cancellationToken)
                     .ConfigureAwait(false);
-                steerLaunch = new PiSteerLaunch(steerChannel.Port, steerKeyFile);
+                steerLaunch = new PiSteerLaunch(steerChannel.Port, steerKeyFileForPi);
             }
 
             var piSession = new PiSession(CreateSessionId(), agentDirectory, steerChannel);
@@ -92,7 +101,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
             var transport = await _transportFactory.StartAsync(
                 workspace,
-                agentDirectory,
+                agentDirectoryForPi,
                 _configuration.ProviderId,
                 _configuration.Model,
                 steerLaunch,
@@ -470,6 +479,17 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             await finished.Cleanup.ConfigureAwait(false);
             _registry.RememberFinished(sessionId, finished.Cleanup, finished.Events);
         }
+    }
+
+    /// <summary>
+    /// Translates a directory this host created under its mount of the shared volume into the path the agent container
+    /// sees for the same directory, so the frame names a path Pi can open. Both mounts hold the same <c>Name</c> once the
+    /// session directory is stripped. ADR-0045.
+    /// </summary>
+    private static string AgentVisiblePath(string sharedVolumePath, string agentDirectoryPath, string directory)
+    {
+        var relative = Path.GetRelativePath(sharedVolumePath, directory);
+        return Path.Combine(agentDirectoryPath, relative);
     }
 
     private static string CreateSessionId() => $"pi-{Guid.NewGuid():N}";

@@ -118,6 +118,42 @@ public sealed class SupervisorRuntimeOptionsTests
     }
 
     [Fact]
+    public void AnUnsetTransport_IsTheChildProcess_AndAnUnknownOneIsRefused()
+    {
+        // An existing host that names no transport must keep starting Pi as its child. A value that is neither name is a
+        // refusal, not a silent fall back to the child: a Supervisor that believes it is on the bridge but started a
+        // child would report on the wrong process. ADR-0045.
+        Assert.Equal(SupervisorRuntimeOptions.TransportProcess, SupervisorRuntimeOptions.Bind(Configured()).Transport);
+
+        Assert.Equal(
+            SupervisorRuntimeOptions.TransportBridge,
+            SupervisorRuntimeOptions.Bind(Configured(("Supervisor:Runtime:Transport", "bridge"))).Transport);
+
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            SupervisorRuntimeOptions.Bind(Configured(("Supervisor:Runtime:Transport", "loopback"))));
+        Assert.Contains("Unknown Supervisor:Runtime:Transport", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheBridgeTransport_RequiresAbsoluteSharedVolumePaths()
+    {
+        // The bridge hands a path to a process in another container. A relative one names nothing Pi can open, so it is
+        // refused before the host starts rather than at the first session. ADR-0045.
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            SupervisorRuntimeOptions.Bind(Configured(
+                ("Supervisor:Runtime:Transport", "Bridge"),
+                ("Supervisor:Runtime:SharedVolumePath", "relative/path"))));
+        Assert.Contains("must be an absolute path", exception.Message, StringComparison.Ordinal);
+
+        var options = SupervisorRuntimeOptions.Bind(Configured(
+            ("Supervisor:Runtime:Transport", "Bridge"),
+            ("Supervisor:Runtime:SharedVolumePath", "/run/shared"),
+            ("Supervisor:Runtime:AgentDirectoryPath", "/agent")));
+        Assert.Equal("/run/shared", options.SharedVolumePath);
+        Assert.Equal("/agent", options.AgentDirectoryPath);
+    }
+
+    [Fact]
     public void AnUnknownAdapter_IsRefused_NotReplacedByTheFake()
     {
         var exception = Assert.Throws<InvalidOperationException>(() =>

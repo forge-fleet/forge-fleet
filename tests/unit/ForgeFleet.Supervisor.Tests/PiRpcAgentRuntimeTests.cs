@@ -34,6 +34,9 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     {
     }
 
+    /// <summary>Whether this subclass reaches Pi through the bridge rather than as a child process.</summary>
+    protected virtual bool UsesBridgeTransport => false;
+
     [Fact]
     public async Task Start_SpawnsPiWithTheProtocolArguments_InTheTaskWorkspace_AndWritesOnlyTheAttemptToken()
     {
@@ -494,6 +497,15 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Immediate_WhenTheExtensionPackageIsMissing_IsQueueOnlyEvenIfAListenerAnswers()
     {
+        // Over the bridge the package lives in the agent container, so this host cannot see whether it is missing. It
+        // resolves the channel and passes `-e`; a package that is genuinely absent there makes Pi refuse the start
+        // rather than leaving the session silently queue-only (ADR-0045), which the "does not consume the key file" case
+        // covers. Asserting absence from the Supervisor's filesystem would be the bug, not the property.
+        if (UsesBridgeTransport)
+        {
+            return;
+        }
+
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key);
         using var pi = new FakePiExecutable(consumeSteerKeyFile: true);

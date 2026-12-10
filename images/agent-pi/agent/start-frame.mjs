@@ -1,6 +1,11 @@
-// A start frame is the one control record the Supervisor sends before the byte relay begins. It is deliberately
-// narrow: an executable, its arguments, a working directory, and an allowlisted environment. It is not a general
-// "run this command" channel, because the bridge is reachable by anything in the Pod that can open loopback.
+// A start frame is the one control record the Supervisor sends before the byte relay begins: an executable, its
+// arguments, a working directory, and an allowlisted environment.
+//
+// Only the environment is constrained. The executable, arguments, and working directory are not, so in practice the
+// frame *is* a run-a-command channel to anything that can open the Pod's loopback. That is acceptable only because every
+// process in the agent container already runs as the same uid and can start its own processes: the frame crosses no
+// privilege boundary inside the container. It must not be described as a sandbox, and a future split of the agent
+// container into more than one trust level would have to restrict these three fields, not just the environment.
 //
 // The attempt token never travels here. Pi reads it from models.json in the agent directory the frame names, and the
 // steer key reaches the extension through a file the same directory holds. A frame that names any other environment

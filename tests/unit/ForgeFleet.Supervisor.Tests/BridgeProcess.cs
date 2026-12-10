@@ -30,9 +30,9 @@ public sealed class BridgeProcess : IAsyncDisposable
     public string Endpoint { get; }
 
     /// <summary>
-    /// Starts the bridge. When Node is not on <c>PATH</c> the test is skipped rather than failed: the bridge is image
-    /// content, and a runner without Node cannot prove it, but a CI runner that has Node must not be able to skip it
-    /// silently.
+    /// Starts the bridge. Node is required, not optional: it is a hard failure when it is missing, because a runner that
+    /// cannot run the bridge must fail loudly rather than skip the transport's tests. CI installs Node for the console,
+    /// so it is present there.
     /// </summary>
     public static async Task<BridgeProcess> StartAsync()
     {
@@ -60,6 +60,10 @@ public sealed class BridgeProcess : IAsyncDisposable
         startInfo.Environment["FORGEFLEET_BRIDGE_PORT"] = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         // Short grace so the process-tree test does not wait the production default after a stop.
         startInfo.Environment["FORGEFLEET_BRIDGE_SHUTDOWN_GRACE_MS"] = "250";
+        // The bridge copies this PATH into Pi's environment. It must include the fake pi's directory, or a test that
+        // starts Pi by name finds the real one — or, as on a runner with no pi, nothing. The bridge inherits the test's
+        // PATH otherwise, which is not deterministic across machines.
+        startInfo.Environment["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
 
         var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("The bridge process could not be started.");

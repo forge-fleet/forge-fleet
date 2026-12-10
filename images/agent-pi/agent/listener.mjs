@@ -8,60 +8,30 @@ import { LOOPBACK, positiveInteger } from './loopback.mjs';
 
 export const DEFAULT_PORT = 43124;
 export const DEFAULT_GRACE_MS = 5000;
+export const DEFAULT_START_FRAME_MS = 10000;
 
-// A Pod has one Supervisor, so more than one waiting connection is a client that is not the Supervisor. The bound keeps
-// a stray loopback client from growing a queue, without ever refusing the Supervisor's next session.
-const MAX_WAITING = 4;
-
-export function createBridgeServer({ port, graceMs, log }) {
-  const waiting = [];
+export function createBridgeServer({ port, graceMs, startFrameMs = DEFAULT_START_FRAME_MS, log }) {
   let busy = false;
 
-  const serveNext = () => {
-    if (busy) {
-      return;
-    }
-
-    const next = waiting.shift();
-    if (next === undefined) {
-      return;
-    }
-
-    busy = true;
-    serveSession(next, {
-      graceMs,
-      log,
-      listenAddress: `${LOOPBACK}:${server.address().port}`,
-      onRelease: () => {
-        busy = false;
-        serveNext();
-      },
-    });
-  };
-
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
-    // One session at a time, never two writers to the same Pi. A connection that arrives while a session is live waits
-    // for it to finish rather than being reset: the Supervisor that just stopped a session reconnects while the bridge
-    // is still reaping Pi's process group, and a reset there would be a start refusal caused by the previous run.
-    if (busy || waiting.length > 0) {
-      if (waiting.length >= MAX_WAITING) {
-        log('refusing a connection: too many sessions are already waiting');
-        socket.destroy();
-        return;
-      }
-
-      waiting.push(socket);
+    // One session at a time, never two writers to the same Pi. A connection that arrives while a session is live is
+    // refused, not queued: the Supervisor's transport retries a reset until its start timeout, so a refusal while the
+    // bridge is still reaping the previous Pi's process group is an ordinary retry rather than a start failure. A queue
+    // would let any loopback client — including the untrusted agent — hold a place the Supervisor needs.
+    if (busy) {
+      log('refusing a connection: a session is already active');
+      socket.destroy();
       return;
     }
 
     busy = true;
     serveSession(socket, {
       graceMs,
+      startFrameMs,
       log,
       listenAddress: `${LOOPBACK}:${server.address().port}`,
       onRelease: () => {
         busy = false;
-        serveNext();
       },
     });
   });
@@ -77,7 +47,8 @@ export function createBridgeServer({ port, graceMs, log }) {
 export function startBridge({ environment = process.env, log }) {
   const port = positiveInteger(environment, 'FORGEFLEET_BRIDGE_PORT', DEFAULT_PORT, { max: 65535 });
   const graceMs = positiveInteger(environment, 'FORGEFLEET_BRIDGE_SHUTDOWN_GRACE_MS', DEFAULT_GRACE_MS);
-  const server = createBridgeServer({ port, graceMs, log });
+  const startFrameMs = positiveInteger(environment, 'FORGEFLEET_BRIDGE_START_FRAME_MS', DEFAULT_START_FRAME_MS);
+  const server = createBridgeServer({ port, graceMs, startFrameMs, log });
 
   server.listen(port, LOOPBACK, () => {
     log(`listening on ${LOOPBACK}:${server.address().port}`);
