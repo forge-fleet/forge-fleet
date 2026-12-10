@@ -3,7 +3,7 @@ namespace ForgeFleet.Worker.Tests;
 /// <summary>
 /// The adopt-or-refuse decision for an existing namespace. With the digest in the name a collision should not
 /// happen, but adopting another attempt's namespace would be a takeover and a data mix once a Job exists, so the
-/// check is the second line of defence and is asserted here (SPEC §17, ADR-0028).
+/// check is the second line of defense and is asserted here (SPEC §17, ADR-0028).
 /// </summary>
 public sealed class WorkspaceAdoptionTests
 {
@@ -15,7 +15,7 @@ public sealed class WorkspaceAdoptionTests
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
             Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
-        }).Render(1, "attempt-1");
+        }, new WorkspaceAgentOptions()).Render(1, "attempt-1");
 
     [Fact]
     public void ANamespaceForThisAttempt_IsAdopted()

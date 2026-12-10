@@ -1,0 +1,74 @@
+{{- /*
+The Worker's own pod in the default-deny `platform` namespace needs three things and nothing else:
+
+  1. DNS, which name resolution requires before any rule can match a name.
+  2. The Control Plane, which is SPEC §6.2's documented exception: the Worker's outbound control connection is the one
+     path from the platform namespace to the trusted cloud outside the egress proxy.
+  3. The cluster API server, which it reaches through the ServiceAccount token to create and delete attempt namespaces.
+
+It is not admitted to attempt namespaces and it does not call the LLM Gateway: a Worker that could reach either would be
+a second path into a boundary it is supposed to fence (SPEC §17 SEC-03, ADR-0028). Ingress is denied: nothing has a
+reason to connect to a controller that only polls outward.
+*/ -}}
+{{- $workspace := .Values.workspace | default dict -}}
+{{- $dns := $workspace.dns | default dict -}}
+{{- $dnsNamespace := required "workspace.dns.namespace is required" $dns.namespace -}}
+{{- $controlPlane := .Values.controlPlanePolicy | default dict -}}
+{{- $offCluster := $controlPlane.offCluster | default dict -}}
+{{- $inCluster := $controlPlane.inCluster | default dict -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-worker
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-worker.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "forgefleet-worker.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $dnsNamespace | quote }}
+      ports:
+        - protocol: UDP
+          port: {{ int $dns.port }}
+        - protocol: TCP
+          port: {{ int $dns.port }}
+    {{- if $offCluster.enabled }}
+    # SPEC §6.2's documented exception. The Control Plane runs on the host, outside the cluster, so no namespace selector
+    # can name it; the rule is the one address a pod reaches that machine on and the Control Plane's port. A cluster that
+    # runs the Control Plane as a Service sets offCluster.enabled=false and gets the namespace rule below instead.
+    - to:
+        - ipBlock:
+            cidr: {{ required "controlPlanePolicy.offCluster.hostGatewayCIDR is required when the Control Plane is off-cluster" $offCluster.hostGatewayCIDR | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ int $controlPlane.port }}
+    {{- else }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "controlPlanePolicy.inCluster.namespace is required when the Control Plane is in the cluster" $inCluster.namespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ int $controlPlane.port }}
+    {{- end }}
+    {{- if .Values.kubernetesApi.enabled }}
+    # The API server is a Service IP, not a pod in a namespace: the packet's destination is the ClusterIP and nothing
+    # carries a namespace label, so a namespaceSelector would silently admit nothing and the Worker's first namespace
+    # read would hang until its timeout. The rule is the service CIDR the cluster actually uses, which is the honest
+    # granularity for "the API server, and nothing else on that network".
+    - to:
+        - ipBlock:
+            cidr: {{ required "kubernetesApi.cidr is required when the API rule is enabled" .Values.kubernetesApi.cidr | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ int .Values.kubernetesApi.port }}
+    {{- end }}

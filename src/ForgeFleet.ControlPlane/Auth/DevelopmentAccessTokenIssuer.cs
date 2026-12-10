@@ -8,10 +8,9 @@ using Microsoft.IdentityModel.Tokens;
 namespace ForgeFleet.ControlPlane.Auth;
 
 /// <summary>
-/// Signs a console token with the Development key <c>dotnet user-jwts</c> already owns, so the same bearer
-/// pipeline validates it. The actor, project, and capabilities come from configuration; a request cannot add
-/// or change one. The production issuer remains deferred and there is no fallback that accepts every caller.
-/// ADR-0003.
+/// Signs a token with the Development key <c>dotnet user-jwts</c> already owns, so the same bearer pipeline validates it.
+/// The actor, project, and capabilities come from the caller's configuration or the user row; a request cannot add or
+/// change one. The production issuer remains deferred and there is no fallback that accepts every caller. ADR-0003.
 /// </summary>
 public sealed class DevelopmentAccessTokenIssuer : IAccessTokenIssuer
 {
@@ -37,19 +36,35 @@ public sealed class DevelopmentAccessTokenIssuer : IAccessTokenIssuer
     {
         ArgumentNullException.ThrowIfNull(user);
 
+        return Issue(new AccessTokenSubject
+        {
+            ActorId = user.ActorId,
+            ProjectId = user.ProjectId,
+            Capabilities = user.Capabilities,
+        });
+    }
+
+    public IssuedAccessToken Issue(AccessTokenSubject subject)
+    {
+        ArgumentNullException.ThrowIfNull(subject);
+
         var signingKey = ReadSigningKey();
         var now = _timeProvider.GetUtcNow();
         var expiresAt = now.Add(_options.Lifetime);
 
         var claims = new List<Claim>
         {
-            new(JwtRegisteredClaimNames.Sub, user.ActorId),
-            new(JwtRegisteredClaimNames.UniqueName, user.ActorId),
-            new(ProjectIdentity.ClaimType, user.ProjectId.ToString(CultureInfo.InvariantCulture)),
+            new(JwtRegisteredClaimNames.Sub, subject.ActorId),
+            new(JwtRegisteredClaimNames.UniqueName, subject.ActorId),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
         };
 
-        foreach (var capability in user.Capabilities)
+        if (subject.ProjectId is { } projectId)
+        {
+            claims.Add(new Claim(ProjectIdentity.ClaimType, projectId.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        foreach (var capability in subject.Capabilities)
         {
             claims.Add(new Claim("capabilities", capability));
         }

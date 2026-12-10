@@ -1,0 +1,101 @@
+using k8s.Models;
+
+namespace ForgeFleet.Worker.Tests;
+
+/// <summary>
+/// The attempt Job the Worker creates. The assertions are the security properties the example Pod documents and the
+/// namespace enforces — non-root at the image's uid, no ServiceAccount token, no privilege escalation, the runtime
+/// seccomp profile, the workspace on the attempt's own PVC — plus the one behavioural rule a retry depends on: the Job's
+/// name is a pure function of the attempt, so a second pass converges on the same Job rather than starting a second
+/// agent (SPEC §16.7, §17 SEC-02, ADR-0028).
+/// </summary>
+public sealed class WorkspaceAgentJobTests
+{
+    private const string Image = "ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    private static WorkspaceAgentOptions AgentEnabled() => new()
+    {
+        Enabled = true,
+        Image = Image,
+    };
+
+    private static WorkspaceOptions Workspace() => new()
+    {
+        Enabled = true,
+        StorageClass = "local-path",
+        EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
+        Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
+        Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
+    };
+
+    private static WorkspaceDesiredState Desired(WorkspaceAgentOptions? agent = null) =>
+        new WorkspaceTemplate(Workspace(), agent ?? AgentEnabled()).Render(7, "attempt-agent");
+
+    [Fact]
+    public void NoAgentIsRenderedWhenTheRuntimeIsNotEnabled()
+    {
+        // A namespace-only Worker is the existing behaviour: enabling workspace provisioning must not start an image.
+        Assert.Null(Desired(new WorkspaceAgentOptions()).Agent);
+    }
+
+    [Fact]
+    public void TheJobIsNamedFromTheAttempt_SoARetryConverges()
+    {
+        Assert.Equal(AttemptWorkspaceNames.AgentJob("attempt-agent"), WorkspaceObjectRenderer.AgentJob(Desired()).Metadata.Name);
+    }
+
+    [Fact]
+    public void TheJobRunsTheConfiguredImageAsNonRootWithNoApiToken()
+    {
+        var job = WorkspaceObjectRenderer.AgentJob(Desired());
+        var pod = job.Spec.Template.Spec;
+        var container = Assert.Single(pod.Containers);
+
+        Assert.Equal(Image, container.Image);
+        Assert.False(pod.AutomountServiceAccountToken);
+        Assert.True(pod.SecurityContext.RunAsNonRoot);
+        Assert.Equal(10001, pod.SecurityContext.RunAsUser);
+        Assert.Equal("RuntimeDefault", pod.SecurityContext.SeccompProfile.Type);
+
+        Assert.True(container.SecurityContext.RunAsNonRoot);
+        Assert.False(container.SecurityContext.AllowPrivilegeEscalation);
+        Assert.Equal(["ALL"], container.SecurityContext.Capabilities.Drop);
+    }
+
+    [Fact]
+    public void TheJobMountsTheAttemptsOwnWorkspaceAndNothingElse()
+    {
+        var desired = Desired();
+        var job = WorkspaceObjectRenderer.AgentJob(desired);
+        var claim = Assert.Single(job.Spec.Template.Spec.Volumes);
+        var mount = Assert.Single(Assert.Single(job.Spec.Template.Spec.Containers).VolumeMounts);
+
+        Assert.Equal("workspace", claim.Name);
+        Assert.Equal(desired.WorkspacePvc.Name, claim.PersistentVolumeClaim.ClaimName);
+        Assert.Equal(desired.Agent!.WorkspacePath, mount.MountPath);
+    }
+
+    [Fact]
+    public void TheJobGetsNoEnvironmentTheWorkerWouldHaveToKeepASecretIn()
+    {
+        // Credentials belong to the image's own contract (a mounted Secret, the Supervisor's attempt token). A Worker that
+        // injected one here would be a second place they are stored, and a second thing to leak. SPEC §17 SEC-06.
+        var container = Assert.Single(WorkspaceObjectRenderer.AgentJob(Desired()).Spec.Template.Spec.Containers);
+
+        Assert.Null(container.Env);
+        Assert.Null(container.EnvFrom);
+    }
+
+    [Fact]
+    public void ATagOnlyImageIsRefusedAtStartup()
+    {
+        // SEC-08: a tag can be re-pointed, so an attempt would run something nobody pinned. The startup predicate is the
+        // one the host validates with, so asserting it here is asserting the startup gate.
+        Assert.False(WorkspaceAgentOptions.SatisfiesEnabledRequirements(new WorkspaceAgentOptions
+        {
+            Enabled = true,
+            Image = "ghcr.io/forge-fleet/forge-fleet/agent-pi:latest",
+        }));
+        Assert.True(WorkspaceAgentOptions.SatisfiesEnabledRequirements(AgentEnabled()));
+    }
+}

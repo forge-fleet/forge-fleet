@@ -19,7 +19,7 @@ public sealed class WorkspaceObjectRendererTests
             EgressProxy = new WorkspaceEgressProxyOptions { Namespace = "platform", Port = 3128 },
             Gateway = new WorkspaceGatewayOptions { Namespace = "llm-gateway", Port = 8080 },
             Dns = new WorkspaceDnsOptions { Namespace = "kube-system", Port = 53 },
-        }).Render(1, "attempt-1");
+        }, new WorkspaceAgentOptions()).Render(1, "attempt-1");
 
     [Fact]
     public void TheNamespaceCarriesEveryRestrictedPodSecurityLabel()

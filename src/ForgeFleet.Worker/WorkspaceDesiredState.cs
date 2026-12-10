@@ -28,6 +28,13 @@ public sealed record WorkspaceDesiredState
     /// <summary>Ingress and egress are both denied by default; the allow policy re-opens only configured peers.</summary>
     public required WorkspaceNetworkSpec Network { get; init; }
 
+    /// <summary>
+    /// The agent Job this attempt runs, or <see langword="null"/> when the operator has not enabled a runtime. Optional
+    /// because the namespace exists before an agent does: the Worker provisions it, records it, and only then has a
+    /// run to start (SPEC §16.7, ADR-0028).
+    /// </summary>
+    public WorkspaceAgentSpec? Agent { get; init; }
+
     private static readonly string[] RequiredPodSecurityLabels =
     [
         "pod-security.kubernetes.io/enforce",

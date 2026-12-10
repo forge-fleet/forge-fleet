@@ -185,10 +185,22 @@ app.MapFallback(
         statusCode: StatusCodes.Status404NotFound));
 app.MapFallbackToFile("index.html");
 
-// The `users` verb runs before the host starts; it is a developer command, not an endpoint. ADR-0046, ADR-0047.
+// Host verbs run before the host starts; they are commands, not endpoints. `migrate` is the ordered migration step a
+// deployment runs before the API serves, and it must be reachable without the host's startup migration racing a second
+// replica. `users` and `token` manage the credentials a Development install issues. ADR-0003, ADR-0004, ADR-0046, ADR-0047.
+if (MigrateCommand.IsInvocation(args))
+{
+    return MigrateCommand.Run(app.Services);
+}
+
 if (UsersCommand.IsInvocation(args))
 {
     return await UsersCommand.RunAsync(args, app.Services);
+}
+
+if (TokenCommand.IsInvocation(args))
+{
+    return TokenCommand.Run(args, app.Services.GetRequiredService<IAccessTokenIssuer>());
 }
 
 app.InitializeDatabase();

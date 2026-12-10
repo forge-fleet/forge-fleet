@@ -200,6 +200,112 @@ public static class WorkspaceObjectRenderer
         };
     }
 
+    /// <summary>
+    /// The agent Job. One container, the operator's image, the attempt's workspace PVC mounted at the documented path,
+    /// and the same hardened context the namespace enforces: non-root at the image's uid, no privilege escalation, every
+    /// capability dropped, the runtime seccomp profile — and no ServiceAccount token, because an agent has no reason to
+    /// talk to the API server and a token it cannot use is only a credential to steal (SPEC §17 SEC-02).
+    /// </summary>
+    /// <remarks>
+    /// The environment is deliberately empty: the agent's credentials are the image's own concern (a mounted Secret, an
+    /// attempt token the Supervisor presents), and a Worker that injected one here would be a second place they are kept.
+    /// The Job is never restarted after success and never retried past its operator-set budget.
+    /// </remarks>
+    public static V1Job AgentJob(WorkspaceDesiredState desired)
+    {
+        ArgumentNullException.ThrowIfNull(desired);
+
+        var agent = desired.Agent
+            ?? throw new InvalidOperationException("The desired state carries no agent Job to render.");
+
+        var container = new V1Container
+        {
+            Name = "agent",
+            Image = agent.Image,
+            ImagePullPolicy = "IfNotPresent",
+            SecurityContext = new V1SecurityContext
+            {
+                RunAsNonRoot = true,
+                RunAsUser = agent.RunAsUser,
+                RunAsGroup = agent.RunAsUser,
+                AllowPrivilegeEscalation = false,
+                ReadOnlyRootFilesystem = false,
+                Capabilities = new V1Capabilities { Drop = ["ALL"] },
+            },
+            Resources = new V1ResourceRequirements
+            {
+                Requests = new Dictionary<string, ResourceQuantity>
+                {
+                    ["cpu"] = new("100m"),
+                    ["memory"] = new("256Mi"),
+                },
+                Limits = new Dictionary<string, ResourceQuantity>
+                {
+                    ["cpu"] = new("2"),
+                    ["memory"] = new("4Gi"),
+                },
+            },
+            VolumeMounts =
+            [
+                new V1VolumeMount { Name = "workspace", MountPath = agent.WorkspacePath },
+            ],
+        };
+
+        if (!string.IsNullOrWhiteSpace(agent.Command))
+        {
+            container.Command = [agent.Command];
+        }
+
+        return new V1Job
+        {
+            ApiVersion = "batch/v1",
+            Kind = "Job",
+            Metadata = new V1ObjectMeta
+            {
+                Name = agent.Name,
+                NamespaceProperty = desired.Namespace,
+                Labels = LabelsWithComponent(desired, "agent"),
+            },
+            Spec = new V1JobSpec
+            {
+                BackoffLimit = agent.BackoffLimit,
+                Template = new V1PodTemplateSpec
+                {
+                    Metadata = new V1ObjectMeta
+                    {
+                        Labels = LabelsWithComponent(desired, "agent"),
+                    },
+                    Spec = new V1PodSpec
+                    {
+                        RestartPolicy = "Never",
+                        // No API access for the workload, which is the whole point of a token-less ServiceAccount.
+                        AutomountServiceAccountToken = false,
+                        SecurityContext = new V1PodSecurityContext
+                        {
+                            RunAsNonRoot = true,
+                            RunAsUser = agent.RunAsUser,
+                            RunAsGroup = agent.RunAsUser,
+                            FsGroup = agent.RunAsUser,
+                            SeccompProfile = new V1SeccompProfile { Type = "RuntimeDefault" },
+                        },
+                        Containers = [container],
+                        Volumes =
+                        [
+                            new V1Volume
+                            {
+                                Name = "workspace",
+                                PersistentVolumeClaim = new V1PersistentVolumeClaimVolumeSource
+                                {
+                                    ClaimName = desired.WorkspacePvc.Name,
+                                },
+                            },
+                        ],
+                    },
+                },
+            },
+        };
+    }
+
     /// <summary>The base labels plus a component, so a query can tell the PVC from the quota without a name match.</summary>
     private static Dictionary<string, string> LabelsWithComponent(WorkspaceDesiredState desired, string component)
     {

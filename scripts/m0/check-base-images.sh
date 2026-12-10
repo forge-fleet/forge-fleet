@@ -75,6 +75,57 @@ for entry in "${images[@]}"; do
   fi
 done
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The Forge Fleet images the charts run. A base-image pin protects the layer a tag re-point would change; these protect
+# what the deployment actually starts, and the install criteria in #76 ask for a digest rather than a tag for every one.
+# The check reads each chart's values and reports whether the image is pinned by digest. A chart that names a tag alone is
+# reported, not failed, unless --strict: the digest is set by whoever publishes the image, and this script does not guess.
+# ---------------------------------------------------------------------------------------------------------------------
+echo
+echo "Forge Fleet images referenced by the install charts:"
+
+# chart|values path to the image repository|values path to the digest
+charts=(
+  "charts/forgefleet-control-plane|image"
+  "charts/forgefleet-gateway|deployment.image"
+  "charts/forgefleet-worker|image"
+  "charts/forgefleet-postgres|image"
+)
+
+unpinned=0
+for entry in "${charts[@]}"; do
+  IFS='|' read -r chart key <<<"$entry"
+  values="$repo_root/$chart/values.yaml"
+
+  if [[ ! -f "$values" ]]; then
+    echo "  SKIP  ${chart}: no values.yaml"
+    continue
+  fi
+
+  # A tiny YAML read rather than a helm template: the two keys are in a known block, and rendering would fail on a chart
+  # whose required Secret is not set, which is a different problem from an unpinned image.
+  IFS='|' read -r repository digest tag < <(ruby -ryaml -e '
+    node = YAML.load_file(ARGV[0])
+    ARGV[1].split(".").each { |part| node = (node || {})[part] || {} }
+    puts [node["repository"], node["digest"], node["tag"]].map { |v| v.to_s }.join("|")
+  ' "$values" "$key")
+
+  if [[ -n "$digest" ]]; then
+    echo "  OK    ${chart}: ${repository}@${digest}"
+  else
+    echo "  TAG   ${chart}: ${repository}:${tag:-?} has no digest; a tag can be re-pointed (SEC-08)"
+    unpinned=$((unpinned + 1))
+  fi
+done
+
+if [[ "$unpinned" -gt 0 ]]; then
+  echo
+  echo "${unpinned} chart image(s) are tag-pinned; set the published digest before a release install"
+  if [[ "$strict" == true ]]; then
+    stale=$((stale + unpinned))
+  fi
+fi
+
 echo
 if [[ "$stale" -eq 0 ]]; then
   echo "base image pins are current"

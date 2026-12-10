@@ -2,7 +2,7 @@
 
 |              |                                                                                                                                                                                                                                                                                           |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**   | Installation instructions, v0.2 — the VM was created and the checks in §12 were run once on the author's Mac                                                                                                                                                                              |
+| **Status**   | Installation instructions, v0.3 — the VM checks in §12 were run once, and the Docker Desktop install in §10.1 installs and runs the Worker and an attempt Job                                                                                                                                                                              |
 | **Platform** | MacBook M3, 36 GiB RAM, Apple Silicon; Linux ARM64                                                                                                                                                                                                                                        |
 | **Checked**  | 2026-12-01 on a MacBook Pro M3 (36 GiB), Lima 2.3.0, K3s v1.37.2+k3s1. ARM64 only; AMD64 and egress/registry/build checks remain unverified                                                                                                                                               |
 | **Spec**     | [§7 Topology](../../SPEC.md#7-deployment-topology-and-sizing) · [§17 Security](../../SPEC.md#17-security-and-managed-egress) · [§20.1 AC](../../SPEC.md#201-platform-ac)                                                                                                                  |
@@ -435,6 +435,57 @@ and [SPEC §21](../../SPEC.md#21-roadmap).
 
 Helm charts, CRDs, proxy configuration, the firewall, and the registry are not implemented by this
 guide. They are later repository artifacts.
+
+
+## 10.1 Installing the platform on Docker Desktop Kubernetes
+
+The first install target is Docker Desktop's built-in Kubernetes on the same Mac, because it is one toggle away and it
+is where the vertical slice was first driven end to end (#76). The Lima VM above stays the reproducible target; nothing
+in the charts is specific to either.
+
+**What runs where.** Only the cluster-side half goes into Kubernetes. The trusted cloud half —
+PostgreSQL, the Control Plane with the console, and the LLM Gateway — stays on the host under `make dev-stack`, because
+it is the trust domain the cluster calls out to, not a workload inside it (SPEC §6.2, §13).
+
+| Component | Where | How |
+| --- | --- | --- |
+| PostgreSQL, Control Plane + console, LLM Gateway | host | `make dev-stack` |
+| Platform foundation (namespaces, Pod Security, quota, default-deny) | cluster | `charts/forgefleet` |
+| Worker + its ServiceAccount and RBAC | cluster | `charts/forgefleet-worker` |
+| Agent Job, one per attempt | cluster | created by the Worker from a fixed template |
+| Egress proxy | cluster when its image runs | `charts/forgefleet-egress`, `INSTALL_EGRESS=true` |
+
+```bash
+make dev-stack                 # the host half: database, Control Plane, Gateway, console
+# a Worker in a pod reaches the host through the gateway, so the stack must listen beyond loopback:
+make dev-stack-down && STACK_BIND=0.0.0.0 make dev-stack
+
+make install                   # the cluster half
+make install-status
+make uninstall                 # keeps the database and .dev/k8s
+```
+
+A fresh Worker token is minted into `.dev/k8s/worker-token` by the Control Plane's own `token` verb, and the Worker
+reads it from a projected Secret file — never an environment variable (SPEC §17 SEC-06). The install resolves two
+addresses it must not guess: the host gateway (`host.docker.internal`, the SPEC §6.2 exception the Worker's NetworkPolicy
+names as an `ipBlock`) and the API server's **node** address and port, because kube-proxy DNATs the `kubernetes` Service
+before NetworkPolicy matches, so a rule on the ClusterIP admits nothing.
+
+Starting an agent needs an image and, today, a credential the Worker does not inject:
+
+```bash
+AGENT_IMAGE=ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet@sha256:6a51b1… make install
+```
+
+The Job is created with no `env` at all, so the image's own entrypoint fails closed with
+`PI_API_KEY is required` until the attempt-credential hand-over exists. That is the intended shape: the Worker is not a
+second place a provider key is stored.
+
+**Known limitation.** The pinned Squid build is OOM-killed by this node's cgroup accounting (its address space grows to
+~595 GB under the kubelet limit, measured on 7.2 and 6.6, Debian and Alpine). `make install` therefore skips the egress
+proxy unless `INSTALL_EGRESS=true`; on a cluster where it starts, the flag installs it. Until then an attempt namespace
+has no permitted route out, which is closed rather than open — the safe direction — but it means no attempt can reach a
+provider.
 
 ## 11. Operations and recovery
 

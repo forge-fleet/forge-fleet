@@ -1,0 +1,135 @@
+{{- /*
+The Worker process. It reads its in-cluster configuration from the automounted ServiceAccount and its bearer token from
+a projected Secret file: a file is not in /proc/<pid>/environ, cannot be inherited by a child, and appears in no
+`docker inspect` (SPEC §17 SEC-06). The token's `sub` must equal `controlPlane.workerId`, or the Control Plane refuses
+every call as another identity (ADR-0003, ADR-0025).
+*/ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "forgefleet-worker.fullname" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "forgefleet-worker.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  # One Worker per lease. A rolling update would run two processes that both claim, which the Control Plane fences but
+  # which would spend a lease epoch for nothing; Recreate is the honest shape for a singleton controller (SPEC §11.3).
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "forgefleet-worker.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "forgefleet-worker.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "forgefleet-worker.fullname" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: {{ include "forgefleet-worker.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: Worker__ControlPlane__BaseUrl
+              value: {{ required "controlPlane.baseUrl is required" .Values.controlPlane.baseUrl | quote }}
+            - name: Worker__ControlPlane__WorkerId
+              value: {{ required "controlPlane.workerId is required" .Values.controlPlane.workerId | quote }}
+            # The projected file, not the environment: the mount below writes it at this path.
+            - name: Worker__ControlPlane__TokenFile
+              value: /var/run/forge-fleet/token/token
+            - name: Worker__ControlPlane__PollInterval
+              value: {{ .Values.controlPlane.pollInterval | quote }}
+            - name: Worker__ControlPlane__HeartbeatInterval
+              value: {{ .Values.controlPlane.heartbeatInterval | quote }}
+            {{- if .Values.workspace.enabled }}
+            - name: Worker__Workspace__Enabled
+              value: "true"
+            - name: Worker__Workspace__StorageClass
+              value: {{ required "workspace.storageClass is required when the workspace is enabled" .Values.workspace.storageClass | quote }}
+            - name: Worker__Workspace__ReclaimPolicy
+              value: {{ .Values.workspace.reclaimPolicy | quote }}
+            - name: Worker__Workspace__PvcSize
+              value: {{ .Values.workspace.pvcSize | quote }}
+            - name: Worker__Workspace__ReconcileInterval
+              value: {{ .Values.workspace.reconcileInterval | quote }}
+            - name: Worker__Workspace__MaxCleanupPerPass
+              value: {{ .Values.workspace.maxCleanupPerPass | quote }}
+            - name: Worker__Workspace__Quota__RequestsCpu
+              value: {{ .Values.workspace.quota.requestsCpu | quote }}
+            - name: Worker__Workspace__Quota__RequestsMemory
+              value: {{ .Values.workspace.quota.requestsMemory | quote }}
+            - name: Worker__Workspace__Quota__LimitsCpu
+              value: {{ .Values.workspace.quota.limitsCpu | quote }}
+            - name: Worker__Workspace__Quota__LimitsMemory
+              value: {{ .Values.workspace.quota.limitsMemory | quote }}
+            - name: Worker__Workspace__Quota__Pods
+              value: {{ .Values.workspace.quota.pods | quote }}
+            - name: Worker__Workspace__LimitRange__DefaultRequestCpu
+              value: {{ .Values.workspace.limitRange.defaultRequestCpu | quote }}
+            - name: Worker__Workspace__LimitRange__DefaultRequestMemory
+              value: {{ .Values.workspace.limitRange.defaultRequestMemory | quote }}
+            - name: Worker__Workspace__LimitRange__DefaultCpu
+              value: {{ .Values.workspace.limitRange.defaultCpu | quote }}
+            - name: Worker__Workspace__LimitRange__DefaultMemory
+              value: {{ .Values.workspace.limitRange.defaultMemory | quote }}
+            - name: Worker__Workspace__EgressProxy__Namespace
+              value: {{ .Values.workspace.egressProxy.namespace | quote }}
+            - name: Worker__Workspace__EgressProxy__Port
+              value: {{ .Values.workspace.egressProxy.port | quote }}
+            - name: Worker__Workspace__Gateway__Namespace
+              value: {{ .Values.workspace.gateway.namespace | quote }}
+            - name: Worker__Workspace__Gateway__Port
+              value: {{ .Values.workspace.gateway.port | quote }}
+            - name: Worker__Workspace__Dns__Namespace
+              value: {{ .Values.workspace.dns.namespace | quote }}
+            - name: Worker__Workspace__Dns__Port
+              value: {{ .Values.workspace.dns.port | quote }}
+            {{- if .Values.workspace.agent.enabled }}
+            {{- $agent := .Values.workspace.agent }}
+            {{- if not (contains "@sha256:" $agent.image) }}
+            {{- fail "workspace.agent.image must be digest-pinned (name@sha256:...); a tag can be re-pointed (SEC-08)" }}
+            {{- end }}
+            - name: Worker__Workspace__Agent__Enabled
+              value: "true"
+            - name: Worker__Workspace__Agent__Image
+              value: {{ $agent.image | quote }}
+            - name: Worker__Workspace__Agent__Command
+              value: {{ $agent.command | quote }}
+            - name: Worker__Workspace__Agent__WorkspacePath
+              value: {{ $agent.workspacePath | quote }}
+            - name: Worker__Workspace__Agent__BackoffLimit
+              value: {{ $agent.backoffLimit | quote }}
+            - name: Worker__Workspace__Agent__RunAsUser
+              value: {{ $agent.runAsUser | quote }}
+            {{- end }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            # Read-only and 0400: the Worker reads the token once at startup and never writes here, so the mount cannot
+            # become a file an attacker rewrites to impersonate another worker.
+            - name: token
+              mountPath: /var/run/forge-fleet/token
+              readOnly: true
+      volumes:
+        - name: token
+          secret:
+            secretName: {{ required "controlPlane.existingSecret is required; it carries the worker's bearer token" .Values.controlPlane.existingSecret }}
+            defaultMode: 0400
+            items:
+              - key: token
+                path: token

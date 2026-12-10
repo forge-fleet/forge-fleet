@@ -1,0 +1,17 @@
+apiVersion: v2
+name: forgefleet-worker
+description: The trusted cluster component that claims a lease, provisions the attempt namespace from a fixed template, and deletes it.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - forgefleet
+  - worker
+  - kubernetes
+home: https://github.com/forge-fleet/forge-fleet
+sources:
+  - https://github.com/forge-fleet/forge-fleet
+maintainers:
+  - name: Forge Fleet
+annotations:
+  forgefleet.io/phase: vertical-slice
