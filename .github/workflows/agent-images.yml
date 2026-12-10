@@ -35,7 +35,9 @@ on:
       - images/agent-pi-dotnet/**
       - images/agent-pi-java/**
       - images/supervisor/**
+      - images/worker/**
       - src/ForgeFleet.Supervisor/**
+      - src/ForgeFleet.Worker/**
       - src/ForgeFleet.ControlPlaneClients/**
       - src/ForgeFleet.Contracts/**
       - src/Shared/**
@@ -51,7 +53,9 @@ on:
       - images/agent-pi-dotnet/**
       - images/agent-pi-java/**
       - images/supervisor/**
+      - images/worker/**
       - src/ForgeFleet.Supervisor/**
+      - src/ForgeFleet.Worker/**
       - src/ForgeFleet.ControlPlaneClients/**
       - src/ForgeFleet.Contracts/**
       - src/Shared/**
@@ -82,6 +86,7 @@ env:
   REGISTRY: ghcr.io
   BASE_IMAGE_NAME: agent-pi-base
   SUPERVISOR_IMAGE_NAME: supervisor
+  WORKER_IMAGE_NAME: worker
 
 jobs:
   # One change detector, so the decision is made in a single place rather than repeated per job.
@@ -97,6 +102,7 @@ jobs:
       base: ${{ steps.effective.outputs.base }}
       dotnet: ${{ steps.effective.outputs.dotnet }}
       java: ${{ steps.effective.outputs.java }}
+      worker: ${{ steps.filter.outputs.worker }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -129,6 +135,11 @@ jobs:
               - 'images/agent-pi-dotnet/**'
             java:
               - 'images/agent-pi-java/**'
+            # The Worker is the image the cluster install runs (issue #76). Its Dockerfile names the repository as a
+            # second build context, so a change to its own source is an input.
+            worker:
+              - 'images/worker/**'
+              - 'src/ForgeFleet.Worker/**'
 
       - name: Resolve the effective filter
         id: effective
@@ -155,7 +166,7 @@ jobs:
   verify:
     name: Build and verify
     needs: changes
-    if: needs.changes.outputs.supervisor == 'true' || needs.changes.outputs.base == 'true' || needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.java == 'true'
+    if: needs.changes.outputs.supervisor == 'true' || needs.changes.outputs.base == 'true' || needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.worker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -174,6 +185,16 @@ jobs:
       # non-root and fail closed with no Control Plane configured (SPEC §19 LC-09, ADR-0029).
       - name: Verify the Supervisor image
         run: ./scripts/m0/verify-supervisor-image.sh
+
+      # The Worker and egress images are new in #76. They have no verify script of their own yet, so the gate is that
+      # they build, and the build context is the repository the Worker's Dockerfile copies from.
+      - name: Build the Worker image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: images/worker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
 
       - name: Run one real completion
         if: ${{ inputs.with-completion }}
@@ -258,6 +279,79 @@ jobs:
         uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-name: ${{ steps.namespace.outputs.prefix }}/${{ env.SUPERVISOR_IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  # The Worker image is what the cluster install runs (#76). Published from main on the same terms as the Supervisor: one
+  # image, digest-attested, multi-arch, and no credential inside it.
+  publish-worker:
+    name: Publish worker
+    needs: [changes, verify]
+    if: always() && needs.verify.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Skip when nothing changed
+        if: needs.changes.outputs.worker != 'true'
+        run: echo "::notice::worker inputs did not change; nothing is published."
+
+      - name: Checkout
+        if: needs.changes.outputs.worker == 'true'
+        uses: actions/checkout@v7
+
+      - name: Compute the image namespace
+        if: needs.changes.outputs.worker == 'true'
+        id: namespace
+        run: echo "prefix=${REGISTRY}/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        if: needs.changes.outputs.worker == 'true'
+        uses: docker/setup-qemu-action@v4.4.0
+
+      - name: Set up buildx
+        if: needs.changes.outputs.worker == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ${{ env.REGISTRY }}
+        if: needs.changes.outputs.worker == 'true'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The repository is the build context: the Worker's Dockerfile copies its projects from it, and the default context
+      # is the image directory. `context: .` with a `file:` is what makes that work in one context rather than a named one.
+      - name: Build and push the Worker
+        if: needs.changes.outputs.worker == 'true'
+        id: build
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          file: images/worker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.namespace.outputs.prefix }}/${{ env.WORKER_IMAGE_NAME }}:${{ github.sha }}
+            ${{ steps.namespace.outputs.prefix }}/${{ env.WORKER_IMAGE_NAME }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.description=Forge Fleet Worker image
+
+      - name: Attest the Worker image provenance
+        if: needs.changes.outputs.worker == 'true'
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-name: ${{ steps.namespace.outputs.prefix }}/${{ env.WORKER_IMAGE_NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 

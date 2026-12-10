@@ -4,7 +4,7 @@ constrain a namespace create to a name prefix, so `namespaces` is cluster-scoped
 are granted cluster-wide for the same reason — the namespace they would be scoped to does not exist yet when the Worker
 asks (docs/architecture/infrastructure-management.md §10, ADR-0028).
 
-`scripts/local/verify-worker-rbac.sh` extracts these rules from the rendered chart and compares them with the permission
+`scripts/worker/verify-worker-rbac.sh` extracts these rules from the rendered chart and compares them with the permission
 list the Worker itself holds, so a verb removed here fails a gate rather than a claim.
 */ -}}
 apiVersion: rbac.authorization.k8s.io/v1

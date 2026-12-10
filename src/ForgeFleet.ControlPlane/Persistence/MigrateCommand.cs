@@ -1,3 +1,5 @@
+using ForgeFleet.ControlPlane.Auth;
+
 namespace ForgeFleet.ControlPlane.Persistence;
 
 /// <summary>
@@ -17,11 +19,7 @@ public static class MigrateCommand
     public const string Verb = "migrate";
 
     /// <summary>Whether the process was started as the verb, dispatched before the host starts.</summary>
-    public static bool IsInvocation(string[] args)
-    {
-        ArgumentNullException.ThrowIfNull(args);
-        return Array.IndexOf(args, Verb) >= 0;
-    }
+    public static bool IsInvocation(string[] args) => CommandLine.IsVerb(args, Verb);
 
     public static int Run(IServiceProvider services)
     {

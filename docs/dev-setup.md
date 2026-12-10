@@ -485,10 +485,12 @@ dotnet run --project src/ForgeFleet.ControlPlane -- migrate
 dotnet run --project src/ForgeFleet.ControlPlane -- token --actor-id worker-local
 ```
 
-`migrate` applies the migrations and exits; it is what `charts/forgefleet-control-plane` runs as a pre-install hook in an
-in-cluster install, so the schema exists before any request. `token` prints a Development bearer token to stdout — a
-credential, so redirect it into a `0600` file. Both take the same configuration the host does, which is why they are the
-host's verbs rather than a second tool. ADR-0003, ADR-0047.
+`migrate` applies the migrations and exits, so a deployment can make migration an ordered step instead of racing several
+replicas' startup migration. The local install keeps the Control Plane on the host, where it migrates before it serves, so
+this install path does not run the verb; a future in-cluster Control Plane chart would call it from a pre-install hook.
+`token` prints a Development bearer token to stdout — a credential, so redirect it into a `0600` file, and note that it
+expires after `ControlPlane:Auth:Lifetime` (one hour by default). Both take the same configuration the host does, which is
+why they are the host's verbs rather than a second tool. ADR-0003, ADR-0047.
 
 ### One migration
 

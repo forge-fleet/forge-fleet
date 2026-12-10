@@ -28,19 +28,20 @@ public static class TokenCommand
 
     private static readonly string[] ValueOptions = [FlagActor, FlagCapability, FlagProjectId];
 
-    /// <summary>Whether the process was started as the verb, dispatched before the host starts. ADR-0003.</summary>
-    public static bool IsInvocation(string[] args)
-    {
-        ArgumentNullException.ThrowIfNull(args);
-        return Array.IndexOf(args, Verb) is var at && at >= 0 && args[at..].Length > 1;
-    }
+    /// <summary>
+    /// Whether the process was started as the verb. A bare <c>token</c> counts: the command prints its usage rather than
+    /// starting the API server, which is what the previous "at least two arguments" test did (ADR-0003).
+    /// </summary>
+    public static bool IsInvocation(string[] args) => CommandLine.IsVerb(args, Verb);
 
     public static int Run(string[] args, IAccessTokenIssuer issuer)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(issuer);
 
-        var options = CommandLine.Parse(args.Length > 1 ? args[1..] : [], ValueOptions, [], out var parseError);
+        // The verb may be preceded by `--`, so the arguments after the verb start at its index plus one.
+        var verbAt = args.Length > 0 && args[0] == "--" ? 1 : 0;
+        var options = CommandLine.Parse(args[(verbAt + 1)..], ValueOptions, [], out var parseError);
         if (options is null)
         {
             return Fail(parseError ?? "Invalid arguments.");

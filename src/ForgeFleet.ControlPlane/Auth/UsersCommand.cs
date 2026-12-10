@@ -51,20 +51,18 @@ public static class UsersCommand
     /// Whether the process was started as the verb. The host dispatches on this before it builds its middleware, so the
     /// check lives here rather than in <c>Program.cs</c>, where it would be another branch in the composition root.
     /// </summary>
-    public static bool IsInvocation(string[] args)
-    {
-        ArgumentNullException.ThrowIfNull(args);
-        return Array.IndexOf(args, Verb) is var at && at >= 0 && args[at..].Length > 1;
-    }
+    public static bool IsInvocation(string[] args) => CommandLine.IsVerb(args, Verb);
 
     public static async Task<int> RunAsync(string[] args, IServiceProvider services)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(services);
 
-        var subcommand = args.Length > 1 ? args[1] : "list";
+        // The verb may be preceded by `--`; the subcommand and its arguments follow it.
+        var verbAt = args.Length > 0 && args[0] == "--" ? 1 : 0;
+        var subcommand = args.Length > verbAt + 1 ? args[verbAt + 1] : "list";
         var options = CommandLine.Parse(
-            args.Length > 2 ? args[2..] : [],
+            args.Length > verbAt + 2 ? args[(verbAt + 2)..] : [],
             [Flags.Username, Flags.Password, Flags.PasswordFile, Flags.ActorId, Flags.ProjectId, Flags.Capability],
             [Flags.ResetPassword],
             out var parseError);

@@ -151,18 +151,78 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
         if (desired.Agent is { } agent)
         {
             await CheckFenceAsync(fence, cancellationToken);
+            await EnsureAgentJobAsync(desired, agent, ns, cancellationToken);
+        }
+    }
 
-            // The Job is created, never replaced on a running attempt: a Job's pod template is immutable, and replacing a
-            // live one would restart an agent that is working. An existing Job with this attempt's name is this Worker's
-            // own earlier pass — the name is deterministic — so a read that finds it is convergence, not a conflict. The
-            // fence is what stops a Worker that lost the run from starting work under the new holder (ADR-0028, SPEC §11.3).
-            await EnsureAsync(
+    /// <summary>
+    /// Create-the-Job-if-there-is-a-live-one-and-no-dead-one. A Job's pod template is immutable, so a converge pass never
+    /// replaces it: a running or succeeded Job is left exactly as it is. A <c>Failed</c> Job is deleted and recreated,
+    /// because the alternative is a run that can never start — a lease that expired and requeued the run at a higher epoch
+    /// would read the dead Job, treat it as convergence, and start no agent at all. The name is deterministic from the
+    /// attempt, so the replacement is the same Job, not a second one (SPEC §16.7, §11.3, ADR-0028).
+    /// </summary>
+    private async Task EnsureAgentJobAsync(
+        WorkspaceDesiredState desired,
+        WorkspaceAgentSpec agent,
+        string ns,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var live = await client.BatchV1.ReadNamespacedJobAsync(agent.Name, ns, pretty: null, cancellationToken);
+            if (live.Status?.Failed is not > 0)
+            {
+                return;
+            }
+
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation(
+                    "The attempt Job {JobName} for run is Failed; deleting it so the attempt can start again.",
+                    agent.Name);
+            }
+
+            // Foreground so the old pods are gone before the same name is created again; a background delete would leave
+            // the create racing a terminating Job.
+            await client.BatchV1.DeleteNamespacedJobAsync(
+                agent.Name,
+                ns,
+                pretty: null,
+                dryRun: null,
+                gracePeriodSeconds: null,
+                orphanDependents: null,
+                propagationPolicy: "Foreground",
+                body: null,
+                cancellationToken: cancellationToken);
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode is HttpStatusCode.NotFound)
+        {
+            // No Job yet: create one below.
+        }
+        catch (HttpOperationException ex) when (IsDenied(ex))
+        {
+            throw Denied($"read or delete the attempt Job '{agent.Name}'", ex);
+        }
+
+        try
+        {
+            await client.BatchV1.CreateNamespacedJobAsync(
                 WorkspaceObjectRenderer.AgentJob(desired),
-                read: () => client.BatchV1.ReadNamespacedJobAsync(agent.Name, ns, pretty: null, cancellationToken),
-                create: o => client.BatchV1.CreateNamespacedJobAsync(
-                    (V1Job)o, ns, dryRun: null, fieldManager: FieldManager, fieldValidation: null, pretty: null, cancellationToken),
-                // Nothing to replace: the read above is convergence, and a live Job is left exactly as it is.
-                replace: _ => Task.CompletedTask);
+                ns,
+                dryRun: null,
+                fieldManager: FieldManager,
+                fieldValidation: null,
+                pretty: null,
+                cancellationToken: cancellationToken);
+        }
+        catch (HttpOperationException ex) when (ex.Response?.StatusCode is HttpStatusCode.Conflict)
+        {
+            // A concurrent pass created it; the next pass reads the live Job.
+        }
+        catch (HttpOperationException ex) when (IsDenied(ex))
+        {
+            throw Denied($"create the attempt Job '{agent.Name}'", ex);
         }
     }
 
@@ -502,8 +562,46 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
         }
     }
 
-    private static bool IsDenied(HttpOperationException exception) =>
-        exception.Response?.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized;
+    /// <summary>
+    /// Whether the API server refused because this identity may not perform the call — as opposed to a quota or admission
+    /// policy refusing an object it was already authorized to create.
+    /// </summary>
+    /// <remarks>
+    /// Kubernetes answers <c>403</c> for both. The distinction is the <c>reason</c>: a <c>Forbidden</c> (or missing)
+    /// reason with no resource-specific status is an RBAC refusal, while a <c>ResourceQuota</c> or <c>LimitRange</c>
+    /// denial carries its own reason and a <c>details</c> entry. Treating the second as an authority denial made a lowered
+    /// quota stop the Worker from taking any work, which is the opposite of what an operator lowering a quota intends
+    /// (SPEC §19, §16.8).
+    /// </remarks>
+    private static bool IsDenied(HttpOperationException exception)
+    {
+        if (exception.Response?.StatusCode is not (HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized))
+        {
+            return false;
+        }
+
+        var status = exception.Response.Content is { Length: > 0 } body ? ReadStatus(body) : null;
+        return status?.Reason switch
+        {
+            "Forbidden" or null => true,
+            // An admission refusal of a specific object, not a refusal of the caller's authority.
+            "ResourceQuota" or "LimitRanger" => false,
+            _ => true,
+        };
+    }
+
+    /// <summary>The <c>Status</c> reason from an error body, or <see langword="null"/> when the body is not one.</summary>
+    private static V1Status? ReadStatus(string body)
+    {
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<V1Status>(body);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
 
     private static WorkspaceAuthorityDeniedException Denied(string operation, HttpOperationException inner) =>
         new(

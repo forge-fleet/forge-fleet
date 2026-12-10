@@ -1,7 +1,7 @@
 # Values for the Worker Deployment and its cluster authority.
 #
 # The Worker is the only trusted component that holds a cluster client (SPEC §6.1, §13). Its RBAC is part of this chart
-# rather than a cluster-admin binding: `clusterRole.rules` is the list `scripts/local/verify-worker-rbac.sh` compares with
+# rather than a cluster-admin binding: `clusterRole.rules` is the list `scripts/worker/verify-worker-rbac.sh` compares with
 # the permissions the Worker itself asks a SelfSubjectAccessReview for, so the two cannot drift without a failing gate.
 # ADR-0028.
 
@@ -9,9 +9,12 @@ namespace: forgefleet
 
 image:
   # A digest is the reproducible pin (SEC-08). Leave the tag empty when the digest is set.
-  repository: ghcr.io/forge-fleet/forge-fleet/worker
+  #
+  # The default is the local build `make install` produces, because a published tag does not exist until the image
+  # workflow has run on `main`. A release install sets `image.digest` to the published digest and leaves the tag empty.
+  repository: forgefleet/worker
   digest: ""
-  tag: "0.1.0"
+  tag: "local"
   pullPolicy: IfNotPresent
 
 replicaCount: 1
@@ -102,7 +105,7 @@ kubernetesApi:
   port: 6443
 
 # The cluster authority the Worker proves at startup. Every entry is a verb `KubernetesWorkspaceCluster.CheckAuthorityAsync`
-# asks for; `scripts/local/verify-worker-rbac.sh` renders this chart, extracts the rules, and fails when one is missing or
+# asks for; `scripts/worker/verify-worker-rbac.sh` renders this chart, extracts the rules, and fails when one is missing or
 # one was added. `namespaces` is cluster-scoped because native RBAC cannot constrain a create to a name prefix, so that
 # part is a ClusterRole; the objects a namespace holds are namespaced, so they are a Role in every attempt namespace and
 # a ClusterRole the Worker's binding grants cluster-wide, because the namespace it will write into does not exist yet.
@@ -120,10 +123,10 @@ clusterRole:
     - apiGroups: ["storage.k8s.io"]
       resources: ["storageclasses"]
       verbs: ["get"]
-    # Batch Jobs are the attempt runtime the Worker will create and delete (#74). The grant is here because the install
-    # criteria name it, and the Worker today creates no Job; it is the one rule the startup probe does not ask for, and
-    # `scripts/local/verify-worker-rbac.sh` asserts both directions — every verb the Worker asks for is present, and these
-    # three verbs are present — so removing one fails the gate before a cluster sees it.
+    # Batch Jobs are the attempt runtime. The Worker creates one per attempt and deletes a Failed one so a requeued run can
+    # start again, and the startup probe asks for all three verbs. `scripts/worker/verify-worker-rbac.sh` asserts both
+    # directions — every verb the Worker asks for is present, and these three are present — so removing one fails the gate
+    # before a cluster sees it.
     - apiGroups: ["batch"]
       resources: ["jobs"]
       verbs: ["create", "get", "delete"]

@@ -86,6 +86,11 @@ jobs:
       # GitHub report as a broken agent, and the only local symptom is "my skill does not
       # load". Parsing every file here makes that a pipeline failure instead. It is in ci.yml,
       # not a filtered workflow, because ci.yml is the required check (see the header comment).
+      # The Worker chart's ClusterRole is compared with the permission list the Worker proves at startup, and the
+      # comparison is required to reject a Role with a verb removed. helm + ruby only; no cluster.
+      - name: Verify the Worker RBAC
+        run: ./scripts/worker/verify-worker-rbac.sh
+
       - name: Check agent and skill frontmatter
         run: ruby scripts/ci/check-frontmatter.rb
 

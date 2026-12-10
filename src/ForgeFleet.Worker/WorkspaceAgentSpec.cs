@@ -29,4 +29,11 @@ public sealed record WorkspaceAgentSpec
 
     /// <summary>The user and group the container runs as; the image's own uid, so a shared volume has one owner.</summary>
     public long RunAsUser { get; init; } = 10001;
+
+    /// <summary>
+    /// The container's limits. They come from the operator's quota, not from a constant in the renderer: a Job asking for
+    /// more than the namespace's <see cref="WorkspaceQuotaSpec"/> allows is refused by admission with a 403 that looks
+    /// like an authority denial, and the Worker would stop taking work over a value it set itself (SPEC §16.8).
+    /// </summary>
+    public required WorkspaceAgentResources Resources { get; init; }
 }
