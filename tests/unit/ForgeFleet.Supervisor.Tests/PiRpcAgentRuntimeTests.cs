@@ -406,28 +406,43 @@ public sealed class PiRpcAgentRuntimeTests
     }
 
     [Fact]
-    public async Task AProtocolFailure_EndsTheSessionAsFinished_AndKillsTheProcessTree()
+    public async Task AMalformedRecord_IsDropped_AndTheSessionStaysLive()
     {
         using var pi = new FakePiExecutable(spawnGrandchild: true, malformedOnSteer: true);
-        var runtime = CreateRuntime(Options(pi));
+        var options = Options(pi);
+        options.CommandTimeout = TimeSpan.FromMilliseconds(250);
+        var runtime = CreateRuntime(options);
         var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
         var grandchild = pi.GrandchildProcessId();
 
-        await runtime.SteerAsync(
-            session.SessionId,
-            new AgentInstruction("break the stream", DeliveryMode.Enqueue, "operator"),
-            CancellationToken.None);
+        try
+        {
+            var steer = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("break one record", DeliveryMode.Enqueue, "operator"),
+                CancellationToken.None);
 
-        var status = await WaitForFinishedAsync(runtime, session.SessionId);
+            // The malformed line replaced this command's reply, so the pending request times out with the honest
+            // indeterminate result. The important part is that the stream and process are still alive.
+            Assert.Equal(DeliveryStatus.Failed, steer.Status);
+            Assert.Contains("may still be applied", steer.Detail, StringComparison.Ordinal);
 
-        Assert.Equal(AgentRunState.Finished, status.State);
-        Assert.True(status.SessionKnown);
+            var status = await runtime.GetStatusAsync(session.SessionId, CancellationToken.None);
+            Assert.Equal(AgentRunState.Running, status.State);
+            Assert.True(status.SessionKnown);
+            Assert.True(IsProcessAlive(grandchild), "A malformed record killed the process tree.");
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+
         Assert.True(
             await WaitForProcessToDisappear(grandchild),
-            "A dead stdout pump left the process tree running.");
+            "Stopping a session that survived a malformed record left the process tree running.");
         Assert.True(
             await WaitForDirectoryToDisappear(pi.AgentDirectory()),
-            "A dead stdout pump left the token-bearing directory behind.");
+            "Stopping a session that survived a malformed record left the token-bearing directory behind.");
     }
 
     [Fact]
@@ -449,6 +464,41 @@ public sealed class PiRpcAgentRuntimeTests
         }
 
         Assert.Contains("agent_start", types);
+    }
+
+    [Fact]
+    public async Task Events_AfterAnExplicitStop_KeepOnlyTheBoundedRetainedTail()
+    {
+        using var pi = new FakePiExecutable(eventBurstOnPrompt: 300);
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(
+            AgentTaskFor(pi.Workspace, instruction: "do the work"),
+            CancellationToken.None);
+
+        // Drain the live relay until all 301 events have been observed, so the tail is known to have seen every one.
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var observed = 0;
+        await foreach (var _ in runtime.EventsAsync(session.SessionId, cancellation.Token))
+        {
+            if (++observed == 301)
+            {
+                break;
+            }
+        }
+
+        Assert.Equal(301, observed);
+        await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+
+        var types = new List<string>();
+        await foreach (var runtimeEvent in runtime.EventsAsync(session.SessionId, cancellation.Token))
+        {
+            types.Add(runtimeEvent.Type);
+        }
+
+        // 301 events were written, but the finished session keeps only the last 256. This is the bound that stops
+        // 64 finished sessions from retaining a full relay each for the life of the process.
+        Assert.Equal(256, types.Count);
+        Assert.All(types, type => Assert.Equal("agent_start", type));
     }
 
     [Fact]

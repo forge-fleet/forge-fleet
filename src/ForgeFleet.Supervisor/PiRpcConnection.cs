@@ -202,18 +202,36 @@ internal sealed class PiRpcConnection(
                 }
             }
 
-            session.Events.Writer.TryWrite(new RuntimeEvent(
+            var runtimeEvent = new RuntimeEvent(
                 RuntimeEventSource.Agent,
                 eventType,
                 DateTimeOffset.UtcNow,
-                root.GetRawText()));
+                root.GetRawText());
+            session.RecordRetainedEvent(runtimeEvent);
+            session.Events.Writer.TryWrite(runtimeEvent);
         }
         catch (JsonException exception)
         {
-            // A malformed record means the adapter can no longer trust the framing of this stream. End the session
-            // through the pump's failure path rather than leaving it live but deaf. SPEC §16.7.
-            logger.LogWarning(exception, "Pi sent a record that is not valid RPC JSON; ending the session.");
-            throw new InvalidDataException("Pi sent a record that is not valid RPC JSON.", exception);
+            // Framing is stateless: PiRpcJsonLineReader has already consumed this record through its LF, so a bad
+            // record cannot desynchronize the next one. Drop it and keep the session alive -- ordinary Node noise
+            // must not kill a long attempt, and a lost response already times out with an indeterminate result.
+            // Only a dead stream (EOF, read error, cancellation) ends the session. SPEC §16.7.
+            var malformed = session.RecordMalformedRecord();
+            if (malformed == 1)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Pi sent a record that is not valid RPC JSON; dropping it and continuing to read the stream {SessionId}.",
+                    session.Id);
+            }
+            else
+            {
+                logger.LogDebug(
+                    exception,
+                    "Pi sent another record that is not valid RPC JSON; dropping it {MalformedRecords} for {SessionId}.",
+                    malformed,
+                    session.Id);
+            }
         }
     }
 

@@ -46,6 +46,18 @@ public sealed class PiRpcJsonLineReaderTests
     }
 
     [Fact]
+    public async Task AnUnterminatedRecordThatExceedsTheBound_IsDiscardedToEndOfStream()
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(new string('a', 64)));
+        var reader = new PiRpcJsonLineReader(stream, maxRecordBytes: 16);
+
+        var exception = await Assert.ThrowsAsync<PiRpcRecordTooLargeException>(
+            () => reader.ReadLineAsync(CancellationToken.None).AsTask());
+        Assert.Equal(64, exception.RecordBytes);
+        Assert.Null(await reader.ReadLineAsync(CancellationToken.None));
+    }
+
+    [Fact]
     public async Task OnlyTheLfIsTheBoundary_AndAnOptionalCrIsStripped()
     {
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes("one\r\ntwo\n"));
