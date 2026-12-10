@@ -35,13 +35,16 @@ before the host starts. `Fake` remains the local-development default, but a host
 downgraded to the fake: that would report a runtime contract while running no engine. `Program` asks the catalog for
 the selected implementation type; it has no adapter-specific branch, so adding an engine is one descriptor plus its
 `IAgentRuntime`, not another composition edit. The protocol settings are `WorkspacePath`, `GatewayBaseUrl`, `Provider`,
-`Model`, `Executable`, `StartTimeout`, and `ShutdownGrace`; the image's provider id is the default and the model is
-explicit because the Gateway exposes no catalogue.
+`Model`, `Executable`, `StartTimeout`, `CommandTimeout`, and `ShutdownGrace`; the image's provider id is the default and
+the model is explicit because the Gateway exposes no catalogue. A command timeout is separate from a start timeout
+because a slow command may already have reached Pi, so its result is reported as indeterminate rather than refused.
 
-### The workspace is the task's, else the configuration's; neither is a refusal
+### The workspace is the task's when present, else the configuration's; neither is a refusal
 
-`AgentTask.WorkspacePath` was added for this adapter. The task value wins over `Supervisor:Runtime:WorkspacePath`. If
-both are absent or the resolved directory does not exist, `StartAsync` throws `PiRpcStartException` with
+`AgentTask.WorkspacePath` is accepted for this adapter, and the task value wins over
+`Supervisor:Runtime:WorkspacePath`. No run assignment or worker lease carries a workspace path yet, so the configured
+value is today's only production producer and the task field is an extension point rather than a shipped data flow.
+If both are absent or the resolved directory does not exist, `StartAsync` throws `PiRpcStartException` with
 `RuntimeErrorCodes.AdapterUnavailable` before `Process.Start`. It never inherits the Supervisor's working directory: a
 run that believes it is editing one checkout while the agent edits another is worse than a refused start.
 
@@ -50,16 +53,18 @@ refusal is visible to `AgentSupervisor`, which turns it into a fenced refused st
 
 ### The attempt token is the only credential in a per-session `models.json`
 
-For each session the adapter creates a `Directory.CreateTempSubdirectory` directory, sets it to `0700`, and writes
-`models.json` there with `0600` (where the platform supports Unix modes). The file declares one
+For each session the adapter creates a directory with Unix mode `0700` in one `mkdir` rather than narrowing it
+afterwards, and writes `models.json` there with `0600` (where the platform supports Unix modes). The file declares one
 `openai-completions` provider whose `baseUrl` is `Supervisor:Runtime:GatewayBaseUrl`, whose model id is the configured
 one, and whose `apiKey` is the attempt token. `PI_CODING_AGENT_DIR` points the child at that directory.
 
-The upstream provider key is never an option, never written, and never passed to the child. Known ambient provider-key
-environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `PI_API_KEY`) are removed from the
-child's environment. The directory is removed on `StopSessionAsync` and on every failed start, so a stopped or refused
-session leaves no token-bearing file behind. This is the implementation of LLM-01 at the adapter boundary; the token
-remains attempt-scoped and the Gateway still enforces its own limits.
+The upstream provider key is never an option, never written, and never passed to the child. An inherited environment is
+not a credential boundary, so the child does not inherit one: only a fixed non-credential allowlist (`PATH`, `HOME`,
+`TMPDIR`, `TMP`, `TEMP`, `LANG`, `LC_ALL`, `TERM`, and the Windows equivalents) crosses the boundary. A provider key
+under a name this list has never heard of is removed with everything else, rather than surviving because the blocklist
+did not know it. The directory is removed on `StopSessionAsync`, on an observed process exit, and on every failed
+start, so a stopped, finished, or refused session leaves no token-bearing file behind. This is the implementation of
+LLM-01 at the adapter boundary; the token remains attempt-scoped and the Gateway still enforces its own limits.
 
 ### Pi is queue-only, and a disposition is not upgraded
 
@@ -71,9 +76,35 @@ command and returns `Applied` only when Pi's response reports `data.disposition 
 is not queued and is reported as a failure, because claiming otherwise would be the silent substitution §16.3 forbids.
 
 `AbortTurnAsync` sends `abort` and returns `RuntimeAbort.Stopped`, whose type cannot claim the provider stopped billing.
-`GetStatusAsync` sends `get_state` and maps `isStreaming` to a running status; once the process has exited it reports
-`Finished` instead of throwing. Pi records are relayed as `RuntimeEventSource.Agent`, never re-labelled as Supervisor
-observations.
+`GetStatusAsync` sends `get_state` and maps `isStreaming` to a running status; a missing boolean is reported as an
+unknown state rather than an idle run. Once the process has exited it reports `Finished` with `SessionKnown=true`, and
+an id the adapter never held reports `SessionKnown=false`, so a typo and a finished session are not the same answer.
+Pi records are relayed as `RuntimeEventSource.Agent`, never re-labelled as Supervisor observations. The relay is bounded:
+once 1024 records are buffered the oldest is dropped and the drop is counted and logged. No production consumer reads
+the relay yet, so the alternative — unbounded buffering — would grow on the hot stream; wiring it into the durable event
+log is a separate change.
+
+An exit is also a lifecycle event for the adapter: the session leaves the live table, the process handle is disposed
+after the pumps end, the token-bearing directory is removed, pending replies fail, and the event channel completes. A
+bounded history of finished ids lets a late status still say `Finished` rather than `unknown`, while neither the table
+nor the process handles grow with each exit. `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then kills the
+tree. The scripted Pi records whether it exited on stdin close before a kill, so the graceful path is observed rather
+than inferred. An exit is an adapter-session fact, not a run-completion command: the platform's reconciler owns ending a
+run that has left `Starting`, and the adapter does not invent a run transition from a child process leaving. A command
+addressed to the finished session is refused, and a `RequestStatus` for an unknown id is a refusal rather than an
+"applied" observation of nothing.
+
+### No runtime base class; composition happens at the interface and inside the adapter
+
+`IAgentRuntime` is the seam, and `SupervisorRuntimeAdapterCatalog` is the single composition point. A new engine is a
+new implementation plus one descriptor; it does not inherit a `RuntimeBase` that would make Pi's child-process and
+JSONL assumptions part of every engine. Copilot's SDK/CLI surface is still an open decision ([ADR-0006](0006-copilot-runtime-decision.md)),
+so a base class now would either predict the wrong shape or force Pi's mechanics on it.
+
+Inside the Pi adapter, the same rule applies one level down: `PiSession` owns the process, request correlation, event
+channel, and cleanup; `PiRpcJsonLineReader` owns framing; `PiRpcAgentRuntime` maps `IAgentRuntime` operations onto that
+session. The pieces stay private to Pi until a second implementation needs them. Extracting a shared process runtime
+before that would be speculative, and the duplication it would remove does not exist yet.
 
 ### The session table is process state, not cross-instance request state
 
@@ -91,15 +122,19 @@ records across arbitrary reads. A malformed record ends the pending requests rat
 command.
 
 `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then calls `Process.Kill(entireProcessTree: true)` if the
-process is still alive. It waits for the stdout and stderr pumps, removes the agent directory, and disposes the process.
-The stop test gives the scripted Pi a grandchild and observes that it is gone, so a clean parent exit cannot stand in
-for a reaped tree.
+process is still alive. The post-kill wait has its own ceiling, so a stuck process cannot hold the stop forever. It
+waits for the stdout and stderr pumps, removes the agent directory, and disposes the process. The stop test gives the
+scripted Pi a grandchild and observes that it is gone, so a clean parent exit cannot stand in for a reaped tree; a
+second test observes the graceful marker Pi writes only when stdin close was enough.
 
 ### What this is not
 
-- **Not a real-provider proof.** The protocol is tested against a scripted executable; one opt-in test runs a real Pi
-  through a local Gateway when the operator supplies the endpoint, model, and attempt token. Provider streaming,
-  steering during a tool call, and usage accounting remain unverified until that run is recorded.
+- **Not a real-provider proof.** The protocol is tested against a scripted executable; the opt-in test runs real Pi
+  1.8.0 through a one-completion OpenAI-compatible stub ([`stub-openai-gateway.py`](../../scripts/ci/stub-openai-gateway.py))
+  in the nightly/manual [Real Pi smoke](../../.github/workflows/real-pi-smoke.yml) job. That proves the adapter's
+  `models.json` shape, the `/v1/chat/completions` request, and an `agent_end`, with no provider key. It does not prove
+  provider streaming, steering during a tool call, or usage accounting against the real LLM Gateway; those stay
+  follow-ups.
 - **Not a Copilot adapter.** ADR-0006 remains open.
 - **Not image wiring.** `images/agent-pi-dotnet` still does not start this Supervisor; the adapter is composed by the
   Supervisor host, and a Job-side composition is a separate change.
@@ -111,8 +146,8 @@ for a reaped tree.
   adapter and records that the Pi adapter consumes the attempt token only through `models.json`.
 - [§16.7](../../SPEC.md#167-agent-supervisor-and-runtime-adapter-net) no longer presents Copilot as the only engine,
   and [§21](../../SPEC.md#21-roadmap) records Pi as shipping with the vertical slice rather than after it.
-- `AgentTask.WorkspacePath` is an optional field carried from the Supervisor to the adapter; no persistence row gains a
-  workspace path.
+- `AgentTask.WorkspacePath` is an optional extension point, not a shipped data flow: no run assignment or worker lease
+  produces it, so the configured workspace is the current producer; no persistence row gains a workspace path.
 - The Supervisor's dependency surface is unchanged: still no Kubernetes client, no Job, and no mutual-TLS channel.
 - A configured Pi host without a workspace, token, Gateway URL, or model fails at start and reports the refusal; it does
   not idle or run in the process's own directory.
@@ -124,14 +159,21 @@ for a reaped tree.
 - `PiRpcAgentRuntimeTests.Start_SpawnsPiWithTheProtocolArguments_...` observes the exact arguments, the task working
   directory, the `0700` agent directory, and a `models.json` that contains the attempt token and the Gateway URL but no
   provider-key variable name.
+- `Start_GivesTheChildOnlyTheAllowlistedEnvironment_...` sets a secret in the test process and reads the child's
+  environment back, proving an allowlist rather than a blocklist.
+- `Start_WhenTheHandshakeHasNoStateFields_...` refuses a success envelope that carries no `sessionId` or
+  `isStreaming`.
 - `Start_WithoutAWorkspace_...`, `Start_WithoutAnAttemptToken_...`, and `AStartTimeout_...` assert the refusal code and
   that no process or token-bearing directory is left behind.
 - `Enqueue_IsAppliedOnlyWhenPiReportsQueued_...` proves an `Immediate` steer never reaches stdin and a `handled`
   disposition is not reported as `Applied`.
-- `Stop_RemovesTheTokenBearingDirectory_AndKillsTheProcessTree` reads the grandchild pid and polls until it disappears.
-- `GetStatus_ReportsFinishedInsteadOfThrowing_AfterPiExits` and `Events_AreRelayedAsAgentSourcedPiEvents` cover the
-  status and event paths.
-- `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, and CRLF stripping;
+- `Stop_RemovesTheTokenBearingDirectory_AndKillsTheProcessTree` reads the grandchild pid and polls until it disappears;
+  `Stop_ClosesStdinAndLetsPiExitGracefullyBeforeKillingIt` observes Pi's graceful marker.
+- `GetStatus_ReportsFinishedInsteadOfThrowing_AfterPiExits`, `GetStatus_DistinguishesAnUnknownSessionFromAFinishedOne`,
+  and `Events_AreRelayedAsAgentSourcedPiEvents` cover the status and event paths.
+- `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, CRLF stripping, and an oversized record;
   `SupervisorRuntimeOptionsTests` covers the section, the default, and the unknown-adapter refusal.
 - The opt-in `RealPi_CompletesAPromptThroughTheGateway_WhenTheOptInIsSet` is skipped unless `FORGEFLEET_REAL_PI=1` and
-  the Gateway endpoint, model, and attempt token are supplied.
+  the Gateway endpoint, model, and attempt token are supplied. A local run on 2026-12-10 with Pi 1.8.0 and
+  `scripts/ci/stub-openai-gateway.py` passed in 218 ms; the stub observed `POST /v1/chat/completions` with the
+  configured model. The same command runs in `.github/workflows/real-pi-smoke.yml`.

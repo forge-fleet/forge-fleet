@@ -131,7 +131,10 @@ public sealed class FakeAgentRuntime : IAgentRuntime
         {
             return Task.FromResult(_sessions.TryGetValue(sessionId, out var state)
                 ? new RuntimeStatus(state)
-                : new RuntimeStatus(AgentRunState.Finished, $"No session '{sessionId}' is running."));
+                : new RuntimeStatus(
+                    AgentRunState.Finished,
+                    $"No session '{sessionId}' is running; it never existed or was already stopped.",
+                    SessionKnown: false));
         }
     }
 
@@ -189,6 +192,18 @@ public sealed class FakeAgentRuntime : IAgentRuntime
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Drops a session's state while leaving the Supervisor's run-to-session map intact, so a test can exercise the
+    /// adapter's "I no longer know this id" answer through the host instead of only at the adapter boundary.
+    /// </summary>
+    public void ExpireSession(string sessionId)
+    {
+        lock (_gate)
+        {
+            _sessions.Remove(sessionId);
+        }
     }
 
     /// <summary>

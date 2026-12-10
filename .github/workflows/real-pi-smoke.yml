@@ -1,0 +1,71 @@
+name: Real Pi smoke
+
+# The unit suite uses a scripted `pi`, which cannot prove that real Pi 1.8.0 accepts the models.json
+# this adapter writes, posts to the Gateway's `/chat/completions` path, or finishes a turn. This
+# nightly/manual job runs the opt-in test against the pinned Pi and a one-completion stub Gateway;
+# it needs no provider key. It is separate from ci.yml because it installs a tool the build does
+# not otherwise need and must never gate a pull request.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  real-pi:
+    name: Real Pi 1.8.0 through a stub Gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      # Same pin as images/agent-pi/Dockerfile. The package is installed globally so the test finds
+      # `pi` on PATH exactly as the image does.
+      - name: Install Pi 1.8.0
+        run: |
+          npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
+          test "$(pi --version)" = "1.8.0"
+
+      - name: Restore
+        run: dotnet restore ForgeFleet.sln
+
+      - name: Run the real-Pi opt-in test
+        env:
+          FORGEFLEET_REAL_PI: "1"
+          FORGEFLEET_PI_GATEWAY_BASE_URL: http://127.0.0.1:8099/v1
+          FORGEFLEET_PI_MODEL: test-model
+          FORGEFLEET_PI_ATTEMPT_TOKEN: stub-token
+        run: |
+          python3 scripts/ci/stub-openai-gateway.py 8099 &
+          stub_pid=$!
+          trap 'kill "$stub_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8099/v1/models >/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          dotnet test tests/unit/ForgeFleet.Supervisor.Tests \
+            --filter "FullyQualifiedName~RealPi" \
+            --logger "console;verbosity=normal"

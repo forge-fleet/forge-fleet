@@ -21,7 +21,8 @@ internal sealed class FakePiExecutable : IDisposable
         bool hangGetState = false,
         bool exitAfterGetState = false,
         bool exitWithoutAnswering = false,
-        bool wrongGetStateId = false)
+        bool wrongGetStateId = false,
+        bool getStateWithoutState = false)
     {
         _root = Path.Combine(Path.GetTempPath(), $"forge-fleet-fake-pi-{Guid.NewGuid():N}");
         _observationDirectory = Path.Combine(_root, "observation");
@@ -36,6 +37,7 @@ internal sealed class FakePiExecutable : IDisposable
             printf '%s\n' "$@" > "$OBS/args.txt"
             pwd > "$OBS/cwd.txt"
             printf '%s\n' "${PI_CODING_AGENT_DIR:-}" > "$OBS/agent-dir.txt"
+            env > "$OBS/env.txt"
             cp "$PI_CODING_AGENT_DIR/models.json" "$OBS/models.json"
             : > "$OBS/started.txt"
 
@@ -68,7 +70,11 @@ internal sealed class FakePiExecutable : IDisposable
                   if [ "{{(wrongGetStateId ? "1" : "0")}}" = "1" ]; then
                     id="not-$id"
                   fi
-                  respond '{"sessionId":"fake-pi","isStreaming":true}'
+                  if [ "{{(getStateWithoutState ? "1" : "0")}}" = "1" ]; then
+                    respond '{"sessionId":"fake-pi"}'
+                  else
+                    respond '{"sessionId":"fake-pi","isStreaming":true}'
+                  fi
                   if [ "{{(exitAfterGetState ? "1" : "0")}}" = "1" ] && [ "$state_calls" -ge 2 ]; then
                     exit 0
                   fi
@@ -94,6 +100,8 @@ internal sealed class FakePiExecutable : IDisposable
             done
 
             wait
+            printf 'graceful\n' > "$OBS/graceful.txt"
+            exit 0
             """;
 
         File.WriteAllText(ExecutablePath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
@@ -120,6 +128,10 @@ internal sealed class FakePiExecutable : IDisposable
         File.ReadAllText(Path.Combine(_observationDirectory, "agent-dir.txt")).Trim();
 
     public string ModelsJson() => File.ReadAllText(Path.Combine(_observationDirectory, "models.json"));
+
+    public string Environment() => File.ReadAllText(Path.Combine(_observationDirectory, "env.txt"));
+
+    public bool ExitedGracefully() => File.Exists(Path.Combine(_observationDirectory, "graceful.txt"));
 
     public string[] Commands() =>
         File.Exists(Path.Combine(_observationDirectory, "commands.jsonl"))

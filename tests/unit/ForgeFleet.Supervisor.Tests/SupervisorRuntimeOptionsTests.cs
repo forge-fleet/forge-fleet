@@ -25,6 +25,7 @@ public sealed class SupervisorRuntimeOptionsTests
         Assert.Equal("forge-fleet", options.Provider);
         Assert.Equal("pi", options.Executable);
         Assert.Equal(TimeSpan.FromSeconds(30), options.StartTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.CommandTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), options.ShutdownGrace);
     }
 
@@ -38,6 +39,7 @@ public sealed class SupervisorRuntimeOptionsTests
             ("Supervisor:Runtime:Provider", "the-provider"),
             ("Supervisor:Runtime:Model", "the-model"),
             ("Supervisor:Runtime:StartTimeout", "00:00:09"),
+            ("Supervisor:Runtime:CommandTimeout", "00:00:07"),
             ("Supervisor:Runtime:ShutdownGrace", "00:00:03"));
 
         var options = SupervisorRuntimeOptions.Bind(configuration);
@@ -48,6 +50,7 @@ public sealed class SupervisorRuntimeOptionsTests
         Assert.Equal("the-provider", options.Provider);
         Assert.Equal("the-model", options.Model);
         Assert.Equal(TimeSpan.FromSeconds(9), options.StartTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(7), options.CommandTimeout);
         Assert.Equal(TimeSpan.FromSeconds(3), options.ShutdownGrace);
     }
 

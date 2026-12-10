@@ -119,6 +119,50 @@ public sealed class PiRpcAgentRuntimeTests
     }
 
     [Fact]
+    public async Task Start_WhenTheHandshakeHasNoStateFields_IsRefusedRatherThanPublishedAsHealthy()
+    {
+        using var pi = new FakePiExecutable(getStateWithoutState: true);
+        var runtime = CreateRuntime(Options(pi));
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.Contains("isStreaming", exception.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public async Task Start_GivesTheChildOnlyTheAllowlistedEnvironment_NotAnInheritedProviderSecret()
+    {
+        const string secretName = "FORGEFLEET_TEST_AMBIENT_SECRET";
+        const string secretValue = "must-not-reach-pi";
+        Environment.SetEnvironmentVariable(secretName, secretValue);
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+
+        RuntimeSession? session = null;
+        try
+        {
+            session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+            var environment = pi.Environment();
+
+            Assert.DoesNotContain(secretName, environment, StringComparison.Ordinal);
+            Assert.DoesNotContain(secretValue, environment, StringComparison.Ordinal);
+            Assert.Contains("PATH=", environment, StringComparison.Ordinal);
+            Assert.Contains("PI_CODING_AGENT_DIR=", environment, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(secretName, null);
+            if (session is not null)
+            {
+                await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Start_WhenTheExecutableDoesNotExist_IsRefusedInsteadOfEscapingAsAFrameworkError()
     {
         using var pi = new FakePiExecutable();
@@ -249,7 +293,7 @@ public sealed class PiRpcAgentRuntimeTests
             var abort = await runtime.AbortTurnAsync(session.SessionId, CancellationToken.None);
 
             Assert.True(abort.TurnStopped);
-            Assert.True(RuntimeAbort.ProviderMayStillBeBilling);
+            Assert.Contains("may still be billing", abort.Detail, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("abort", pi.CommandTypes());
         }
         finally
@@ -297,7 +341,35 @@ public sealed class PiRpcAgentRuntimeTests
 
         Assert.NotNull(status);
         Assert.Equal(AgentRunState.Finished, status.State);
+        Assert.True(status.SessionKnown);
         Assert.False(Directory.Exists(pi.AgentDirectory()), "A PI exit left the token-bearing directory behind.");
+    }
+
+    [Fact]
+    public async Task GetStatus_DistinguishesAnUnknownSessionFromAFinishedOne()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+
+        var status = await runtime.GetStatusAsync("pi-never-started", CancellationToken.None);
+
+        Assert.Equal(AgentRunState.Finished, status.State);
+        Assert.False(status.SessionKnown);
+        Assert.Contains("never existed", status.Detail, StringComparison.Ordinal);
+        Assert.False(pi.Started);
+    }
+
+    [Fact]
+    public async Task Stop_ClosesStdinAndLetsPiExitGracefullyBeforeKillingIt()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+
+        Assert.True(pi.ExitedGracefully(), "The adapter had to kill a Pi that would have exited on stdin close.");
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
     }
 
     [Fact]

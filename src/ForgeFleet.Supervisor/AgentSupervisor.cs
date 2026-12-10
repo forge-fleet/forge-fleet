@@ -51,7 +51,10 @@ public sealed class AgentSupervisor(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "The runtime refused to start run {RunId}.", assignment.RunId);
-            return RunStartReport.Refused(RuntimeErrorCodes.AdapterUnavailable, ex.Message);
+            var errorCode = ex is AgentRuntimeStartException startException
+                ? startException.ErrorCode
+                : RuntimeErrorCodes.AdapterUnavailable;
+            return RunStartReport.Refused(errorCode, ex.Message);
         }
 
         lock (_gate)
@@ -162,9 +165,17 @@ public sealed class AgentSupervisor(
     private async Task<CommandApplication> StatusAsync(string sessionId, CancellationToken cancellationToken)
     {
         // Reading status is an observation, so a reported state is not applied as a command; the platform learns it
-        // by asking, not from this call. Applying a status request means the adapter answered. SPEC §16.3.
-        await runtime.GetStatusAsync(sessionId, cancellationToken);
-        return CommandApplication.Applied();
+        // by asking, not from this call. Applying a status request means the adapter answered about a known session.
+        // An unknown id is a refusal rather than an "applied" observation of nothing. SPEC §16.3.
+        var status = await runtime.GetStatusAsync(sessionId, cancellationToken);
+        if (!status.SessionKnown)
+        {
+            return CommandApplication.Refused(
+                RuntimeErrorCodes.AdapterUnavailable,
+                status.Detail ?? $"The adapter does not know session '{sessionId}'.");
+        }
+
+        return new CommandApplication(CommandApplicationOutcome.Applied, Detail: status.Detail);
     }
 
     private async Task<CommandApplication> AbortAsync(string sessionId, CancellationToken cancellationToken)

@@ -42,8 +42,15 @@ public sealed class SupervisorRuntimeOptions
     /// <summary>The Pi executable. A separate setting so a scripted Pi can prove the protocol without a model call.</summary>
     public string Executable { get; set; } = "pi";
 
-    /// <summary>How long a command or the startup handshake may take before the adapter reports unavailability.</summary>
+    /// <summary>How long the startup handshake and initial prompt may take before the start is refused.</summary>
     public TimeSpan StartTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long a steer, abort, or status request may take before the adapter reports an indeterminate result. Kept
+    /// separate from <see cref="StartTimeout"/> because a slow start is a refusal, while a slow command may already
+    /// have reached Pi.
+    /// </summary>
+    public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>How long a stopping session gets after stdin closes before its process tree is killed.</summary>
     public TimeSpan ShutdownGrace { get; set; } = TimeSpan.FromSeconds(5);
