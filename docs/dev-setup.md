@@ -421,52 +421,13 @@ After changing the model:
 dotnet ef migrations add <Name> --project src/ForgeFleet.ControlPlane   --output-dir Persistence/Migrations
 ```
 
-### Binding legacy runs to revisions
+### One migration
 
-`20261210000644_BindAgentRunToTaskRevision` refuses to run when a legacy `agent_runs` row cannot be
-bound to exactly one task revision instead of deleting the row or guessing:
-
-- `TaskId` is not a positive minted key, the task does not exist, or the task belongs to another project.
-  The migration reports how many rows are affected and writes nothing. A value that is too large for
-  `bigint` is reported here too, rather than failing with a raw `22003` during the cast.
-- More than one legacy run resolves to the same `(TaskId, RequirementsRevision)` at its claim time.
-  The claim time is the latest `RunLeased` event's `OccurredAt`, falling back to `CreatedAt` when the
-  run was never claimed. `StartedAt` is the later `Running` transition, after credentials are minted,
-  so the migration does not use it as the claim.
-- No task revision existed at the run's claim time. The migration refuses rather than binding the run
-  to the earliest revision it could not have executed.
-- A run has no `RunLeased` event but did start, and a revision was created between `CreatedAt` and
-  `StartedAt`. The claim could have happened on either side of that revision, so the migration refuses
-  instead of guessing which one the run executed.
-
-The new rule is one run per revision, so the migration refuses duplicate bindings rather than pairing a
-run with a revision it did not execute or letting the unique index fail after the backfill.
-
-Inspect the rows before changing anything:
-
-```sql
-SELECT r."RunId", r."ProjectId", r."TaskId", r."CreatedAt", r."StartedAt"
-FROM control_plane.agent_runs r
-WHERE r."TaskId" !~ '^[1-9][0-9]*$'
-   OR NOT pg_input_is_valid(r."TaskId", 'bigint')
-   OR NOT EXISTS (
-       SELECT 1
-       FROM control_plane.tasks t
-       JOIN control_plane.task_revisions tr ON tr."TaskId" = t."TaskId"
-       WHERE t."TaskId" = CASE
-             WHEN r."TaskId" ~ '^[1-9][0-9]*$'
-                  AND pg_input_is_valid(r."TaskId", 'bigint')
-             THEN r."TaskId"::bigint
-           END
-         AND t."ProjectId" = r."ProjectId");
-```
-
-For rows whose task is missing or in the wrong project, restore the task and its first revision under
-the run's project, or export the run history and remove those rows from the Control Plane. For duplicate
-bindings, reconcile the surplus runs deliberately: export anything you need to keep, then remove the
-extra run rows (their events and commands cascade) or reset a local database. Do not leave two runs
-claiming one revision, and do not merge their history. Then apply the migration again:
-`dotnet ef database update --project src/ForgeFleet.ControlPlane`.
+The Control Plane's migration history is a single `Initial` that declares the final schema, because no database has
+ever been deployed ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md#the-schema-is-created-in-one-migration-with-the-right-types-from-the-start)).
+From here it is **append-only**: once a migration has run against a database worth keeping, squashing it destroys the
+record of how that database reached the current shape. If your local volume predates a squash, `make dev-stack-reset`
+is the intended fix.
 
 ## Build and test
 

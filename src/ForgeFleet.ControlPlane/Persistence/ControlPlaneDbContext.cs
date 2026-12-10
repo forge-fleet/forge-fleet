@@ -307,8 +307,9 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             worker.Property(w => w.State).HasConversion<string>().HasMaxLength(32);
 
             // A capability is a short, fixed advertisement, and PostgreSQL matches the whole array, so
-            // this is the shape a future "which worker can run this" query wants. SPEC §16.7.
-            worker.Property(w => w.Capabilities).HasColumnType("text[]");
+            // this is the shape a future "which worker can run this" query wants. A primitive collection keeps it a
+            // set EF can query, rather than a scalar it cannot. SPEC §16.7, §10.
+            worker.PrimitiveCollection(w => w.Capabilities);
         });
 
         builder.Entity<AuditEventRecord>(audit =>

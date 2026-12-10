@@ -105,9 +105,10 @@ policy checks of [§9.1](../../SPEC.md#91-command-authorization-and-precedence) 
 
 `agent_runs.ProjectId` is `NOT NULL`, indexed, and a foreign key to `projects`; `RunId` is a
 `bigint` identity. Because this repository has no deployed history — no database has ever run these
-migrations — the Control Plane's history was **squashed into one `InitialControlPlaneSchema`** that
+migrations — the Control Plane's history was **squashed into one `Initial`** that
 declares the final shape directly, rather than a chain that adds a column, remaps a key, and re-tightens
-it. The chain would have had to survive a populated table; the single migration never meets one, and a
+it (squashed a second time when the console users moved to Identity, still before any deployment; see
+[ADR-0047](0047-console-users-in-identity.md)). The chain would have had to survive a populated table; the single migration never meets one, and a
 `CREATE TABLE` with the correct types cannot drift from the model the way an `ALTER` sequence can.
 
 The consequence is a standing rule: **from here the Control Plane's migrations are append-only.** Once a
