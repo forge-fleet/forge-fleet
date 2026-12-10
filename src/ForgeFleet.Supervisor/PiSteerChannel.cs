@@ -75,7 +75,7 @@ internal sealed class PiSteerChannel
         // checking it here would always be false and steering could never be enabled. The `-e` path is resolved when Pi
         // starts, and a package that is absent there makes Pi refuse the start rather than leaving the session silently
         // queue-only. ADR-0045.
-        if (!options.UsesBridge && !PiExtensionPackage.Exists(options.Steering.ExtensionPath))
+        if (!PiExtensionPackage.Exists(options))
         {
             logger.LogWarning(
                 "Supervisor:Runtime:Steering is enabled but its extension package is missing; immediate steering stays unavailable for this session.");
