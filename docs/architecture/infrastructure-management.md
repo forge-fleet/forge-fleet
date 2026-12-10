@@ -529,6 +529,10 @@ An install with login enabled but no credential or no single signing key fails s
 rather than accepting every caller. The SPA holds the minted token in memory only. A production
 identity issuer remains a later decision and will change this value and the credential shape.
 
+Services an attempt's tests need are rendered by the Worker into its namespace rather than started by the
+agent; the reasoning and the rejected alternative (giving the agent Pods and Roles) are in
+[agent container runtimes](../security/agent-container-runtime.md).
+
 ## 10. Worker reconciler design (.NET)
 
 Implement initially as `BackgroundService`s in the modular Worker process, and split out a separate

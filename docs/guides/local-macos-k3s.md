@@ -334,6 +334,11 @@ This closes workload egress to the internet and the LAN. It does **not** yet rou
 destinations through a proxy — that is the P1 egress proxy, and until it exists there is no way to
 reach a permitted external host from a workload.
 
+Whether an agent may run its own containers — the Testcontainers case — and why the answer is a
+separate sandbox rather than more privilege for the Pod, is recorded in
+[agent container runtimes](../security/agent-container-runtime.md). It also lists what this VM still
+does not provide (the host firewall, an `ip6` ruleset).
+
 ### 9.2 Kubernetes isolation
 
 For each workspace namespace the controller creates default-deny ingress/egress, a ResourceQuota, a

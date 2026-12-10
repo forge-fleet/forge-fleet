@@ -5,7 +5,7 @@
 | **Status**  | First pass — describes the code that exists and the controls that do not exist yet                                                                                                                                                           |
 | **Date**    | 2026-12-01                                                                                                                                                                                                                                   |
 | **Spec**    | [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [§17 Security](../../SPEC.md#17-security-and-managed-egress) · [§18 Egress profiles](../../SPEC.md#18-egress-profiles-and-credentials) · [§20.1 AC](../../SPEC.md#201-platform-ac) |
-| **Related** | [Infrastructure management §13](../architecture/infrastructure-management.md#13-security-acceptance-criteria) · [Local macOS/K3s guide](../guides/local-macos-k3s.md) · [M0 evidence](../m0-poc.md) · [ADR index](../adr/README.md)          |
+| **Related** | [Infrastructure management §13](../architecture/infrastructure-management.md#13-security-acceptance-criteria) · [Local macOS/K3s guide](../guides/local-macos-k3s.md) · [Agent container runtimes](agent-container-runtime.md) · [M0 evidence](../m0-poc.md) · [ADR index](../adr/README.md)          |
 
 This is the threat model the specification requires as a delivery artifact
 ([SPEC §19.2](../../SPEC.md#192-observability-and-operations),
