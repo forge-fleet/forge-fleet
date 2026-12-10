@@ -17,6 +17,12 @@ public static class RuntimeErrorCodes
     /// <summary>The adapter does not understand this command type at all. SPEC §16.3.</summary>
     public const string UnsupportedCommand = nameof(UnsupportedCommand);
 
+    /// <summary>
+    /// The extension channel was handed a missing or wrong attempt-scoped steer key, so the adapter refused the
+    /// instruction before Pi saw it. Retrying with the same session cannot fix a credential mismatch. SPEC §16.3.
+    /// </summary>
+    public const string SteerKeyRejected = nameof(SteerKeyRejected);
+
     /// <summary>The adapter could not accept the instruction right now. Retrying may succeed.</summary>
     public const string AdapterUnavailable = nameof(AdapterUnavailable);
 
@@ -25,7 +31,8 @@ public static class RuntimeErrorCodes
     /// predicate so the two cannot drift: a value added here without being recognized by <see cref="IsPermanent"/>
     /// (or the reverse) would let a permanent refusal be retried forever. SPEC §16.4.
     /// </summary>
-    public static IReadOnlyList<string> PermanentCodes { get; } = [UnsupportedDeliveryMode, UnsupportedCommand];
+    public static IReadOnlyList<string> PermanentCodes { get; } =
+        [UnsupportedDeliveryMode, UnsupportedCommand, SteerKeyRejected];
 
     /// <summary>
     /// Whether a refusal with this code is permanent, so that re-delivering the same command cannot succeed. A

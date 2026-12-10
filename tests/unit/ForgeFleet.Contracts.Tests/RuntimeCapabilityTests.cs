@@ -63,6 +63,7 @@ public sealed class RuntimeCapabilityTests
             Assert.True(RuntimeErrorCodes.IsPermanent(mode));
         }
 
+        Assert.True(RuntimeErrorCodes.IsPermanent(RuntimeErrorCodes.SteerKeyRejected));
         Assert.False(RuntimeErrorCodes.IsPermanent(RuntimeErrorCodes.AdapterUnavailable));
     }
 

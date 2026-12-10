@@ -90,10 +90,14 @@ public sealed class AgentSupervisorTests
             Assignment() with { SteerKey = "steer-key-123" },
             CancellationToken.None);
 
-        // The key authenticates the adapter to the extension channel and never stands in for the provider key.
-        // SPEC §16.3, ADR-0043.
+        // The key authenticates the adapter to the extension channel and never stands in for the provider key. The
+        // Supervisor also presents it on each delivery, which is what lets the adapter refuse a mismatch before any
+        // request. SPEC §16.3, ADR-0043.
         var started = Assert.Single(runtime.StartedTasks);
         Assert.Equal("steer-key-123", started.SteerKey);
+
+        await supervisor.DispatchAsync(1, Steer(DeliveryMode.Enqueue), CancellationToken.None);
+        Assert.Equal("steer-key-123", Assert.Single(runtime.QueuedInstructions()).SteerKey);
     }
 
     [Fact]

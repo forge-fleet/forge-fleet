@@ -45,6 +45,8 @@ internal sealed class FakeSteerExtension : IDisposable
 
     public IReadOnlyList<SteerRequest> Requests => [.. _requests];
 
+    public void ClearRequests() => _requests.Clear();
+
     public static int FreePort()
     {
         using var probe = new TcpListener(IPAddress.Loopback, 0);

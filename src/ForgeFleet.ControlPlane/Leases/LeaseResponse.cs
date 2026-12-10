@@ -29,6 +29,17 @@ public sealed record LeaseResponse(
     DateTimeOffset? InstallationTokenExpiresAt,
     string? SteerKey)
 {
+    /// <summary>
+    /// Never prints a plaintext credential. This is the response body the claim endpoint returns, and a generated
+    /// record text includes every positional value; one debug log or failed assertion would publish live material.
+    /// SPEC §11.3, LLM-01, ADR-0043.
+    /// </summary>
+    public override string ToString() =>
+        $"LeaseResponse(leaseId={LeaseId}, runId={RunId}, epoch={LeaseEpoch}, " +
+        $"attemptToken={(AttemptToken is null ? "none" : "present")}, " +
+        $"installationToken={(InstallationToken is null ? "none" : "present")}, " +
+        $"steerKey={(SteerKey is null ? "none" : "present")})";
+
     public static LeaseResponse FromDomain(LeaseClaim.Granted granted) =>
         FromDomain(granted.Lease, granted);
 

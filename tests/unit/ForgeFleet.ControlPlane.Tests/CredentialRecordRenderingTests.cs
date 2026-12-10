@@ -64,4 +64,40 @@ public sealed class CredentialRecordRenderingTests
         Assert.Contains("installationToken=none", rendered, StringComparison.Ordinal);
         Assert.Contains("steerKey=none", rendered, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void A_lease_response_does_not_render_either_token_or_the_steer_key()
+    {
+        var response = new LeaseResponse(
+            LeaseId: 1,
+            RunId: 2,
+            TaskId: 3,
+            RequirementsRevision: 7,
+            RepositoryUrl: "https://github.com/acme/repo.git",
+            Branch: "feature/issue-110",
+            Instruction: "steer",
+            AttemptId: "attempt-1",
+            WorkerId: "worker-1",
+            LeaseEpoch: 3,
+            ExpiresAt: DateTimeOffset.UnixEpoch,
+            HeartbeatAt: DateTimeOffset.UnixEpoch,
+            AttemptToken: AttemptToken,
+            CredentialExpiresAt: DateTimeOffset.UnixEpoch,
+            CredentialRequestLimit: 10,
+            CredentialMaxConcurrentRequests: 1,
+            CredentialInputTokenLimit: 1000,
+            CredentialOutputTokenLimit: 1000,
+            InstallationToken: InstallationToken,
+            InstallationTokenExpiresAt: DateTimeOffset.UnixEpoch,
+            SteerKey: SteerKey);
+
+        var rendered = response.ToString();
+
+        Assert.DoesNotContain(AttemptToken, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(InstallationToken, rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain(SteerKey, rendered, StringComparison.Ordinal);
+        Assert.Contains("attemptToken=present", rendered, StringComparison.Ordinal);
+        Assert.Contains("installationToken=present", rendered, StringComparison.Ordinal);
+        Assert.Contains("steerKey=present", rendered, StringComparison.Ordinal);
+    }
 }
