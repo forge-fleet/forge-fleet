@@ -1,0 +1,56 @@
+name: Console
+
+# The console is a filtered workflow on purpose: its checks only matter when the SPA changes, and
+# ci.yml must never gain a paths filter because "Build, test, format" is a required check on every
+# change. This workflow is not required, so an unrelated PR cannot be left pending by it. See
+# AGENTS.md "Build and test".
+on:
+  pull_request:
+    paths:
+      - 'src/ForgeFleet.Console/**'
+      - '.github/workflows/console.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/ForgeFleet.Console/**'
+      - '.github/workflows/console.yml'
+
+concurrency:
+  group: console-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  console:
+    name: Console build, lint, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/ForgeFleet.Console/package-lock.json
+
+      - name: Install
+        working-directory: src/ForgeFleet.Console
+        run: npm ci
+
+      - name: Type-check
+        working-directory: src/ForgeFleet.Console
+        run: npm run lint
+
+      - name: Test
+        working-directory: src/ForgeFleet.Console
+        run: npm test
+
+      - name: Build
+        working-directory: src/ForgeFleet.Console
+        run: npm run build
