@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Runtime;
 
 namespace ForgeFleet.Supervisor;
@@ -81,10 +80,10 @@ internal sealed class PiRpcConnection(
         await session.WriteLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var process = session.Process
-                ?? throw new IOException("The Pi process is not attached to the session.");
-            await process.StandardInput.BaseStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-            await process.StandardInput.BaseStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            var transport = session.Transport
+                ?? throw new IOException("The Pi transport is not attached to the session.");
+            await transport.Input.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await transport.Input.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -97,9 +96,9 @@ internal sealed class PiRpcConnection(
         Exception? failure = null;
         try
         {
-            var process = session.Process
-                ?? throw new IOException("The Pi process is not attached to the session.");
-            var reader = new PiRpcJsonLineReader(process.StandardOutput.BaseStream, options.MaxRecordBytes);
+            var transport = session.Transport
+                ?? throw new IOException("The Pi transport is not attached to the session.");
+            var reader = new PiRpcJsonLineReader(transport.Output, options.MaxRecordBytes);
             while (true)
             {
                 string? line;
@@ -154,9 +153,15 @@ internal sealed class PiRpcConnection(
     {
         try
         {
-            var process = session.Process
-                ?? throw new IOException("The Pi process is not attached to the session.");
-            var text = await process.StandardError.ReadToEndAsync(session.Lifetime.Token).ConfigureAwait(false);
+            var transport = session.Transport
+                ?? throw new IOException("The Pi transport is not attached to the session.");
+            if (transport.Error is null)
+            {
+                // The bridge forwards Pi's stderr on its own stderr, so the Supervisor has no separate stream to read.
+                return;
+            }
+
+            var text = await ReadAllAsync(transport.Error, session.Lifetime.Token).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(text) && logger.IsEnabled(LogLevel.Debug))
             {
                 logger.LogDebug("Pi stderr: {PiStderr}", text);
@@ -170,6 +175,13 @@ internal sealed class PiRpcConnection(
         {
             logger.LogDebug(exception, "The Pi stderr stream ended unexpectedly.");
         }
+    }
+
+    private static async Task<string> ReadAllAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     private void ProcessRecord(PiSession session, string line)
@@ -213,7 +225,7 @@ internal sealed class PiRpcConnection(
         catch (JsonException exception)
         {
             // Framing is stateless: PiRpcJsonLineReader has already consumed this record through its LF, so a bad
-            // record cannot desynchronize the next one. Drop it and keep the session alive -- ordinary Node noise
+            // record cannot de-synchronize the next one. Drop it and keep the session alive -- ordinary Node noise
             // must not kill a long attempt, and a lost response already times out with an indeterminate result.
             // Only a dead stream (EOF, read error, cancellation) ends the session. SPEC §16.7.
             var malformed = session.RecordMalformedRecord();
@@ -237,7 +249,8 @@ internal sealed class PiRpcConnection(
 
         var data = root.TryGetProperty("data", out var dataElement) ? dataElement.Clone() : default;
         completion.TrySetResult(new PiRpcResponse(
-            PiRpcJson.ReadBoolean(root, "success") == true,
+            // A missing or non-boolean "success" is a failed response, not a successful one with an unknown flag.
+            PiRpcJson.ReadBoolean(root, "success") is true,
             PiRpcJson.ReadString(root, "command"),
             data,
             PiRpcJson.ReadString(root, "error")));

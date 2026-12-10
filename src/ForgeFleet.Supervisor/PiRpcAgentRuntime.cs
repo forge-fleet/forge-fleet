@@ -34,7 +34,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
     private readonly ILogger<PiRpcAgentRuntime> _logger;
     private readonly PiSessionConfiguration _configuration;
     private readonly PiAgentDirectory _agentDirectory;
-    private readonly PiProcessFactory _processFactory;
+    private readonly PiTransportFactory _transportFactory;
     private readonly PiSessionRegistry _registry;
     private readonly PiRpcConnection _connection;
     private readonly PiSessionStarter _starter;
@@ -47,11 +47,11 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
         _configuration = new PiSessionConfiguration(options);
         _agentDirectory = new PiAgentDirectory(logger);
-        _processFactory = new PiProcessFactory(options);
+        _transportFactory = new PiTransportFactory(options);
         _registry = new PiSessionRegistry();
 
         var terminator = new PiProcessTerminator(options, logger);
-        _reaper = new PiSessionReaper(options, _registry, terminator, _agentDirectory, logger);
+        _reaper = new PiSessionReaper(_registry, terminator, _agentDirectory, logger);
         _connection = new PiRpcConnection(options, logger, _reaper.ReapFailedAsync);
         _starter = new PiSessionStarter(options.StartTimeout);
     }
@@ -63,7 +63,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
     {
         ArgumentNullException.ThrowIfNull(task);
 
-        // Every refusal below happens before Process.Start, so a bad configuration cannot leave a process or a
+        // Every refusal below happens before a transport starts, so a bad configuration cannot leave a process or a
         // credential-bearing directory behind. SPEC §16.3, LLM-01.
         var workspace = _configuration.ResolveWorkspace(task);
         var attemptToken = PiSessionConfiguration.RequireAttemptToken(task);
@@ -90,18 +90,19 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             var piSession = new PiSession(CreateSessionId(), agentDirectory, steerChannel);
             session = piSession;
 
-            var process = _processFactory.Start(
+            var transport = await _transportFactory.StartAsync(
                 workspace,
                 agentDirectory,
                 _configuration.ProviderId,
                 _configuration.Model,
-                steerLaunch);
-            piSession.Attach(process, _connection.StartStdoutPump, _connection.StartStderrPump);
+                steerLaunch,
+                cancellationToken).ConfigureAwait(false);
+            piSession.Attach(transport, _connection.StartStdoutPump, _connection.StartStderrPump);
 
             // A Pi that exits on its own must not leave the token-bearing directory or a live-looking session behind;
             // a stop removes both too, and every step is idempotent. LLM-01, SPEC §16.7.
-            process.Exited += (_, _) => _reaper.OnProcessExited(piSession);
-            if (process.HasExited)
+            transport.Exited += (_, _) => _reaper.OnProcessExited(piSession);
+            if (transport.HasExited)
             {
                 _reaper.OnProcessExited(piSession);
             }
@@ -125,7 +126,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
             // A handshake answer from a process that is already gone is not a live session. Check once before the
             // id is published; after this point an exit is an ordinary Finished observation. SPEC §16.7.
-            if (piSession.Process is not { HasExited: false })
+            if (piSession.Transport is not { HasExited: false })
             {
                 throw new PiRpcStartException(
                     RuntimeErrorCodes.AdapterUnavailable,
@@ -363,14 +364,8 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
                     SessionKnown: false);
         }
 
-        var processExited = PiProcessTerminator.HasExited(session, out var exitError);
-        if (session.HasFinished || processExited)
+        if (session.HasFinished || session.Transport is not { HasExited: false })
         {
-            if (exitError is not null)
-            {
-                _logger.LogDebug(exitError, "The Pi process handle was already disposed while reading its state.");
-            }
-
             session.MarkFinished();
             return new RuntimeStatus(AgentRunState.Finished, "The Pi process has exited.");
         }
@@ -417,7 +412,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
         catch (Exception exception)
         {
-            if (PiProcessTerminator.HasExited(session, out _))
+            if (session.Transport is not { HasExited: false })
             {
                 session.MarkFinished();
                 return new RuntimeStatus(AgentRunState.Finished, $"The Pi process has exited: {exception.Message}");

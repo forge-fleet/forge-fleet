@@ -36,10 +36,15 @@ ARG NODE_IMAGE=node@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebba
 # so a floating dependency cannot ship silently. Pi is MIT (@earendil-works/pi-coding-agent).
 ARG PI_VERSION=1.8.0
 
-# The Forge Fleet steering extension is first-party and pinned to this source tree. Its version is asserted beside
-# Pi's, so a package copied without the matching manifest fails the build instead of silently shipping another
-# channel. Apache-2.0, the repository's own license; §‑licenses for agit and Steermate are recorded in ADR-0043.
-ARG FORGE_FLEET_STEER_VERSION=1.0.0
+# The Forge Fleet agent app is first-party and pinned to this source tree. One package carries two roles that run in
+# different processes: the loopback bridge that is Pi's parent (ADR-0045) and the steering extension Pi loads with `-e`
+# (ADR-0043). Its version is asserted beside Pi's, so a package copied without the matching manifest fails the build.
+# Apache-2.0, the repository's own license; the licenses for agit and Steermate are recorded in ADR-0043.
+ARG FORGE_FLEET_AGENT_VERSION=1.0.0
+
+# The extension's directory in the image, derived from the package version so a pin drift is one value. Pi is given this
+# path with `-e`, and the Supervisor's default `Steering:ExtensionPath` names it.
+ARG FORGE_FLEET_AGENT_HOME=/opt/forge-fleet/agent
 
 # gh CLI, pinned release with per-architecture checksums. The tarball is verified before it is
 # unpacked; an unsupported TARGETARCH fails the build rather than installing a wrong binary.
@@ -69,7 +74,8 @@ ARG HELM_VERSION
 ARG HELM_SHA256_AMD64
 ARG HELM_SHA256_ARM64
 ARG PI_VERSION
-ARG FORGE_FLEET_STEER_VERSION
+ARG FORGE_FLEET_AGENT_VERSION
+ARG FORGE_FLEET_AGENT_HOME
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -210,17 +216,21 @@ case "$actual" in
 esac
 EOF
 
-# The steering extension is loaded explicitly by the Supervisor with `-e`, not discovered from a project `.pi`
-# directory. Root-owned and read-only to the agent: a command the model runs cannot replace the code that handles its
-# steering key. The version assertion is the image check issue #110 requires, beside Pi's own pin.
-COPY extensions/forge-fleet-steer /opt/forge-fleet/pi/extensions/forge-fleet-steer
+# The agent app: the loopback bridge the Supervisor reaches, and the steering extension Pi imports with `-e`. One
+# package, two process roles, so the loopback address, the environment allowlist, and the process-group reaper exist
+# once. Root-owned and read-only to the agent: a command the model runs cannot replace the process that carries its own
+# session, nor the code that handles its steering key. A missing or wrong dependency would surface as a bridge that
+# cannot start, so the entry point is asserted here (ADR-0043, ADR-0045).
+COPY --chmod=0755 agent ${FORGE_FLEET_AGENT_HOME}
 RUN set -eu; \
-    installed_steer="$(node -e "console.log(require('/opt/forge-fleet/pi/extensions/forge-fleet-steer/package.json').version)")"; \
-    if [ "${installed_steer}" != "${FORGE_FLEET_STEER_VERSION}" ]; then \
-        echo "steer extension reports '${installed_steer}' but the Dockerfile pins '${FORGE_FLEET_STEER_VERSION}'" >&2; \
+    installed_agent="$(node -e "import('${FORGE_FLEET_AGENT_HOME}/package.json', { with: { type: 'json' } }).then((m) => console.log(m.default.version))")"; \
+    if [ "${installed_agent}" != "${FORGE_FLEET_AGENT_VERSION}" ]; then \
+        echo "the agent app reports '${installed_agent}' but the Dockerfile pins '${FORGE_FLEET_AGENT_VERSION}'" >&2; \
         exit 1; \
     fi; \
-    chmod -R a-w /opt/forge-fleet/pi/extensions/forge-fleet-steer
+    node --check "${FORGE_FLEET_AGENT_HOME}/forge-fleet-agent.mjs"; \
+    ln -s "${FORGE_FLEET_AGENT_HOME}/forge-fleet-agent.mjs" /usr/local/bin/forge-fleet-agent; \
+    chmod -R a-w "${FORGE_FLEET_AGENT_HOME}"
 
 USER 10001:10001
 

@@ -37,55 +37,10 @@ public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = PiRp
     {
         while (true)
         {
-            var record = new ArrayBufferWriter<byte>();
-            long recordBytes = 0;
-            var oversize = false;
-            var sawBytes = false;
-
-            while (true)
+            var (record, recordBytes, oversize) = await ReadRecordAsync(cancellationToken).ConfigureAwait(false);
+            if (record is null)
             {
-                if (_position == _length)
-                {
-                    _length = await stream.ReadAsync(_buffer, cancellationToken).ConfigureAwait(false);
-                    _position = 0;
-
-                    if (_length == 0)
-                    {
-                        if (!sawBytes)
-                        {
-                            return null;
-                        }
-
-                        break;
-                    }
-                }
-
-                sawBytes = true;
-                var newline = Array.IndexOf(_buffer, (byte)'\n', _position, _length - _position);
-                var end = newline < 0 ? _length : newline;
-                var segment = _buffer.AsSpan(_position, end - _position);
-                recordBytes += segment.Length;
-
-                // Stop accumulating as soon as the bound is crossed, and keep discarding until the LF. The bound is
-                // about memory, not about refusing the stream: the pump logs and skips this one record.
-                if (!oversize && recordBytes > _maxRecordBytes)
-                {
-                    oversize = true;
-                }
-
-                if (!oversize)
-                {
-                    record.Write(segment);
-                }
-
-                if (newline < 0)
-                {
-                    _position = _length;
-                    continue;
-                }
-
-                _position = newline + 1;
-                break;
+                return null;
             }
 
             if (oversize)
@@ -103,6 +58,75 @@ public sealed class PiRpcJsonLineReader(Stream stream, int maxRecordBytes = PiRp
             {
                 return Encoding.UTF8.GetString(bytes);
             }
+        }
+    }
+
+    /// <summary>Ensures there is buffered input, reading once when the buffer is exhausted. False means end of stream.</summary>
+    private async ValueTask<bool> FillAsync(CancellationToken cancellationToken)
+    {
+        if (_position != _length)
+        {
+            return true;
+        }
+
+        _length = await stream.ReadAsync(_buffer, cancellationToken).ConfigureAwait(false);
+        _position = 0;
+        return _length > 0;
+    }
+
+    /// <summary>
+    /// Appends a segment unless the record has already crossed the bound. Once it has, the bytes are still counted so the
+    /// caller can report how much was discarded, but they are not retained: the bound is about memory, not about
+    /// refusing the stream. The pump logs and skips this one record.
+    /// </summary>
+    private void Append(ArrayBufferWriter<byte> record, ReadOnlySpan<byte> segment, ref long recordBytes, ref bool oversize)
+    {
+        recordBytes += segment.Length;
+
+        if (!oversize && recordBytes > _maxRecordBytes)
+        {
+            oversize = true;
+        }
+
+        if (!oversize)
+        {
+            record.Write(segment);
+        }
+    }
+
+    /// <summary>
+    /// Accumulates one record up to its LF, or discards it to the LF once it crosses the bound. Returns a null record at
+    /// end of stream, so the caller can tell "no more" from "an empty record".
+    /// </summary>
+    private async ValueTask<(ArrayBufferWriter<byte>? Record, long BytesRead, bool Oversize)> ReadRecordAsync(
+        CancellationToken cancellationToken)
+    {
+        var record = new ArrayBufferWriter<byte>();
+        long recordBytes = 0;
+        var oversize = false;
+        var sawBytes = false;
+
+        while (true)
+        {
+            if (!await FillAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // A stream that ended before any byte is end of input; one that ended mid-record is an unterminated
+                // record, which the caller still receives so it can trim and return it.
+                return sawBytes ? (record, recordBytes, oversize) : (null, 0, false);
+            }
+
+            sawBytes = true;
+            var newline = Array.IndexOf(_buffer, (byte)'\n', _position, _length - _position);
+            var end = newline >= 0 ? newline : _length;
+            Append(record, _buffer.AsSpan(_position, end - _position), ref recordBytes, ref oversize);
+
+            if (newline >= 0)
+            {
+                _position = newline + 1;
+                return (record, recordBytes, oversize);
+            }
+
+            _position = _length;
         }
     }
 }

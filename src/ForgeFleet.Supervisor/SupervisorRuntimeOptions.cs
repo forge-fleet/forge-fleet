@@ -43,6 +43,32 @@ public sealed class SupervisorRuntimeOptions
     public string Executable { get; set; } = "pi";
 
     /// <summary>
+    /// How this host reaches Pi. <see cref="TransportProcess"/> starts Pi as a child of the Supervisor, which is the
+    /// in-container shape; <see cref="TransportBridge"/> connects to the bridge inside the agent container over the
+    /// Pod's loopback. Unset means <see cref="TransportProcess"/>. ADR-0045.
+    /// </summary>
+    public string Transport { get; set; } = TransportProcess;
+
+    /// <summary>Pi runs as a child of this process and speaks over its stdio pipes. SPEC §16.7.</summary>
+    public const string TransportProcess = "Process";
+
+    /// <summary>
+    /// Pi runs in the agent container behind <c>forge-fleet-agent bridge</c>, which the Supervisor reaches over the
+    /// Pod's loopback. A bridge that cannot be reached refuses the start. ADR-0045.
+    /// </summary>
+    public const string TransportBridge = "Bridge";
+
+    /// <summary>
+    /// The bridge's loopback base URL, for example <c>http://127.0.0.1:43124</c>. Used only by
+    /// <see cref="TransportBridge"/>; a non-loopback URL or a default port is refused. ADR-0045.
+    /// </summary>
+    public string? BridgeEndpoint { get; set; }
+
+    /// <summary>Whether a session reaches Pi over the bridge instead of starting it as a child.</summary>
+    public bool UsesBridge =>
+        string.Equals(Transport?.Trim(), TransportBridge, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// The Pi extension channel. Immediate steering is advertised only for a session whose health check succeeds;
     /// when it is disabled or unreachable the adapter stays queue-only and refuses <c>Immediate</c> explicitly.
     /// SPEC §16.3, ADR-0043.
@@ -89,6 +115,21 @@ public sealed class SupervisorRuntimeOptions
             ?? new SupervisorRuntimeOptions();
 
         options.Adapter = SupervisorRuntimeAdapterCatalog.Normalize(options.Adapter);
+
+        // An unset transport is the in-container child, so an existing host keeps working unchanged. A value that is
+        // neither name is refused here rather than silently treated as the child: a Supervisor that believes it is on
+        // the bridge but started a child would be unreachable from the sidecar and would report on the wrong process.
+        var transport = string.IsNullOrWhiteSpace(options.Transport) ? TransportProcess : options.Transport.Trim();
+        if (!string.Equals(transport, TransportProcess, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(transport, TransportBridge, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Unknown Supervisor:Runtime:Transport '{options.Transport}'. Use '{TransportProcess}' or '{TransportBridge}'.");
+        }
+
+        options.Transport = string.Equals(transport, TransportBridge, StringComparison.OrdinalIgnoreCase)
+            ? TransportBridge
+            : TransportProcess;
         return options;
     }
 }

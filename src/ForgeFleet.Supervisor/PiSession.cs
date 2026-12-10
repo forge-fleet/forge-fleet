@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Threading.Channels;
 using ForgeFleet.Contracts.Runtime;
 
@@ -37,7 +36,7 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
     private Task _stdoutPump = Task.CompletedTask;
     private Task _stderrPump = Task.CompletedTask;
     private Task? _cleanup;
-    private Process? _process;
+    private PiTransport? _transport;
     private int _finished;
     private int _exitHandled;
     private int _droppedEvents;
@@ -55,7 +54,7 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
     /// </summary>
     public PiSteerChannel? SteerChannel { get; } = steerChannel;
 
-    public bool SupportsImmediateSteering => SteerChannel?.IsReachable == true;
+    public bool SupportsImmediateSteering => SteerChannel is { IsReachable: true };
 
     public Channel<RuntimeEvent> Events { get; } = Channel.CreateBounded<RuntimeEvent>(
         new BoundedChannelOptions(MaxBufferedEvents)
@@ -72,13 +71,17 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
 
     public CancellationTokenSource Lifetime { get; } = new();
 
-    public Process? Process => Volatile.Read(ref _process);
+    /// <summary>
+    /// The byte transport this session speaks JSONL over: a child's pipes in-container, or the Pod loopback bridge in
+    /// the sidecar shape. The protocol layer never sees which one. SPEC §16.7, ADR-0045.
+    /// </summary>
+    public PiTransport? Transport => Volatile.Read(ref _transport);
 
     public bool HasFinished => Volatile.Read(ref _finished) != 0;
 
-    public void Attach(Process process, Func<PiSession, Task> startStdout, Func<PiSession, Task> startStderr)
+    public void Attach(PiTransport transport, Func<PiSession, Task> startStdout, Func<PiSession, Task> startStderr)
     {
-        Volatile.Write(ref _process, process);
+        Volatile.Write(ref _transport, transport);
         _stdoutPump = startStdout(this);
         _stderrPump = startStderr(this);
     }
@@ -146,12 +149,12 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
         }
     }
 
-    public void DisposeProcess() => Interlocked.Exchange(ref _process, null)?.Dispose();
+    public void DisposeTransport() => Interlocked.Exchange(ref _transport, null)?.Dispose();
 
     public void DisposeResources()
     {
         WriteLock.Dispose();
         Lifetime.Dispose();
-        DisposeProcess();
+        DisposeTransport();
     }
 }

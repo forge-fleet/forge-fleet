@@ -1,0 +1,17 @@
+{
+  "name": "@forge-fleet/agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Forge Fleet agent-side process: the Pi loopback bridge, and the Pi steering extension it serves",
+  "license": "Apache-2.0",
+  "bin": {
+    "forge-fleet-agent": "./forge-fleet-agent.mjs"
+  },
+  "pi": {
+    "extensions": ["./steer.mjs"]
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

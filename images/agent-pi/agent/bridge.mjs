@@ -1,0 +1,205 @@
+// One Supervisor session over the Pod loopback. The bridge is Pi's parent: it spawns Pi, relays bytes in both
+// directions without framing them, and owns the process group so closing the connection reaps Pi and its
+// grandchildren (ADR-0045).
+//
+// Framing stays in the Supervisor's PiRpcJsonLineReader. Copying it here would be a second implementation of the
+// record bound and the malformed-record resynchronisation, and the two could disagree about where a record ends.
+
+import { spawn } from 'node:child_process';
+import { killProcessGroup } from './loopback.mjs';
+import { MAX_START_FRAME_BYTES, parseStartFrame, readStartFrameId } from './start-frame.mjs';
+
+const CONTROL = 'control';
+const STARTING = 'starting';
+const RELAY = 'relay';
+const REFUSED = 'refused';
+
+// onRelease is called exactly once, when this session can no longer accept work: Pi exited, the frame was refused, or
+// the Supervisor's connection closed. The listener uses it to admit the next session, rather than waiting for the TCP
+// close event, which a half-closed socket can delay past the point where the Supervisor has given up.
+export function serveSession(socket, { graceMs, log, listenAddress, onRelease }) {
+  let released = false;
+  const release = () => {
+    if (released) {
+      return;
+    }
+
+    released = true;
+    onRelease();
+  };
+
+  socket.setNoDelay(true);
+
+  let control = Buffer.alloc(0);
+  let state = CONTROL;
+  let child = null;
+  let graceTimer = null;
+
+  const reply = (record) => {
+    if (!socket.destroyed) {
+      socket.write(`${JSON.stringify(record)}\n`);
+    }
+  };
+
+  const refuse = (id, detail) => {
+    log(`refusing a session: ${detail}`);
+    state = REFUSED;
+    reply({ type: 'response', id, command: 'start', success: false, error: detail });
+    if (!socket.destroyed) {
+      socket.end();
+    }
+
+    release();
+  };
+
+  const stopChild = (reason) => {
+    if (child === null || graceTimer !== null) {
+      return;
+    }
+
+    log(`stopping Pi: ${reason}`);
+    try {
+      child.stdin.end();
+    } catch {
+      // The child may already have closed its stdin.
+    }
+
+    // Grace first, then the group: a session that finishes its turn on EOF exits on its own, and one that does not
+    // is killed with every descendant it started.
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      killProcessGroup(child?.pid);
+    }, graceMs);
+    graceTimer.unref?.();
+  };
+
+  socket.on('error', () => {
+    // A Supervisor that vanished is handled by 'end'/'close'; a write error on a dead socket is not a new event.
+  });
+
+  socket.on('end', () => stopChild('the Supervisor closed the bridge connection'));
+  socket.on('close', () => {
+    stopChild('the bridge connection closed');
+    release();
+  });
+
+  socket.on('data', (chunk) => {
+    if (state === CONTROL) {
+      control = Buffer.concat([control, chunk]);
+      if (control.length > MAX_START_FRAME_BYTES) {
+        refuse('start', `the start frame exceeded the ${MAX_START_FRAME_BYTES}-byte bound`);
+        return;
+      }
+
+      const newline = control.indexOf(0x0a);
+      if (newline < 0) {
+        return;
+      }
+
+      const line = control.subarray(0, newline).toString('utf8').replace(/\r$/, '');
+      const rest = control.subarray(newline + 1);
+      control = null;
+      state = STARTING;
+      start(line, rest);
+      return;
+    }
+
+    if (state === RELAY && child !== null && !child.stdin.destroyed) {
+      // Backpressure in one direction propagates to the other: a Supervisor that reads slowly makes Pi block rather
+      // than growing a pipe buffer in the bridge.
+      if (!child.stdin.write(chunk)) {
+        socket.pause();
+      }
+    }
+  });
+
+  function start(line, rest) {
+    let request;
+    try {
+      request = parseStartFrame(line, process.env);
+    } catch (error) {
+      refuse(readStartFrameId(line) ?? 'start', error.message);
+      return;
+    }
+
+    let spawned;
+    try {
+      spawned = spawn(request.executable, request.arguments, {
+        cwd: request.workingDirectory,
+        env: request.environment,
+        // Its own process group, so Pi's grandchildren can be reaped with it. The bridge stays outside that group
+        // and keeps listening for the next session.
+        detached: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      refuse(request.id, `Pi could not be started: ${error.message}`);
+      return;
+    }
+
+    child = spawned;
+
+    child.once('spawn', () => {
+      state = RELAY;
+      reply({
+        type: 'response',
+        id: request.id,
+        command: 'start',
+        success: true,
+        data: { pid: child.pid, address: listenAddress },
+      });
+
+      // Bytes that arrived in the same read as the LF of the frame are Pi's first records, not a second frame.
+      if (rest.length > 0) {
+        child.stdin.write(rest);
+      }
+
+      child.stdout.pipe(socket);
+      child.stdout.on('end', () => {
+        if (!socket.destroyed) {
+          socket.end();
+        }
+      });
+
+      child.stdin.on('error', () => {
+        // Pi closed stdin before the Supervisor closed the socket; the exit handler reaps what is left.
+      });
+      child.stdin.on('drain', () => socket.resume());
+
+      // Pi's stderr is diagnostic noise. Forwarding it to the bridge's own stderr keeps it out of the record stream
+      // without inventing a second protocol for it.
+      child.stderr.on('data', (data) => process.stderr.write(data));
+
+      child.once('exit', (code, signal) => {
+        log(`Pi exited (code=${code ?? 'none'}, signal=${signal ?? 'none'})`);
+        if (graceTimer !== null) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+
+        // Pi's own exit does not prove its group is empty: a tool can leave a daemon behind.
+        killProcessGroup(child.pid);
+        release();
+        if (!socket.destroyed) {
+          socket.end();
+        }
+      });
+
+      child.once('error', (error) => {
+        log(`Pi failed: ${error.message}`);
+        killProcessGroup(child.pid);
+        if (!socket.destroyed) {
+          socket.end();
+        }
+      });
+    });
+
+    child.once('error', (error) => {
+      // A spawn failure that never reached 'spawn' (ENOENT) answers the start frame rather than leaving the Supervisor
+      // waiting for an acknowledgement that will never arrive.
+      if (state === STARTING) {
+        refuse(request.id, `Pi could not be started: ${error.message}`);
+      }
+    });
+  }
+}

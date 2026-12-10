@@ -6,7 +6,6 @@ namespace ForgeFleet.Supervisor;
 /// treated as an exit because a session the adapter can no longer hear is not live. SPEC §16.7, LLM-01.
 /// </summary>
 internal sealed class PiSessionReaper(
-    SupervisorRuntimeOptions options,
     PiSessionRegistry registry,
     PiProcessTerminator terminator,
     PiAgentDirectory agentDirectory,
@@ -16,47 +15,28 @@ internal sealed class PiSessionReaper(
     {
         try
         {
-            var process = session.Process;
-            if (process is null)
+            var transport = session.Transport;
+            if (transport is null)
             {
                 return;
             }
 
             try
             {
-                if (process.HasExited)
+                if (transport.HasExited)
                 {
                     return;
                 }
 
-                try
-                {
-                    process.StandardInput.Close();
-                }
-                catch (Exception exception)
-                    when (exception is IOException or ObjectDisposedException or InvalidOperationException)
-                {
-                    // The process may have exited between HasExited and Close, or a concurrent exit handler may have
-                    // disposed the handle. Either way there is nothing left to close.
-                }
+                // Closing stdin is the graceful half: Pi sees EOF and finishes its turn. The bridge treats the same
+                // half-close as the Supervisor being done. SPEC §16.7.
+                transport.CloseInput();
 
-                if (graceful)
-                {
-                    using var grace = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    grace.CancelAfter(options.ShutdownGrace);
-                    if (!await PiProcessTerminator.WaitForExitAsync(process, grace.Token).ConfigureAwait(false))
-                    {
-                        await terminator.KillAndWaitAsync(process, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    await terminator.KillAndWaitAsync(process, cancellationToken).ConfigureAwait(false);
-                }
+                await terminator.StopAsync(session, transport, graceful, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
             {
-                // A concurrent exit/reap already released the handle.
+                // A concurrent exit/reap already released the transport.
             }
         }
         finally
@@ -85,10 +65,10 @@ internal sealed class PiSessionReaper(
         }
 
         session.MarkFinished();
-        if (session.Process is { } process)
+        if (session.Transport is { } transport)
         {
-            // Nothing drains the child's stdout any more, so leaving it alive only strands the process tree.
-            PiProcessTerminator.KillProcessTree(process);
+            // Nothing drains the transport any more, so leaving the session alive only strands its process tree.
+            transport.Kill();
         }
 
         var reason = failure is null

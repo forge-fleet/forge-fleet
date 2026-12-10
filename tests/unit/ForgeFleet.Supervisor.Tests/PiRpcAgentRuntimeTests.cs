@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Runtime;
-using ForgeFleet.Supervisor;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeFleet.Supervisor.Tests;
@@ -12,11 +11,28 @@ namespace ForgeFleet.Supervisor.Tests;
 /// adapter's own claim: the arguments, working directory, agent-directory mode, models.json contents, stdin commands,
 /// and the process tree after a stop are all read by the test. SPEC §16.7, LLM-01, LLM-04.
 /// </summary>
-public sealed class PiRpcAgentRuntimeTests
+/// <remarks>
+/// The class is abstract so the same tests run twice, unchanged: once over the child-process transport and once over the
+/// agent-side bridge on loopback. The bridge must re-run these assertions rather than restate them (ADR-0045), and a
+/// subclass that only changed the transport is what guarantees that.
+/// </remarks>
+public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
 {
     private const string AttemptToken = "attempt-scoped-token";
     private const string GatewayBaseUrl = "http://gateway.test/v1";
     private const string Model = "test-model";
+
+    public virtual Task InitializeAsync() => Task.CompletedTask;
+
+    public virtual Task DisposeAsync() => Task.CompletedTask;
+
+    /// <summary>
+    /// Points the session at whichever transport this subclass exercises. The default is the child process, which the
+    /// adapter always supported; the bridge subclass overrides it. ADR-0045.
+    /// </summary>
+    protected virtual void ConfigureTransport(SupervisorRuntimeOptions options)
+    {
+    }
 
     [Fact]
     public async Task Start_SpawnsPiWithTheProtocolArguments_InTheTaskWorkspace_AndWritesOnlyTheAttemptToken()
@@ -31,9 +47,9 @@ public sealed class PiRpcAgentRuntimeTests
         {
             Assert.StartsWith("pi-", session.SessionId, StringComparison.Ordinal);
             Assert.Equal(
-                ["--mode", "rpc", "--no-session", "-na", "--provider", "forge-fleet", "--model", Model],
+                ["--mode", "rpc", "--no-session", "-na", "--no-approve", "--provider", "forge-fleet", "--model", Model],
                 pi.Arguments());
-            Assert.Equal(Path.GetFullPath(pi.Workspace), Path.GetFullPath(pi.WorkingDirectory()));
+            Assert.Equal(RealPath(pi.Workspace), RealPath(pi.WorkingDirectory()));
             Assert.DoesNotContain(AttemptToken, string.Join('\n', pi.Arguments()), StringComparison.Ordinal);
 
             var agentDirectory = pi.AgentDirectory();
@@ -201,7 +217,7 @@ public sealed class PiRpcAgentRuntimeTests
         var session = await runtime.StartAsync(AgentTaskFor(workspace: null), CancellationToken.None);
         try
         {
-            Assert.Equal(Path.GetFullPath(pi.Workspace), Path.GetFullPath(pi.WorkingDirectory()));
+            Assert.Equal(RealPath(pi.Workspace), RealPath(pi.WorkingDirectory()));
         }
         finally
         {
@@ -1085,6 +1101,27 @@ public sealed class PiRpcAgentRuntimeTests
         return string.Join('\n', texts);
     }
 
+    // The child reports the kernel's view of its cwd. On macOS that is /private/var/... while GetTempPath returns
+    // /var/...; the same directory, reached through a symlink. Compare resolved paths so the assertion means "the child
+    // ran in this directory" rather than "the OS spells the path the way the test does".
+    private static string RealPath(string path)
+    {
+        // Resolve every component, not just the last: on macOS /var is a symlink and the kernel reports the child's cwd
+        // as /private/var/..., while GetTempPath answers /var/....
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? string.Empty;
+        var current = root;
+        foreach (var segment in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = Path.Combine(current, segment);
+            var info = new DirectoryInfo(next);
+            var target = info.Exists ? info.ResolveLinkTarget(returnFinalTarget: true) : null;
+            current = target?.FullName ?? next;
+        }
+
+        return current;
+    }
+
     private static string RequiredEnvironment(string name) =>
         Environment.GetEnvironmentVariable(name)
         ?? throw new InvalidOperationException(
@@ -1093,17 +1130,23 @@ public sealed class PiRpcAgentRuntimeTests
     private static PiRpcAgentRuntime CreateRuntime(SupervisorRuntimeOptions options) =>
         new(options, NullLogger<PiRpcAgentRuntime>.Instance);
 
-    private static SupervisorRuntimeOptions Options(FakePiExecutable pi) => new()
+    private SupervisorRuntimeOptions Options(FakePiExecutable pi)
     {
-        Adapter = SupervisorRuntimeOptions.PiAdapter,
-        Executable = pi.ExecutablePath,
-        WorkspacePath = pi.Workspace,
-        GatewayBaseUrl = GatewayBaseUrl,
-        Provider = "forge-fleet",
-        Model = Model,
-        StartTimeout = TimeSpan.FromSeconds(5),
-        ShutdownGrace = TimeSpan.FromMilliseconds(150),
-    };
+        var options = new SupervisorRuntimeOptions
+        {
+            Adapter = SupervisorRuntimeOptions.PiAdapter,
+            Executable = pi.ExecutablePath,
+            WorkspacePath = pi.Workspace,
+            GatewayBaseUrl = GatewayBaseUrl,
+            Provider = "forge-fleet",
+            Model = Model,
+            StartTimeout = TimeSpan.FromSeconds(5),
+            ShutdownGrace = TimeSpan.FromMilliseconds(150),
+        };
+
+        ConfigureTransport(options);
+        return options;
+    }
 
     private static AgentTask AgentTaskFor(
         string? workspace,
@@ -1123,7 +1166,24 @@ public sealed class PiRpcAgentRuntimeTests
             WorkspacePath = workspace,
         };
 
-    private static bool IsProcessAlive(int processId) => Directory.Exists($"/proc/{processId}");
+    // Portable, so the process-tree assertions mean the same thing on Linux and on a developer's macOS: /proc does not
+    // exist there and the old check reported every process as dead.
+    private static bool IsProcessAlive(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     private static async Task<RuntimeStatus> WaitForFinishedAsync(PiRpcAgentRuntime runtime, string sessionId)
     {
