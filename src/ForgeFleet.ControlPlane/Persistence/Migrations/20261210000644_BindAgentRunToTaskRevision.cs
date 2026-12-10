@@ -65,18 +65,23 @@ public partial class _20261210000644_BindAgentRunToTaskRevision : Migration
             DO $$
             DECLARE
                 unmatchable bigint;
+                ambiguous_claim_times bigint;
+                unbound bigint;
                 duplicate_bindings bigint;
             BEGIN
                 SELECT count(*) INTO unmatchable
                 FROM control_plane.agent_runs r
                 WHERE r."TaskId" !~ '^[1-9][0-9]*$'
+                   OR NOT pg_input_is_valid(r."TaskId", 'bigint')
                    OR NOT EXISTS (
                        SELECT 1
                        FROM control_plane.tasks t
                        JOIN control_plane.task_revisions tr
                          ON tr."TaskId" = t."TaskId"
                        WHERE t."TaskId" = CASE
-                           WHEN r."TaskId" ~ '^[1-9][0-9]*$' THEN r."TaskId"::bigint
+                           WHEN r."TaskId" ~ '^[1-9][0-9]*$'
+                                AND pg_input_is_valid(r."TaskId", 'bigint')
+                           THEN r."TaskId"::bigint
                            ELSE NULL
                        END
                          AND t."ProjectId" = r."ProjectId");
@@ -87,11 +92,36 @@ public partial class _20261210000644_BindAgentRunToTaskRevision : Migration
                         unmatchable;
                 END IF;
 
-                -- The revision a run executed is the one current at its claim time: when the Worker claimed
-                -- it (StartedAt) or, for a run that never started, when it was created. A run that predates
-                -- every revision falls back to the earliest revision, because no revision existed when it
-                -- was claimed. The highest revision at or before the claim time is the current one, so a run
-                -- created after revision 2 gets revision 2, not revision 1 merely because it is the first run.
+                -- StartedAt is the Running transition, not the claim: the Worker claims a lease, the
+                -- Control Plane mints credentials, and only then may the run start. A revision created in
+                -- that interval is not what the run was handed. The RunLeased event records the claim
+                -- itself; without one, the claim cannot be placed between CreatedAt and StartedAt.
+                SELECT count(*) INTO ambiguous_claim_times
+                FROM control_plane.agent_runs r
+                WHERE r."StartedAt" IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM control_plane.agent_events e
+                      WHERE e."RunId" = r."RunId"
+                        AND e."Type" = 'RunLeased')
+                  AND EXISTS (
+                      SELECT 1
+                      FROM control_plane.task_revisions tr
+                      WHERE tr."TaskId" = r."TaskId"::bigint
+                        AND tr."CreatedAt" > r."CreatedAt"
+                        AND tr."CreatedAt" <= r."StartedAt");
+
+                IF ambiguous_claim_times > 0 THEN
+                    RAISE EXCEPTION
+                        'Cannot bind % agent_runs row(s): they have no RunLeased event and a task revision was created between CreatedAt and StartedAt, so the migration cannot tell which revision they executed. Reconcile the claim history before upgrading; see docs/dev-setup.md#binding-legacy-runs-to-revisions.',
+                        ambiguous_claim_times;
+                END IF;
+
+                -- The revision a run executed is the one current at its claim. The claim is the latest
+                -- RunLeased event; a run that was never claimed falls back to CreatedAt, the point at which
+                -- a new run snapshots its revision. The highest revision at or before that instant is the
+                -- current one, so a run claimed after revision 2 gets revision 2, not revision 1 merely
+                -- because it is the first run.
                 INSERT INTO _agent_run_revision_binding
                     ("RunId", "TaskId", "RequirementsRevision", "RepositoryUrl", "Branch", "Instruction")
                 SELECT
@@ -105,7 +135,12 @@ public partial class _20261210000644_BindAgentRunToTaskRevision : Migration
                     SELECT
                         r."RunId",
                         r."TaskId"::bigint AS "TaskId",
-                        COALESCE(r."StartedAt", r."CreatedAt") AS "ClaimedAt"
+                        COALESCE(
+                            (SELECT max(e."OccurredAt")
+                             FROM control_plane.agent_events e
+                             WHERE e."RunId" = r."RunId"
+                               AND e."Type" = 'RunLeased'),
+                            r."CreatedAt") AS "ClaimedAt"
                     FROM control_plane.agent_runs r
                 ) AS claimed
                 JOIN LATERAL (
@@ -116,14 +151,23 @@ public partial class _20261210000644_BindAgentRunToTaskRevision : Migration
                         tr."Instruction"
                     FROM control_plane.task_revisions tr
                     WHERE tr."TaskId" = claimed."TaskId"
-                    ORDER BY
-                        CASE WHEN tr."CreatedAt" <= claimed."ClaimedAt" THEN 0 ELSE 1 END,
-                        CASE WHEN tr."CreatedAt" <= claimed."ClaimedAt"
-                             THEN tr."RequirementsRevision" END DESC NULLS LAST,
-                        CASE WHEN tr."CreatedAt" > claimed."ClaimedAt"
-                             THEN tr."RequirementsRevision" END ASC NULLS LAST
+                      AND tr."CreatedAt" <= claimed."ClaimedAt"
+                    ORDER BY tr."RequirementsRevision" DESC
                     LIMIT 1
                 ) AS rev ON true;
+
+                -- A run whose every revision was created after its claim was never handed one of them:
+                -- binding it to the earliest revision would invent a snapshot it could not have executed.
+                SELECT count(*) INTO unbound
+                FROM control_plane.agent_runs r
+                LEFT JOIN _agent_run_revision_binding binding ON binding."RunId" = r."RunId"
+                WHERE binding."RunId" IS NULL;
+
+                IF unbound > 0 THEN
+                    RAISE EXCEPTION
+                        'Cannot bind % agent_runs row(s): no requirements revision existed at their claim time, so the migration will not invent one. Reconcile the task revision history before upgrading; see docs/dev-setup.md#binding-legacy-runs-to-revisions.',
+                        unbound;
+                END IF;
 
                 -- A legacy task could have more runs than revisions, or several retries claimed after the
                 -- same revision. The new rule binds a revision to at most one run, so that shape cannot be
@@ -145,7 +189,7 @@ public partial class _20261210000644_BindAgentRunToTaskRevision : Migration
             END $$;
             """);
 
-        // Copy the revision current at each run's claim time onto the run. The snapshot is what the
+        // Copy the revision current at each run's claim onto the run. The snapshot is what the
         // inspection and lease surfaces return, so it must be the revision the run really executed rather
         // than whichever row happened to share its ordinal. SPEC §11.1, §11.4.
         migrationBuilder.Sql(

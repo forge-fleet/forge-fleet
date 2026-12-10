@@ -14,17 +14,16 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
 {
     private const string BeforeBinding = "20261208171245_AddGitHubInstallationCredential";
 
-    public async Task InitializeAsync() => await fixture.ResetAsync();
-
-    public async Task DisposeAsync()
+    public async Task InitializeAsync()
     {
-        // These tests deliberately fail the migration to prove it refuses bad legacy rows. The seed rows
-        // are committed before that attempt, so the schema is left at the earlier migration with data
-        // that the next test's ResetAsync would try to migrate again. Drop the schema so each test starts
-        // from a clean database instead of poisoning the shared container.
-        await using var db = new ControlPlaneDbContext(fixture.BuildOptions());
-        await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS control_plane CASCADE;");
+        // These tests deliberately rewind or fail the migration. A failed attempt commits the seeded
+        // legacy rows but not the migration, so ResetAsync alone would try to apply the binding migration
+        // to those rows on the next test. Drop the schema first so every test starts from a clean database.
+        await fixture.DropSchemaAsync();
+        await fixture.ResetAsync();
     }
+
+    public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
     public async Task Up_BackfillsAnExistingRun_FromTheRevisionCurrentWhenItWasClaimed()
@@ -40,14 +39,15 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
             db,
             runCreatedAt: "now() - interval '90 minutes'",
             runStartedAt: "NULL",
+            claimAt: "now() - interval '75 minutes'",
             revisions: """
                 (1, 1, 'original instruction', 'https://github.com/acme/original.git', 'main', now() - interval '2 hours'),
                 (1, 2, 'revised instruction', 'https://github.com/acme/revised.git', 'feature', now() - interval '1 hour')
                 """);
 
         // The migration is applied by the fixture's normal path, so this is the real DDL and not a
-        // hand-written copy. The run was claimed before revision 2 existed, so it executed revision 1;
-        // pairing it with the highest revision that exists now would invent work the run never did.
+        // hand-written copy. The run was claimed before revision 2 existed and never started, so it
+        // executed revision 1; pairing it with the highest revision that exists now would invent work.
         await db.Database.MigrateAsync();
 
         var run = await db.AgentRuns.AsNoTracking().SingleAsync();
@@ -59,29 +59,103 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
     }
 
     [Fact]
-    public async Task Up_UsesTheClaimTime_NotTheCreateTime_WhenChoosingTheRevision()
+    public async Task Up_UsesTheClaimEvent_NotTheCreateOrStartTime_WhenChoosingTheRevision()
     {
         await using var db = new ControlPlaneDbContext(fixture.BuildOptions());
         await db.Database.MigrateAsync(BeforeBinding);
 
-        // The run was created before revision 2 but claimed after it: StartedAt is the claim, so it
-        // executed revision 2. Using CreatedAt would bind the run to the stale revision.
+        // The run was created before revision 2, claimed before it, and started after it. The lease it
+        // was handed named revision 1, so that is what it executed. CreatedAt is too early to see the
+        // claim, and StartedAt is too late: it would select revision 2 from the start transition.
         await SeedLegacyAsync(
             db,
             runCreatedAt: "now() - interval '90 minutes'",
-            runStartedAt: "now() - interval '30 minutes'",
+            runStartedAt: "now() - interval '10 minutes'",
+            claimAt: "now() - interval '40 minutes'",
             revisions: """
                 (1, 1, 'original instruction', 'https://github.com/acme/original.git', 'main', now() - interval '2 hours'),
-                (1, 2, 'revised instruction', 'https://github.com/acme/revised.git', 'feature', now() - interval '1 hour')
+                (1, 2, 'revised instruction', 'https://github.com/acme/revised.git', 'feature', now() - interval '20 minutes')
                 """);
 
         await db.Database.MigrateAsync();
 
         var run = await db.AgentRuns.AsNoTracking().SingleAsync();
-        Assert.Equal(2, run.RequirementsRevision);
-        Assert.Equal("revised instruction", run.Instruction);
-        Assert.Equal("https://github.com/acme/revised.git", run.RepositoryUrl);
-        Assert.Equal("feature", run.Branch);
+        Assert.Equal(1, run.RequirementsRevision);
+        Assert.Equal("original instruction", run.Instruction);
+        Assert.Equal("https://github.com/acme/original.git", run.RepositoryUrl);
+        Assert.Equal("main", run.Branch);
+    }
+
+    [Fact]
+    public async Task Up_RefusesWhenNoRevisionExistedAtTheClaimTime()
+    {
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions());
+        await db.Database.MigrateAsync(BeforeBinding);
+
+        // The run predates every revision. Binding it to the earliest would invent a snapshot it could
+        // not have executed, so the migration must refuse instead.
+        await SeedLegacyAsync(
+            db,
+            runCreatedAt: "now() - interval '2 hours'",
+            runStartedAt: "NULL",
+            revisions: """
+                (1, 1, 'future instruction', 'https://github.com/acme/future.git', 'main', now() - interval '1 hour')
+                """);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync());
+
+        Assert.Contains("no requirements revision existed at their claim time", error.MessageText, StringComparison.Ordinal);
+        Assert.Contains("docs/dev-setup.md#binding-legacy-runs-to-revisions", error.MessageText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Up_RefusesWhenARevisionArrivedBetweenCreateAndStartWithoutAClaimEvent()
+    {
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions());
+        await db.Database.MigrateAsync(BeforeBinding);
+
+        // Without RunLeased, the claim could have happened before or after revision 2. The run started
+        // after it, so either revision could be the one it executed; the migration must not guess.
+        await SeedLegacyAsync(
+            db,
+            runCreatedAt: "now() - interval '90 minutes'",
+            runStartedAt: "now() - interval '10 minutes'",
+            revisions: """
+                (1, 1, 'original instruction', 'https://github.com/acme/original.git', 'main', now() - interval '2 hours'),
+                (1, 2, 'revised instruction', 'https://github.com/acme/revised.git', 'feature', now() - interval '20 minutes')
+                """);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync());
+
+        Assert.Contains("no RunLeased event", error.MessageText, StringComparison.Ordinal);
+        Assert.Contains("docs/dev-setup.md#binding-legacy-runs-to-revisions", error.MessageText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Up_RefusesATaskIdTooLargeForBigint()
+    {
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions());
+        await db.Database.MigrateAsync(BeforeBinding);
+
+        // A 20-digit TaskId passes a sign-only regex but overflows bigint. The precheck must report it as
+        // an unmatchable row instead of letting the cast fail with a raw 22003 before the count is known.
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO control_plane.projects ("ProjectId", "OwnerActorId", "DisplayName", "CreatedAt")
+            VALUES (1, 'owner-legacy', 'legacy project', now());
+
+            INSERT INTO control_plane.agent_runs
+                ("ProjectId", "TaskId", "AgentId", "AttemptId", "State", "CleanupStatus",
+                 "Version", "LeaseEpoch", "Deadline", "CreatedAt")
+            VALUES
+                (1, '99999999999999999999', 'developer', 'attempt-overflow', 'Pending', 'Pending',
+                 0, 0, now() + interval '1 hour', now());
+            """);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync());
+
+        Assert.Equal(PostgresErrorCodes.RaiseException, error.SqlState);
+        Assert.Contains("not a minted task", error.MessageText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -148,7 +222,8 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
         string runCreatedAt,
         string runStartedAt,
         string revisions,
-        bool secondRun = false)
+        bool secondRun = false,
+        string? claimAt = null)
     {
         var secondRunSql = secondRun
             ? $"""
@@ -160,6 +235,16 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
                    0, 0, now() + interval '1 hour', {runCreatedAt}, {runStartedAt});
               """
             : string.Empty;
+
+        var claimEventSql = claimAt is null
+            ? string.Empty
+            : $"""
+              INSERT INTO control_plane.agent_events
+                  ("RunId", "Sequence", "Type", "Source", "OccurredAt")
+              SELECT "RunId", 1, 'RunLeased', 'Observed', {claimAt}
+              FROM control_plane.agent_runs
+              WHERE "AttemptId" = 'attempt-legacy';
+              """;
 
         // The values are literals from this test, not caller input; a local keeps EF1002 from treating
         // the whole fixture as an injection path.
@@ -183,6 +268,8 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
                   0, 0, now() + interval '1 hour', {runCreatedAt}, {runStartedAt});
 
              {secondRunSql}
+
+             {claimEventSql}
              """;
 
         await db.Database.ExecuteSqlRawAsync(sql);

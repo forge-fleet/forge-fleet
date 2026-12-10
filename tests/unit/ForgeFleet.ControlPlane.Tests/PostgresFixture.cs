@@ -56,6 +56,17 @@ public sealed class PostgresFixture : IAsyncLifetime
         return builder.Options;
     }
 
+    /// <summary>
+    /// Drops the schema and its migration history so the next migration starts from nothing. A test
+    /// that deliberately rewinds or fails a migration must call this before <see cref="ResetAsync"/>;
+    /// truncating cannot repair a schema left at an older migration.
+    /// </summary>
+    public async Task DropSchemaAsync()
+    {
+        await using var db = new ControlPlaneDbContext(BuildOptions());
+        await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS control_plane CASCADE;");
+    }
+
     /// <summary>Empties every table so a test starts from a known state without a new container.</summary>
     public async Task ResetAsync()
     {
