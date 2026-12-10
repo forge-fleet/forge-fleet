@@ -69,7 +69,10 @@ internal static class ConsoleSignInRegistration
         // its length, and a class rule would only reject a strong generated value. Lockout is the second line behind
         // the limiter — after five wrong passwords the account stops accepting any for fifteen minutes, which is what
         // stops a slow guess against one account. ADR-0047.
-        builder.Services.Configure<IdentityOptions>(options =>
+        // A delegate reads the limiter's budget, so the lockout threshold can be derived from it rather than hardcoded
+        // above it: raising the permit limit must not put the lock back inside one window.
+        builder.Services.AddOptions<IdentityOptions>()
+            .Configure<IOptions<LoginOptions>>((options, login) =>
         {
             options.Password.RequiredLength = 12;
             options.Password.RequireDigit = false;
@@ -77,12 +80,13 @@ internal static class ConsoleSignInRegistration
             options.Password.RequireUppercase = false;
             options.Password.RequireNonAlphanumeric = false;
 
-            // Sixteen failures, above the limiter's ten-per-minute budget, so one caller cannot lock the account inside
-            // a single window: the limiter refuses the eleventh attempt before the lock can be reached. A lockout that
-            // a known username can trigger in a minute is a denial-of-service against that operator, and the 64-hex
-            // generated password already makes guessing infeasible. ADR-0047.
+            // The threshold is the limiter's budget plus a margin, so the limiter refuses the attempts that would reach
+            // the lock before the lock can be reached in one window. The residual is deliberate: a caller who waits for
+            // the next window can still lock an operator for fifteen minutes, which is the cost of having a lock at all.
+            // The generated 64-hex password makes guessing infeasible, so the lock is defence in depth, not the primary
+            // control. ADR-0047.
             options.Lockout.AllowedForNewUsers = true;
-            options.Lockout.MaxFailedAccessAttempts = 16;
+            options.Lockout.MaxFailedAccessAttempts = login.Value.RateLimitPermitLimit + 6;
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         });
 
@@ -102,7 +106,7 @@ internal static class ConsoleSignInRegistration
             {
                 var login = context.RequestServices.GetRequiredService<IOptions<LoginOptions>>().Value;
                 return RateLimitPartition.GetFixedWindowLimiter(
-                    LoginRateLimiter.PartitionKey(context),
+                    LoginRateLimiter.PartitionKey(context, login),
                     _ => new FixedWindowRateLimiterOptions
                     {
                         PermitLimit = login.RateLimitPermitLimit,

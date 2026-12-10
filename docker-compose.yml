@@ -10,8 +10,9 @@
 #
 # The password is substituted, not fixed. `dev-stack` generates .dev/postgres-password (mode 0600) and exports
 # POSTGRES_PASSWORD from it, so the credential to a database that now holds the console users is not a value in this
-# file (ADR-0047). A bare `docker compose up -d`, with no stack running, falls back to the throwaway default below;
-# that is Development-only, loopback-only, and is what keeps the container usable on its own.
+# file (ADR-0047). A bare `docker compose up -d`, with no stack running, falls back to the known default below. That
+# path is single-user only: it is Development-only and loopback-only, but the password is in this file, so it must not
+# be used on a host another person can reach. `make dev-stack` always generates one instead.
 services:
   postgres:
     image: postgres:18-alpine
@@ -19,7 +20,8 @@ services:
     environment:
       POSTGRES_USER: forgefleet
       POSTGRES_DB: forgefleet
-      # From the stack's generated file when it is running; the literal is only the standalone default.
+      # From the stack's generated file when it is running. The literal is the single-user, standalone default only; it
+      # is not a credential for a shared host.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forgefleet}
     ports:
       # 54318 avoids colliding with a Postgres already listening on 5432 on a dev machine, and the host address

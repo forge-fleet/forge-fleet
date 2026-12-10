@@ -69,12 +69,15 @@ gets right. Identity is the standard .NET answer and it is already the framework
 - Identity adds its tables (`AspNetUsers`-style, here `users` plus the role, claim, login, and token tables) to the
   `control_plane` schema, created by the same migration. Because nothing has been deployed, the Control Plane's history
   was squashed into one `Initial` that includes them, rather than a chain that adds them to an existing schema.
-- Sign-in is rate-limited per client address (ten a minute by default) and an account locks after sixteen failures.
-  The threshold is deliberately above the per-window budget, so one caller cannot lock an operator out inside a
-  minute; lockout is the slow-guess control, not the fast one, and the generated 64-hex password makes a fast guess
-  infeasible anyway. Both are settings (`ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`), because an
-  install behind a proxy that fronts many clients needs a different budget. A proxy deployment must also enable
-  forwarded headers, or every client shares the proxy's address.
+- Sign-in is rate-limited per client address (ten a minute by default) and an account locks after the budget plus six
+  failures. The threshold is derived from the budget, not hardcoded above it, so raising the permit limit cannot put
+  the lock back inside one window. The residual is accepted and stated: a caller who waits for the next window can
+  still lock an operator for fifteen minutes, which is the cost of having a lock at all. The generated 64-hex password
+  makes guessing infeasible, so the lock is defense in depth, not the primary control. Both numbers are settings
+  (`ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`), because an install behind a proxy that fronts many
+  clients needs a different budget. A proxy deployment must also enable forwarded headers **with
+  `KnownProxies`/`KnownNetworks` set to that proxy** — a broad trust lets a caller spoof `X-Forwarded-For` and skip
+  the limiter entirely.
 - The password policy is a length floor without character-class rules, because a generated password's strength is its
   length and a class rule would reject a strong generated value without adding to a guess's cost. That policy belongs
   to the host (`ControlPlane`'s `IdentityOptions`); a tool that wrote users without it could produce a row the host

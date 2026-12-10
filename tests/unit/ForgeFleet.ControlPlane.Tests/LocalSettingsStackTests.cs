@@ -25,6 +25,40 @@ public sealed class LocalSettingsStackTests
     }
 
     /// <summary>
+    /// The Makefile's user commands must run inside the stack's configuration, or a developer's per-host
+    /// <c>appsettings.local.json</c> wins over the connection string the target passes and the user is written into
+    /// the wrong database — the one whose password is the repository default. The marker is what makes the target's
+    /// values authoritative, so it is asserted here rather than left to a reader to notice. ADR-0046, ADR-0047.
+    /// </summary>
+    [Fact]
+    public void The_Makefile_user_commands_run_inside_the_stack()
+    {
+        var makefile = Path.Combine(RepositoryRoot(), "Makefile");
+        var lines = File.ReadAllLines(makefile)
+            .Where(line => line.StartsWith("DEV_ENV :=", StringComparison.Ordinal))
+            .ToList();
+
+        var definition = Assert.Single(lines);
+        Assert.Contains(
+            $"{Shared.LocalSettingsFileExtensions.StackMarkerVariable}=1",
+            definition,
+            StringComparison.Ordinal);
+    }
+
+    private static string RepositoryRoot()
+    {
+        // The test runs from artifacts/bin/..., so walk up to the directory that holds the solution.
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ForgeFleet.sln")))
+        {
+            directory = directory.Parent;
+        }
+
+        return directory?.FullName
+            ?? throw new InvalidOperationException("The repository root was not found above the test output.");
+    }
+
+    /// <summary>
     /// The bootstrap seed and the host's startup validation share one predicate, so a seeded user cannot be one the
     /// host refuses to start on.
     /// </summary>
