@@ -114,17 +114,19 @@ public sealed class ProjectScopingTests(PostgresFixture fixture)
         using var ownerB = FactoryFor(projectB, "owner-b");
         using var clientB = ownerB.CreateClient();
 
+        var taskId = ownerA.SeedTask();
         var attemptId = $"attempt-{Guid.NewGuid():n}";
         var key = $"key-{Guid.NewGuid():n}";
-        var created = await PostRunAsync(clientA, attemptId, key);
+        var created = await PostRunAsync(clientA, attemptId, key, taskId);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
 
-        // Same attempt, same key, same task and agent, different project: a conflict, and no body.
-        var sameKey = await PostRunAsync(clientB, attemptId, key);
+        // Same attempt, same key, same task and agent, different project: a conflict, and no body. The
+        // attempt lookup is global, so B learns only that the attempt is taken, never returns A's run.
+        var sameKey = await PostRunAsync(clientB, attemptId, key, taskId);
         Assert.Equal(HttpStatusCode.Conflict, sameKey.StatusCode);
         Assert.Equal(
             HttpStatusCode.Conflict,
-            (await PostRunAsync(clientB, attemptId, $"key-{Guid.NewGuid():n}")).StatusCode);
+            (await PostRunAsync(clientB, attemptId, $"key-{Guid.NewGuid():n}", taskId)).StatusCode);
     }
 
     [Fact]
