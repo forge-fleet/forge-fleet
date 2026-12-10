@@ -42,13 +42,28 @@ public sealed class SupervisorRuntimeOptions
     /// <summary>The Pi executable. A separate setting so a scripted Pi can prove the protocol without a model call.</summary>
     public string Executable { get; set; } = "pi";
 
+    /// <summary>
+    /// The Pi extension channel. Immediate steering is advertised only for a session whose health check succeeds;
+    /// when it is disabled or unreachable the adapter stays queue-only and refuses <c>Immediate</c> explicitly.
+    /// SPEC §16.3, ADR-0043.
+    /// </summary>
+    public PiSteeringOptions Steering { get; set; } = new();
+
     /// <summary>How long the startup handshake and initial prompt may take before the start is refused.</summary>
     public TimeSpan StartTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// How long a steer, abort, or status request may take before the adapter reports an indeterminate result. Kept
+    /// How long a steer sent through the extension channel may take before the adapter reports an indeterminate
+    /// result. Kept separate from <see cref="CommandTimeout"/> because this request is not an RPC record on Pi's
+    /// stdin and an acknowledgement may already have reached the session.
+    /// </summary>
+    public TimeSpan SteerTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long an abort or status request may take before the adapter reports an indeterminate result. Kept
     /// separate from <see cref="StartTimeout"/> because a slow start is a refusal, while a slow command may already
-    /// have reached Pi.
+    /// have reached Pi. A queued steer uses this too; an immediate steer uses <see cref="SteerTimeout"/> because it
+    /// is an HTTP acknowledgement rather than an RPC record.
     /// </summary>
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 

@@ -36,6 +36,11 @@ ARG NODE_IMAGE=node@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebba
 # so a floating dependency cannot ship silently. Pi is MIT (@earendil-works/pi-coding-agent).
 ARG PI_VERSION=1.8.0
 
+# The Forge Fleet steering extension is first-party and pinned to this source tree. Its version is asserted beside
+# Pi's, so a package copied without the matching manifest fails the build instead of silently shipping another
+# channel. Apache-2.0, the repository's own license; §‑licenses for agit and Steermate are recorded in ADR-0043.
+ARG FORGE_FLEET_STEER_VERSION=1.0.0
+
 # gh CLI, pinned release with per-architecture checksums. The tarball is verified before it is
 # unpacked; an unsupported TARGETARCH fails the build rather than installing a wrong binary.
 ARG GH_VERSION=2.106.1
@@ -64,6 +69,7 @@ ARG HELM_VERSION
 ARG HELM_SHA256_AMD64
 ARG HELM_SHA256_ARM64
 ARG PI_VERSION
+ARG FORGE_FLEET_STEER_VERSION
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -203,6 +209,18 @@ case "$actual" in
         ;;
 esac
 EOF
+
+# The steering extension is loaded explicitly by the Supervisor with `-e`, not discovered from a project `.pi`
+# directory. Root-owned and read-only to the agent: a command the model runs cannot replace the code that handles its
+# steering key. The version assertion is the image check issue #110 requires, beside Pi's own pin.
+COPY extensions/forge-fleet-steer /opt/forge-fleet/pi/extensions/forge-fleet-steer
+RUN set -eu; \
+    installed_steer="$(node -e "console.log(require('/opt/forge-fleet/pi/extensions/forge-fleet-steer/package.json').version)")"; \
+    if [ "${installed_steer}" != "${FORGE_FLEET_STEER_VERSION}" ]; then \
+        echo "steer extension reports '${installed_steer}' but the Dockerfile pins '${FORGE_FLEET_STEER_VERSION}'" >&2; \
+        exit 1; \
+    fi; \
+    chmod -R a-w /opt/forge-fleet/pi/extensions/forge-fleet-steer
 
 USER 10001:10001
 

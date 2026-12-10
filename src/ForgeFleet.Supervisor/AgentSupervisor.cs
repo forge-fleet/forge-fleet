@@ -41,6 +41,7 @@ public sealed class AgentSupervisor(
             // The attempt-scoped credential the lease carried, if any. The adapter presents it to the Gateway; it is
             // never the provider key. LLM-01.
             AttemptToken = assignment.AttemptToken,
+            SteerKey = assignment.SteerKey,
         };
 
         RuntimeSession session;

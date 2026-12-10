@@ -27,7 +27,10 @@ public sealed class SupervisorRuntimeOptionsTests
         Assert.Equal(TimeSpan.FromSeconds(30), options.StartTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), options.CommandTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), options.ShutdownGrace);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.SteerTimeout);
         Assert.Equal(PiRpcJsonLineReader.DefaultMaxRecordBytes, options.MaxRecordBytes);
+        Assert.False(options.Steering.Enabled);
+        Assert.Equal(TimeSpan.FromSeconds(2), options.Steering.ProbeTimeout);
     }
 
     [Fact]
@@ -42,6 +45,11 @@ public sealed class SupervisorRuntimeOptionsTests
             ("Supervisor:Runtime:StartTimeout", "00:00:09"),
             ("Supervisor:Runtime:CommandTimeout", "00:00:07"),
             ("Supervisor:Runtime:ShutdownGrace", "00:00:03"),
+            ("Supervisor:Runtime:SteerTimeout", "00:00:11"),
+            ("Supervisor:Runtime:Steering:Enabled", "true"),
+            ("Supervisor:Runtime:Steering:Endpoint", "http://127.0.0.1:43123"),
+            ("Supervisor:Runtime:Steering:KeyHeader", "X-Test-Steer-Key"),
+            ("Supervisor:Runtime:Steering:ProbeTimeout", "00:00:01"),
             ("Supervisor:Runtime:MaxRecordBytes", "1048576"));
 
         var options = SupervisorRuntimeOptions.Bind(configuration);
@@ -54,6 +62,11 @@ public sealed class SupervisorRuntimeOptionsTests
         Assert.Equal(TimeSpan.FromSeconds(9), options.StartTimeout);
         Assert.Equal(TimeSpan.FromSeconds(7), options.CommandTimeout);
         Assert.Equal(TimeSpan.FromSeconds(3), options.ShutdownGrace);
+        Assert.Equal(TimeSpan.FromSeconds(11), options.SteerTimeout);
+        Assert.True(options.Steering.Enabled);
+        Assert.Equal("http://127.0.0.1:43123", options.Steering.Endpoint);
+        Assert.Equal("X-Test-Steer-Key", options.Steering.KeyHeader);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.Steering.ProbeTimeout);
         Assert.Equal(1048576, options.MaxRecordBytes);
     }
 

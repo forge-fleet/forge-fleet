@@ -26,7 +26,8 @@ public sealed record LeaseResponse(
     long? CredentialInputTokenLimit,
     long? CredentialOutputTokenLimit,
     string? InstallationToken,
-    DateTimeOffset? InstallationTokenExpiresAt)
+    DateTimeOffset? InstallationTokenExpiresAt,
+    string? SteerKey)
 {
     public static LeaseResponse FromDomain(LeaseClaim.Granted granted) =>
         FromDomain(granted.Lease, granted);
@@ -51,5 +52,6 @@ public sealed record LeaseResponse(
         credential?.CredentialInputTokenLimit,
         credential?.CredentialOutputTokenLimit,
         credential?.InstallationToken,
-        credential?.InstallationTokenExpiresAt);
+        credential?.InstallationTokenExpiresAt,
+        credential?.SteerKey);
 }

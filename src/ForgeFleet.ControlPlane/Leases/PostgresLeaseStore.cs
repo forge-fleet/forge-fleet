@@ -1,6 +1,7 @@
 using ForgeFleet.Contracts.Events;
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Llm;
+using ForgeFleet.Contracts.Runtime;
 using ForgeFleet.ControlPlane.GitHub;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -153,7 +154,8 @@ public sealed class PostgresLeaseStore : ILeaseStore
             candidate.RequirementsRevision,
             candidate.RepositoryUrl,
             candidate.Branch,
-            candidate.Instruction);
+            candidate.Instruction,
+            SteerKey: SteerKey.Create());
 
         if (gateway is not DisabledLifecycleGatewayClient)
         {

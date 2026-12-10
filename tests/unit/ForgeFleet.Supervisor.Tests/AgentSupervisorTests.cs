@@ -83,6 +83,20 @@ public sealed class AgentSupervisorTests
     }
 
     [Fact]
+    public async Task TheSteerKey_ReachesTheAdapter_AsTheExtensionChannelCredential()
+    {
+        var (supervisor, runtime) = Create();
+        await supervisor.StartAsync(
+            Assignment() with { SteerKey = "steer-key-123" },
+            CancellationToken.None);
+
+        // The key authenticates the adapter to the extension channel and never stands in for the provider key.
+        // SPEC §16.3, ADR-0043.
+        var started = Assert.Single(runtime.StartedTasks);
+        Assert.Equal("steer-key-123", started.SteerKey);
+    }
+
+    [Fact]
     public async Task Stop_EndsTheAdapterSession_SoNoOrphanSessionRemains()
     {
         var (supervisor, runtime) = Create();

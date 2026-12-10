@@ -10,7 +10,7 @@ namespace ForgeFleet.Supervisor;
 /// one idempotent cleanup that releases those resources. Protocol and lifecycle decisions stay outside this type so a
 /// session remains a state holder rather than a second adapter. SPEC §16.7.
 /// </summary>
-internal sealed class PiSession(string id, string agentDirectory)
+internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel? steerChannel = null)
 {
     /// <summary>
     /// A relay with no production reader must not grow with the agent's output. Once the bound is reached the oldest
@@ -47,6 +47,15 @@ internal sealed class PiSession(string id, string agentDirectory)
     public string Id { get; } = id;
 
     public string AgentDirectory { get; } = agentDirectory;
+
+    /// <summary>
+    /// The loopback extension for this session, when one was launched. It is a live capability, not a configured
+    /// constant: <see cref="SupportsImmediateSteering"/> is true only after the extension's health check accepted
+    /// the attempt's key. SPEC §16.3, ADR-0043.
+    /// </summary>
+    public PiSteerChannel? SteerChannel { get; } = steerChannel;
+
+    public bool SupportsImmediateSteering => SteerChannel?.IsReachable == true;
 
     public Channel<RuntimeEvent> Events { get; } = Channel.CreateBounded<RuntimeEvent>(
         new BoundedChannelOptions(MaxBufferedEvents)

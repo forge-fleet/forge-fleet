@@ -35,6 +35,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 context="$repo_root/images/agent-pi"
 dockerfile="$context/Dockerfile"
 pin="$(grep -oE '^ARG PI_VERSION=[^ ]+' "$dockerfile" | cut -d= -f2)"
+steer_pin="$(grep -oE '^ARG FORGE_FLEET_STEER_VERSION=[^ ]+' "$dockerfile" | cut -d= -f2)"
 
 image_base="forgefleet/agent-pi-base:local"
 image_pi="$image_base"
@@ -282,6 +283,33 @@ done
 exit 0
 JAVACACHES
 
+cat >"$workdir/steer-extension.sh" <<'STEEREXT'
+set -u
+root=/opt/forge-fleet/pi/extensions/forge-fleet-steer
+node --check "$root/index.js" \
+    && echo 'syntax=ok' || echo 'syntax=failed'
+# The extension handles an attempt credential. The agent may read it but must not be able to replace it, or a command
+# the model runs could rewrite the process that is supposed to enforce the key check. Ownership matters as much as
+# the mode: an owner can chmod a read-only file, and a writable directory allows an unlink/replace even when every
+# file beneath it is 0444. Symlinks are not part of the pinned package and could redirect a check.
+if find "$root" ! -user root -print -quit | grep -q .; then
+    echo 'root-owned=no'
+else
+    echo 'root-owned=yes'
+fi
+if find "$root" \( -type d -o -type f \) -writable -print -quit | grep -q .; then
+    echo 'unwritable=no'
+else
+    echo 'unwritable=yes'
+fi
+if find "$root" -type l -print -quit | grep -q .; then
+    echo 'symlinks=no'
+else
+    echo 'symlinks=yes'
+fi
+exit 0
+STEEREXT
+
 cat >"$workdir/env-check.sh" <<'ENVCHECK'
 set -u
 env | grep '^PI_API_KEY=' || true
@@ -389,6 +417,25 @@ if [[ "$installed" == "$pin" ]]; then
     pass "pi --version reports ${pin}"
 else
     fail "pi --version reports '${installed}', the Dockerfile pins '${pin}'"
+fi
+
+echo "== the steering extension is installed at its pinned version"
+installed_steer="$(docker run --rm --entrypoint node "$image_pi" \
+    -e "console.log(require('/opt/forge-fleet/pi/extensions/forge-fleet-steer/package.json').version)")"
+if [[ "$installed_steer" == "$steer_pin" ]]; then
+    pass "forge-fleet-steer reports ${steer_pin}"
+else
+    fail "forge-fleet-steer reports '${installed_steer}', the Dockerfile pins '${steer_pin}'"
+fi
+steer_probe="$(run_probe steer-extension "$image_pi")"
+echo "$steer_probe" | sed 's/^/    /'
+if grep -qx 'syntax=ok' <<<"$steer_probe" \
+        && grep -qx 'root-owned=yes' <<<"$steer_probe" \
+        && grep -qx 'unwritable=yes' <<<"$steer_probe" \
+        && grep -qx 'symlinks=yes' <<<"$steer_probe"; then
+    pass "the extension parses, is root-owned, and the agent cannot rewrite it"
+else
+    fail "the extension is not a readable, immutable package: $(tr '\n' ';' <<<"$steer_probe")"
 fi
 
 echo "== the base carries the scripting runtime an agent reaches for"

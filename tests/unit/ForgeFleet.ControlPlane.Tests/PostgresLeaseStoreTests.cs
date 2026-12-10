@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Leases;
 using ForgeFleet.ControlPlane.Persistence;
@@ -152,6 +153,7 @@ Now,
         Assert.Equal(1, granted.Lease.RunId);
         Assert.Equal(1, granted.Lease.LeaseEpoch);
         Assert.Equal("worker-a", granted.Lease.WorkerId);
+        Assert.True(SteerKey.IsWellFormed(granted.SteerKey));
 
         await using var verify = await CreateDbContextAsync();
         var run = await verify.AgentRuns.SingleAsync(r => r.RunId == 1);
@@ -184,11 +186,14 @@ Now,
         var store = await CreateStoreAsync(gateway);
 
         var firstClaim = await store.ClaimAsync("worker-a", Now, CancellationToken.None);
-        Assert.IsType<LeaseClaim.Granted>(firstClaim);
+        var firstGrant = Assert.IsType<LeaseClaim.Granted>(firstClaim);
+        Assert.True(SteerKey.IsWellFormed(firstGrant.SteerKey));
         Assert.Equal(["mint:attempt-496:Ordinary"], gateway.Calls);
 
         var reclaimed = await store.ClaimAsync("worker-b", Now.AddSeconds(61), CancellationToken.None);
-        Assert.IsType<LeaseClaim.Granted>(reclaimed);
+        var secondGrant = Assert.IsType<LeaseClaim.Granted>(reclaimed);
+        Assert.True(SteerKey.IsWellFormed(secondGrant.SteerKey));
+        Assert.NotEqual(firstGrant.SteerKey, secondGrant.SteerKey);
         Assert.Equal(
             [
                 "mint:attempt-496:Ordinary",

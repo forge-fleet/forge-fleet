@@ -19,7 +19,8 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 {
     private static readonly RuntimeCapabilities PiCapabilities = new()
     {
-        // Pi has no immediate steering mode: an instruction is either queued or refused. SPEC §16.3.
+        // Immediate steering is a per-session extension capability, advertised only after its health check. The
+        // baseline is queue-only, so a host without the pinned extension keeps the original contract. SPEC §16.3.
         SupportsImmediateSteering = false,
         SupportsQueueing = true,
         SupportsAbortTurn = true,
@@ -55,7 +56,8 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         _starter = new PiSessionStarter(options.StartTimeout);
     }
 
-    public RuntimeCapabilities Capabilities => PiCapabilities;
+    public RuntimeCapabilities Capabilities =>
+        PiCapabilities with { SupportsImmediateSteering = _registry.HasImmediateSteering() };
 
     public async Task<RuntimeSession> StartAsync(AgentTask task, CancellationToken cancellationToken)
     {
@@ -67,7 +69,9 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         var attemptToken = PiSessionConfiguration.RequireAttemptToken(task);
         _configuration.RequireGatewaySettings();
 
+        var steerChannel = PiSteerChannel.Create(_options, task, _logger);
         var agentDirectory = PiAgentDirectory.Create();
+        var steerKeyFile = Path.Combine(agentDirectory, "steer-key");
         PiSession? session = null;
 
         try
@@ -75,14 +79,23 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             await PiAgentDirectory.WriteModelsJsonAsync(agentDirectory, attemptToken, _configuration, cancellationToken)
                 .ConfigureAwait(false);
 
-            var piSession = new PiSession(CreateSessionId(), agentDirectory);
+            PiSteerLaunch? steerLaunch = null;
+            if (steerChannel is not null)
+            {
+                await PiAgentDirectory.WriteSteerKeyAsync(agentDirectory, steerChannel.Key, cancellationToken)
+                    .ConfigureAwait(false);
+                steerLaunch = new PiSteerLaunch(steerChannel.Port, steerKeyFile);
+            }
+
+            var piSession = new PiSession(CreateSessionId(), agentDirectory, steerChannel);
             session = piSession;
 
             var process = _processFactory.Start(
                 workspace,
                 agentDirectory,
                 _configuration.ProviderId,
-                _configuration.Model);
+                _configuration.Model,
+                steerLaunch);
             piSession.Attach(process, _connection.StartStdoutPump, _connection.StartStderrPump);
 
             // A Pi that exits on its own must not leave the token-bearing directory or a live-looking session behind;
@@ -93,7 +106,22 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
                 _reaper.OnProcessExited(piSession);
             }
 
-            await _starter.StartAsync(piSession, task, cancellationToken).ConfigureAwait(false);
+            await _starter.HandshakeAsync(piSession, cancellationToken).ConfigureAwait(false);
+
+            // The extension reads and unlinks the key while Pi loads its extensions, before the handshake. If the file
+            // is still there, no extension consumed it: delete it before the initial prompt so a tool cannot read it,
+            // and do not probe a listener that is not the pinned package. SPEC §16.3, ADR-0043.
+            var steerKeyConsumed = false;
+            if (steerChannel is not null)
+            {
+                steerKeyConsumed = !File.Exists(steerKeyFile);
+                if (!steerKeyConsumed)
+                {
+                    _logger.LogWarning(
+                        "Pi did not consume the steering extension's key file; this session is queue-only. SPEC §16.3.");
+                    PiAgentDirectory.DeleteSteerKeyFile(steerKeyFile);
+                }
+            }
 
             // A handshake answer from a process that is already gone is not a live session. Check once before the
             // id is published; after this point an exit is an ordinary Finished observation. SPEC §16.7.
@@ -104,8 +132,22 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
                     "Pi exited before the session was established.");
             }
 
+            await _starter.PromptIfRequestedAsync(piSession, task, cancellationToken).ConfigureAwait(false);
+
+            if (steerChannel is not null)
+            {
+                if (steerKeyConsumed)
+                {
+                    await ProbeSteeringAsync(steerChannel, cancellationToken).ConfigureAwait(false);
+                }
+
+                PiAgentDirectory.DeleteSteerKeyFile(steerKeyFile);
+            }
+
             _registry.Add(piSession);
-            return new RuntimeSession(piSession.Id, PiCapabilities);
+            return new RuntimeSession(
+                piSession.Id,
+                PiCapabilities with { SupportsImmediateSteering = piSession.SupportsImmediateSteering });
         }
         catch (Exception exception)
         {
@@ -134,6 +176,11 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(instruction);
+
+        if (instruction.Mode == DeliveryMode.Immediate)
+        {
+            return await SteerImmediateAsync(sessionId, instruction, cancellationToken).ConfigureAwait(false);
+        }
 
         if (!PiCapabilities.Supports(instruction.Mode))
         {
@@ -194,6 +241,62 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         catch (Exception exception)
         {
             return new DeliveryResult(DeliveryStatus.Failed, exception.Message, RuntimeErrorCodes.AdapterUnavailable);
+        }
+    }
+
+    private async Task<DeliveryResult> SteerImmediateAsync(
+        string sessionId,
+        AgentInstruction instruction,
+        CancellationToken cancellationToken)
+    {
+        var session = _registry.Find(sessionId);
+        if (session is null)
+        {
+            return new DeliveryResult(
+                DeliveryStatus.Failed,
+                $"No Pi session '{sessionId}' is running.",
+                RuntimeErrorCodes.AdapterUnavailable);
+        }
+
+        // The channel is not a constant capability: it is present only when the extension loaded, its health check
+        // accepted this attempt's key, and this session is live. Without it Immediate is refused rather than quietly
+        // sent as Enqueue on stdin. SPEC §16.3, ADR-0043.
+        if (session.SteerChannel is not { IsReachable: true } channel)
+        {
+            return new DeliveryResult(
+                DeliveryStatus.Rejected,
+                "Pi's extension steering channel is not available for this session; immediate steering was not sent.",
+                RuntimeErrorCodes.UnsupportedDeliveryMode);
+        }
+
+        return await channel.SteerAsync(
+            instruction.Message,
+            _options.SteerTimeout,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ProbeSteeringAsync(PiSteerChannel channel, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_options.Steering.ProbeTimeout);
+
+        try
+        {
+            if (!await channel.ProbeAsync(deadline.Token).ConfigureAwait(false))
+            {
+                _logger.LogWarning(
+                    "Pi's steering extension did not answer its health check; this session is queue-only. SPEC §16.3.");
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Pi's steering extension health check timed out; this session is queue-only. SPEC §16.3.");
         }
     }
 

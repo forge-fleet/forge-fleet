@@ -1,0 +1,11 @@
+{
+  "name": "@forge-fleet/pi-steer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Loopback Immediate-steer channel for a Forge Fleet Supervisor",
+  "license": "Apache-2.0",
+  "pi": {
+    "extensions": ["./index.js"]
+  }
+}

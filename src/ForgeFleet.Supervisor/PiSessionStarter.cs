@@ -10,13 +10,11 @@ namespace ForgeFleet.Supervisor;
 /// </summary>
 internal sealed class PiSessionStarter(TimeSpan startTimeout)
 {
-    public async Task StartAsync(PiSession session, AgentTask task, CancellationToken cancellationToken)
-    {
-        await CompleteHandshakeAsync(session, cancellationToken).ConfigureAwait(false);
-        await PromptIfRequestedAsync(session, task, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task CompleteHandshakeAsync(PiSession session, CancellationToken cancellationToken)
+    /// <summary>
+    /// The readiness handshake. Separated from the initial prompt so the adapter can verify that Pi's extension
+    /// consumed its one-shot key file before any agent tool can read it. SPEC §16.3, ADR-0043.
+    /// </summary>
+    public async Task HandshakeAsync(PiSession session, CancellationToken cancellationToken)
     {
         var response = await PiRpcConnection.SendCommandAsync(
             session,
@@ -58,7 +56,7 @@ internal sealed class PiSessionStarter(TimeSpan startTimeout)
         }
     }
 
-    private async Task PromptIfRequestedAsync(
+    public async Task PromptIfRequestedAsync(
         PiSession session,
         AgentTask task,
         CancellationToken cancellationToken)

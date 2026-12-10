@@ -51,8 +51,9 @@ See [AGENTS.md](../../AGENTS.md) for how the repository is worked in and
 | [0038](0038-gateway-streams-and-charges-a-broken-stream.md) | The Gateway streams a provider answer; a broken stream charges its reservation               | Accepted (PoC)                                                         |
 | [0039](0039-installation-token-sealed-at-rest.md)           | The installation token is minted at claim and sealed at rest so any instance can revoke it   | Accepted (PoC)                                                         |
 | [0040](0040-the-llm-gateway-is-a-direct-attempt-peer.md)    | The LLM Gateway is a direct attempt peer, and its chart owns both halves of its policy       | Accepted (PoC)                                                         |
-| [0041](0041-pi-rpc-runtime-adapter.md)                     | The Pi RPC adapter is the first real runtime, with a per-session Gateway credential            | Accepted (PoC)                                                         |
+| [0041](0041-pi-rpc-runtime-adapter.md)                     | The Pi RPC adapter is the first real runtime, with a per-session Gateway credential            | Accepted (PoC), superseded in part by 0043                             |
 | [0042](0042-event-retention-by-run-age.md)                  | Event retention prunes terminal runs by age and records what expired                         | Accepted (PoC)                                                         |
+| [0043](0043-pi-immediate-steering-extension-channel.md)     | Immediate steering reaches a live Pi session through a pinned extension channel              | Accepted (PoC, deployment evidence pending)                            |
 
 The backlog these come from is [SPEC §25](../../SPEC.md#25-open-decisions-and-adr-backlog); the
 ordering follows [SPEC §22](../../SPEC.md#22-repository-layout-and-engineering-approach) ("Write

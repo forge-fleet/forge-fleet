@@ -282,6 +282,272 @@ public sealed class PiRpcAgentRuntimeTests
     }
 
     [Fact]
+    public async Task Immediate_WhenTheExtensionIsReachable_IsAppliedThroughTheChannel_AndNeverReachesStdin()
+    {
+        var key = SteerKey.Create();
+        using var extension = new FakeSteerExtension(key);
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = package.Path;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: key), CancellationToken.None);
+
+        try
+        {
+            Assert.True(session.Capabilities.SupportsImmediateSteering);
+            Assert.True(runtime.Capabilities.SupportsImmediateSteering);
+            Assert.Contains("-e", pi.Arguments());
+            Assert.DoesNotContain(key, string.Join('\n', pi.Arguments()), StringComparison.Ordinal);
+            Assert.Contains("FORGEFLEET_STEER_PORT=", pi.Environment(), StringComparison.Ordinal);
+            Assert.Contains("FORGEFLEET_STEER_KEY_FILE=", pi.Environment(), StringComparison.Ordinal);
+            Assert.DoesNotContain(key, pi.Environment(), StringComparison.Ordinal);
+            Assert.DoesNotContain(key, pi.ModelsJson(), StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(pi.AgentDirectory(), "steer-key")));
+
+            var before = pi.Commands().Length;
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("change course", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Applied, result.Status);
+            Assert.Equal(before, pi.Commands().Length);
+            var sent = Assert.Single(extension.Requests, request => request.Path == "/steer");
+            Assert.Equal(key, sent.Key);
+            Assert.Contains("change course", sent.Body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public async Task Immediate_WhenTheExtensionIsUnreachable_IsRejected_AndNeverFallsBackToStdin()
+    {
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = $"http://127.0.0.1:{FakeSteerExtension.FreePort()}";
+        options.Steering.ExtensionPath = package.Path;
+        options.Steering.ProbeTimeout = TimeSpan.FromMilliseconds(100);
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(
+            AgentTaskFor(pi.Workspace, steerKey: SteerKey.Create()),
+            CancellationToken.None);
+
+        try
+        {
+            Assert.False(session.Capabilities.SupportsImmediateSteering);
+            Assert.False(runtime.Capabilities.SupportsImmediateSteering);
+            var before = pi.Commands().Length;
+
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("must not be queued", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Rejected, result.Status);
+            Assert.Equal(RuntimeErrorCodes.UnsupportedDeliveryMode, result.ErrorCode);
+            Assert.Equal(before, pi.Commands().Length);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Immediate_WhenTheExtensionRefuses_Fails_AndNeverFallsBackToStdin()
+    {
+        var key = SteerKey.Create();
+        using var extension = new FakeSteerExtension(key, steerStatus: 500);
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = package.Path;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: key), CancellationToken.None);
+
+        try
+        {
+            var before = pi.Commands().Length;
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("must not be queued", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Failed, result.Status);
+            Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, result.ErrorCode);
+            Assert.Equal(before, pi.Commands().Length);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Immediate_WhenTheExtensionRejectsTheAttemptKey_LeavesTheSessionQueueOnly_AndSendsNoSteerRequest()
+    {
+        var extensionKey = SteerKey.Create();
+        var taskKey = SteerKey.Create();
+        using var extension = new FakeSteerExtension(extensionKey);
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = package.Path;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: taskKey), CancellationToken.None);
+
+        try
+        {
+            // The health check is the only request the extension may see: a key it rejects must choose the queue-only
+            // capability set, never a start failure and never a fallback to Pi's stdin. ADR-0043.
+            Assert.False(session.Capabilities.SupportsImmediateSteering);
+            var health = Assert.Single(extension.Requests);
+            Assert.Equal("/healthz", health.Path);
+            Assert.Equal(taskKey, health.Key);
+            var before = pi.Commands().Length;
+
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("must not be queued", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Rejected, result.Status);
+            Assert.Equal(RuntimeErrorCodes.UnsupportedDeliveryMode, result.ErrorCode);
+            Assert.Equal(before, pi.Commands().Length);
+            Assert.DoesNotContain(extension.Requests, request => request.Path == "/steer");
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Immediate_WhenTheExtensionPackageIsMissing_IsQueueOnlyEvenIfAListenerAnswers()
+    {
+        var key = SteerKey.Create();
+        using var extension = new FakeSteerExtension(key);
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = Path.Combine(Path.GetTempPath(), $"forge-fleet-missing-{Guid.NewGuid():N}");
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: key), CancellationToken.None);
+
+        try
+        {
+            // A listener that answers health must not make a missing package look steerable. No key file is written,
+            // no -e or channel environment is exported, and the endpoint sees nothing. SPEC §16.3, ADR-0043.
+            Assert.False(session.Capabilities.SupportsImmediateSteering);
+            Assert.Empty(extension.Requests);
+            Assert.DoesNotContain("-e", pi.Arguments());
+            Assert.DoesNotContain("FORGEFLEET_STEER_PORT=", pi.Environment(), StringComparison.Ordinal);
+            Assert.DoesNotContain("FORGEFLEET_STEER_KEY_FILE=", pi.Environment(), StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(pi.AgentDirectory(), "steer-key")));
+            var before = pi.Commands().Length;
+
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("must not leave the adapter", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Rejected, result.Status);
+            Assert.Equal(RuntimeErrorCodes.UnsupportedDeliveryMode, result.ErrorCode);
+            Assert.Equal(before, pi.Commands().Length);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Immediate_WhenTheExtensionDoesNotConsumeTheKeyFile_LeavesTheSessionQueueOnly_AndDoesNotProbe()
+    {
+        var key = SteerKey.Create();
+        using var extension = new FakeSteerExtension(key);
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable();
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = package.Path;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: key), CancellationToken.None);
+
+        try
+        {
+            // Pi exposes the key-file path only when a channel was configured. If no extension consumed the file, a
+            // tool could read it and answer health. The adapter deletes it before the prompt and never probes.
+            Assert.False(session.Capabilities.SupportsImmediateSteering);
+            Assert.Empty(extension.Requests);
+            Assert.False(File.Exists(Path.Combine(pi.AgentDirectory(), "steer-key")));
+            var before = pi.Commands().Length;
+
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("must not leave the adapter", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Rejected, result.Status);
+            Assert.Equal(before, pi.Commands().Length);
+            Assert.Empty(extension.Requests);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Immediate_WithAMissingSteerKey_LeavesTheSessionQueueOnly_AndRefusesWithoutARequest()
+    {
+        var key = SteerKey.Create();
+        using var extension = new FakeSteerExtension(key);
+        using var package = new FakeExtensionPackage();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var options = Options(pi);
+        options.Steering.Enabled = true;
+        options.Steering.Endpoint = extension.BaseUri.ToString();
+        options.Steering.ExtensionPath = package.Path;
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, steerKey: null), CancellationToken.None);
+
+        try
+        {
+            Assert.False(session.Capabilities.SupportsImmediateSteering);
+            var before = pi.Commands().Length;
+            var result = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("must not leave the adapter", DeliveryMode.Immediate, "operator"),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryStatus.Rejected, result.Status);
+            Assert.Equal(before, pi.Commands().Length);
+            Assert.Empty(extension.Requests);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Abort_SendsAbort_AndNeverClaimsTheProviderStoppedBilling()
     {
         using var pi = new FakePiExecutable();
@@ -731,7 +997,8 @@ public sealed class PiRpcAgentRuntimeTests
     private static AgentTask AgentTaskFor(
         string? workspace,
         string instruction = "do the work",
-        string? token = AttemptToken) => new()
+        string? token = AttemptToken,
+        string? steerKey = null) => new()
         {
             RunId = 1,
             TaskId = 2,
@@ -741,6 +1008,7 @@ public sealed class PiRpcAgentRuntimeTests
             Branch = "task/94",
             Instruction = instruction,
             AttemptToken = token,
+            SteerKey = steerKey,
             WorkspacePath = workspace,
         };
 
