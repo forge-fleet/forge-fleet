@@ -68,6 +68,9 @@ public sealed class ControlPlaneFactory(
                 // A test that pins a run's state must not have a background sweep move it. The reconciler's
                 // own tests drive it directly (store tests) or boot a host with it enabled.
                 ["ControlPlane:Reconciler:Enabled"] = "false",
+                // Retention would delete a test's old event history the moment the host starts. Tests that
+                // exercise it drive the store or the service pass directly. ADR-0042.
+                ["ControlPlane:EventRetention:Enabled"] = "false",
             };
 
             if (extraSettings is not null)

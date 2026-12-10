@@ -54,6 +54,14 @@ public sealed class AgentRunRecord
     public DateTimeOffset? FinishedAt { get; set; }
 
     /// <summary>
+    /// The highest event sequence the retention sweep has deleted for this run, or null when no event
+    /// has aged out. It is the marker that lets a history read say "history expires" instead of
+    /// returning an empty list, and it keeps <see cref="AgentEventLog.NextSequenceAsync"/> above a
+    /// deleted number after every row is gone. SPEC §12.3, §16.11, ADR-0042.
+    /// </summary>
+    public long? EventHistoryPrunedThroughSequence { get; set; }
+
+    /// <summary>
     /// Why the platform ordered the run stopped, when it did so without an operator command. Null for a
     /// run an operator ended, which already carries its own outcome. Stored so a later pass — possibly in
     /// another instance — knows which outcome to stamp on <c>Finished</c>. SPEC §11.2, §16.5.

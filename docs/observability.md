@@ -86,10 +86,9 @@ where cleanup completed (cleanup lag), and `leases.EndedAt` where it is set (lea
 families share a composite `(State, CleanupStatus)`: `cleanup_status` filters `State = Finished` and groups by
 `CleanupStatus`, so that index serves it directly; `runs` groups all of `agent_runs` by `State`, which the same
 index serves by prefix but still aggregates the whole table. `events_recorded` is the one family that cannot be
-index-supported — a row count over `agent_events`, which
-[ADR-0023](adr/0023-durable-agent-event-log.md) records as unbounded with no retention yet — so it is O(rows) on
-every scrape. Bounding it is deferred to event retention
-([#54](https://github.com/forge-fleet/forge-fleet/issues/54)); until then the cost is stated here rather than
+index-supported — a row count over `agent_events`, which is bounded by the configured retention window
+([ADR-0042](adr/0042-event-retention-by-run-age.md)) but can still fall when a pass deletes rows — so it is O(rows) on
+every scrape. The retention sweep caps the table's growth rather than making the count free; the cost is stated here rather than
 implied away.
 
 ## Traces
