@@ -16,7 +16,15 @@ public sealed class AgentRunTaskRevisionMigrationTests(PostgresFixture fixture)
 
     public async Task InitializeAsync() => await fixture.ResetAsync();
 
-    public Task DisposeAsync() => Task.CompletedTask;
+    public async Task DisposeAsync()
+    {
+        // These tests deliberately fail the migration to prove it refuses bad legacy rows. The seed rows
+        // are committed before that attempt, so the schema is left at the earlier migration with data
+        // that the next test's ResetAsync would try to migrate again. Drop the schema so each test starts
+        // from a clean database instead of poisoning the shared container.
+        await using var db = new ControlPlaneDbContext(fixture.BuildOptions());
+        await db.Database.ExecuteSqlRawAsync("DROP SCHEMA IF EXISTS control_plane CASCADE;");
+    }
 
     [Fact]
     public async Task Up_BackfillsAnExistingRun_FromTheRevisionCurrentWhenItWasClaimed()
