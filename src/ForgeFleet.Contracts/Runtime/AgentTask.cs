@@ -32,5 +32,12 @@ public sealed record AgentTask
     /// </summary>
     public string? AttemptToken { get; init; }
 
+    /// <summary>
+    /// The working directory the adapter must use for this run. It is optional only so a Supervisor configured with
+    /// <c>Supervisor:Runtime:WorkspacePath</c> can host runs that do not carry their own path; when neither is present
+    /// the adapter refuses the start rather than falling back to the Supervisor's directory. SPEC §16.7.
+    /// </summary>
+    public string? WorkspacePath { get; init; }
+
     public string? CheckpointArtifactRef { get; init; }
 }

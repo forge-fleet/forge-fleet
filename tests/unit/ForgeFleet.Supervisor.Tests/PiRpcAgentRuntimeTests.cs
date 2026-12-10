@@ -1,0 +1,490 @@
+using System.Diagnostics;
+using System.Text.Json;
+using ForgeFleet.Contracts.Lifecycle;
+using ForgeFleet.Contracts.Runtime;
+using ForgeFleet.Supervisor;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace ForgeFleet.Supervisor.Tests;
+
+/// <summary>
+/// Drives the Pi adapter against a scripted <c>pi</c>. Each test observes the child process rather than trusting the
+/// adapter's own claim: the arguments, working directory, agent-directory mode, models.json contents, stdin commands,
+/// and the process tree after a stop are all read by the test. SPEC §16.7, LLM-01, LLM-04.
+/// </summary>
+public sealed class PiRpcAgentRuntimeTests
+{
+    private const string AttemptToken = "attempt-scoped-token";
+    private const string GatewayBaseUrl = "http://gateway.test/v1";
+    private const string Model = "test-model";
+
+    [Fact]
+    public async Task Start_SpawnsPiWithTheProtocolArguments_InTheTaskWorkspace_AndWritesOnlyTheAttemptToken()
+    {
+        using var pi = new FakePiExecutable();
+        var options = Options(pi);
+        options.WorkspacePath = Path.GetTempPath();
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        try
+        {
+            Assert.StartsWith("pi-", session.SessionId, StringComparison.Ordinal);
+            Assert.Equal(
+                ["--mode", "rpc", "--no-session", "-na", "--provider", "forge-fleet", "--model", Model],
+                pi.Arguments());
+            Assert.Equal(Path.GetFullPath(pi.Workspace), Path.GetFullPath(pi.WorkingDirectory()));
+            Assert.DoesNotContain(AttemptToken, string.Join('\n', pi.Arguments()), StringComparison.Ordinal);
+
+            var agentDirectory = pi.AgentDirectory();
+            Assert.True(Directory.Exists(agentDirectory));
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                    File.GetUnixFileMode(agentDirectory));
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    File.GetUnixFileMode(Path.Combine(agentDirectory, "models.json")));
+            }
+
+            var models = pi.ModelsJson();
+            Assert.Contains(AttemptToken, models, StringComparison.Ordinal);
+            Assert.DoesNotContain("OPENAI_API_KEY", models, StringComparison.Ordinal);
+            Assert.DoesNotContain("ANTHROPIC_API_KEY", models, StringComparison.Ordinal);
+            Assert.DoesNotContain("PI_API_KEY", models, StringComparison.Ordinal);
+
+            using var document = JsonDocument.Parse(models);
+            var provider = document.RootElement.GetProperty("providers").GetProperty("forge-fleet");
+            Assert.Equal(GatewayBaseUrl, provider.GetProperty("baseUrl").GetString());
+            Assert.Equal(AttemptToken, provider.GetProperty("apiKey").GetString());
+            Assert.Equal("openai-completions", provider.GetProperty("api").GetString());
+            Assert.Equal(Model, provider.GetProperty("models")[0].GetProperty("id").GetString());
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public async Task Start_WithoutAWorkspace_IsRefused_AndNoProcessIsSpawned()
+    {
+        using var pi = new FakePiExecutable();
+        var options = Options(pi);
+        options.WorkspacePath = null;
+        var runtime = CreateRuntime(options);
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(workspace: null), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.False(pi.Started);
+    }
+
+    [Fact]
+    public async Task Start_WhenTheHandshakeAnswerHasAnotherId_IsRefusedRatherThanAcceptedByArrival()
+    {
+        using var pi = new FakePiExecutable(wrongGetStateId: true);
+        var options = Options(pi);
+        options.StartTimeout = TimeSpan.FromMilliseconds(250);
+        var runtime = CreateRuntime(options);
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.True(pi.Started);
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public async Task Start_WhenPiExitsBeforeTheHandshake_IsRefusedAndLeavesNoAgentDirectoryBehind()
+    {
+        using var pi = new FakePiExecutable(exitWithoutAnswering: true);
+        var runtime = CreateRuntime(Options(pi));
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.True(pi.Started);
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public async Task Start_WhenTheExecutableDoesNotExist_IsRefusedInsteadOfEscapingAsAFrameworkError()
+    {
+        using var pi = new FakePiExecutable();
+        var options = Options(pi);
+        options.Executable = Path.Combine(pi.Workspace, "no-such-pi");
+        var runtime = CreateRuntime(options);
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.False(pi.Started);
+    }
+
+    [Fact]
+    public async Task Start_WithoutAnAttemptToken_IsRefused_AndNoProcessIsSpawned()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(pi.Workspace, token: null), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.False(pi.Started);
+    }
+
+    [Fact]
+    public async Task Start_UsesTheConfiguredWorkspace_WhenTheTaskHasNone()
+    {
+        using var pi = new FakePiExecutable();
+        var options = Options(pi);
+        options.WorkspacePath = pi.Workspace;
+        var runtime = CreateRuntime(options);
+
+        var session = await runtime.StartAsync(AgentTaskFor(workspace: null), CancellationToken.None);
+        try
+        {
+            Assert.Equal(Path.GetFullPath(pi.Workspace), Path.GetFullPath(pi.WorkingDirectory()));
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Start_SendsTheInitialPrompt_WhenTheTaskHasOne_AndStaysIdleWhenItDoesNot()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+
+        var prompted = await runtime.StartAsync(AgentTaskFor(pi.Workspace, instruction: "do the work"), CancellationToken.None);
+        try
+        {
+            Assert.Contains("prompt", pi.CommandTypes());
+            Assert.Contains("do the work", pi.CommandMessages());
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(prompted.SessionId, CancellationToken.None);
+        }
+
+        using var idlePi = new FakePiExecutable();
+        var idleRuntime = CreateRuntime(Options(idlePi));
+        var idle = await idleRuntime.StartAsync(AgentTaskFor(idlePi.Workspace, instruction: string.Empty), CancellationToken.None);
+        try
+        {
+            Assert.DoesNotContain("prompt", idlePi.CommandTypes());
+        }
+        finally
+        {
+            await idleRuntime.StopSessionAsync(idle.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Enqueue_IsAppliedOnlyWhenPiReportsQueued_AndAnImmediateSteerNeverReachesStdin()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        try
+        {
+            var beforeImmediate = pi.Commands().Length;
+            foreach (var unsupported in new[] { DeliveryMode.Immediate, DeliveryMode.RestartFromCheckpoint })
+            {
+                var refused = await runtime.SteerAsync(
+                    session.SessionId,
+                    new AgentInstruction("do not send this", unsupported, "operator"),
+                    CancellationToken.None);
+
+                Assert.Equal(DeliveryStatus.Rejected, refused.Status);
+                Assert.Equal(RuntimeErrorCodes.UnsupportedDeliveryMode, refused.ErrorCode);
+            }
+
+            Assert.Equal(beforeImmediate, pi.Commands().Length);
+
+            var queued = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("continue", DeliveryMode.Enqueue, "operator"),
+                CancellationToken.None);
+            Assert.Equal(DeliveryStatus.Applied, queued.Status);
+            Assert.Contains("steer", pi.CommandTypes());
+
+            var handled = await runtime.SteerAsync(
+                session.SessionId,
+                new AgentInstruction("HANDLED by an extension", DeliveryMode.Enqueue, "operator"),
+                CancellationToken.None);
+            Assert.NotEqual(DeliveryStatus.Applied, handled.Status);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Abort_SendsAbort_AndNeverClaimsTheProviderStoppedBilling()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        try
+        {
+            var abort = await runtime.AbortTurnAsync(session.SessionId, CancellationToken.None);
+
+            Assert.True(abort.TurnStopped);
+            Assert.True(RuntimeAbort.ProviderMayStillBeBilling);
+            Assert.Contains("abort", pi.CommandTypes());
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_RemovesTheTokenBearingDirectory_AndKillsTheProcessTree()
+    {
+        using var pi = new FakePiExecutable(spawnGrandchild: true);
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+        var agentDirectory = pi.AgentDirectory();
+        var grandchild = pi.GrandchildProcessId();
+
+        Assert.True(Directory.Exists(agentDirectory));
+        Assert.True(IsProcessAlive(grandchild));
+
+        await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+
+        Assert.False(Directory.Exists(agentDirectory));
+        Assert.True(await WaitForProcessToDisappear(grandchild), "The Pi process tree was not killed.");
+    }
+
+    [Fact]
+    public async Task GetStatus_ReportsFinishedInsteadOfThrowing_AfterPiExits()
+    {
+        using var pi = new FakePiExecutable(exitAfterGetState: true);
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, instruction: string.Empty), CancellationToken.None);
+
+        RuntimeStatus? status = null;
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            status = await runtime.GetStatusAsync(session.SessionId, CancellationToken.None);
+            if (status.State == AgentRunState.Finished)
+            {
+                break;
+            }
+
+            await Task.Delay(50, CancellationToken.None);
+        }
+
+        Assert.NotNull(status);
+        Assert.Equal(AgentRunState.Finished, status.State);
+        Assert.False(Directory.Exists(pi.AgentDirectory()), "A PI exit left the token-bearing directory behind.");
+    }
+
+    [Fact]
+    public async Task Events_AreRelayedAsAgentSourcedPiEvents()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, instruction: "do the work"), CancellationToken.None);
+
+        try
+        {
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await using var events = runtime.EventsAsync(session.SessionId, cancellation.Token)
+                .GetAsyncEnumerator(cancellation.Token);
+
+            Assert.True(await events.MoveNextAsync());
+            Assert.Equal(RuntimeEventSource.Agent, events.Current.Source);
+            Assert.Equal("agent_start", events.Current.Type);
+            Assert.Contains("agent_start", events.Current.Payload, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task AStartTimeout_LeavesNoProcessOrAgentDirectoryBehind()
+    {
+        using var pi = new FakePiExecutable(hangGetState: true);
+        var options = Options(pi);
+        options.StartTimeout = TimeSpan.FromMilliseconds(250);
+        var runtime = CreateRuntime(options);
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        Assert.True(pi.Started);
+        Assert.False(Directory.Exists(pi.AgentDirectory()));
+    }
+
+    [Fact]
+    public void Capabilities_AdvertiseQueueingButNotImmediateSteeringOrSessionResume()
+    {
+        using var pi = new FakePiExecutable();
+        var runtime = CreateRuntime(Options(pi));
+
+        Assert.True(runtime.Capabilities.SupportsQueueing);
+        Assert.True(runtime.Capabilities.SupportsAbortTurn);
+        Assert.True(runtime.Capabilities.SupportsStructuredEvents);
+        Assert.False(runtime.Capabilities.SupportsImmediateSteering);
+        Assert.False(runtime.Capabilities.SupportsSessionResume);
+        Assert.False(runtime.Capabilities.SupportsSafePause);
+    }
+
+    [RealPiFact]
+    public async Task RealPi_CompletesAPromptThroughTheGateway_WhenTheOptInIsSet()
+    {
+        var executable = Environment.GetEnvironmentVariable("FORGEFLEET_PI_EXECUTABLE") ?? "pi";
+        var gateway = RequiredEnvironment("FORGEFLEET_PI_GATEWAY_BASE_URL");
+        var model = RequiredEnvironment("FORGEFLEET_PI_MODEL");
+        var attemptToken = RequiredEnvironment("FORGEFLEET_PI_ATTEMPT_TOKEN");
+        var provider = Environment.GetEnvironmentVariable("FORGEFLEET_PI_PROVIDER") ?? "forge-fleet";
+        var workspace = Path.Combine(Path.GetTempPath(), $"forge-fleet-real-pi-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workspace);
+
+        var options = new SupervisorRuntimeOptions
+        {
+            Adapter = SupervisorRuntimeOptions.PiAdapter,
+            Executable = executable,
+            WorkspacePath = workspace,
+            GatewayBaseUrl = gateway,
+            Provider = provider,
+            Model = model,
+            StartTimeout = TimeSpan.FromMinutes(2),
+            ShutdownGrace = TimeSpan.FromSeconds(10),
+        };
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(new AgentTask
+        {
+            RunId = 1,
+            TaskId = 2,
+            AttemptId = "real-attempt",
+            RequirementsRevision = 3,
+            RepositoryUrl = "https://github.com/forge-fleet/forge-fleet.git",
+            Branch = "task/94",
+            Instruction = "Do not use any tools. Reply with exactly the word OK and nothing else.",
+            AttemptToken = attemptToken,
+            WorkspacePath = workspace,
+        }, CancellationToken.None);
+
+        var sawEnd = false;
+        try
+        {
+            using var wait = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            await foreach (var runtimeEvent in runtime.EventsAsync(session.SessionId, wait.Token))
+            {
+                if (runtimeEvent.Type is "agent_end" or "agent_settled")
+                {
+                    sawEnd = true;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+            try
+            {
+                Directory.Delete(workspace, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort opt-in test cleanup.
+            }
+        }
+
+        Assert.True(sawEnd, "Pi did not finish a turn through the Gateway.");
+    }
+
+    private static string RequiredEnvironment(string name) =>
+        Environment.GetEnvironmentVariable(name)
+        ?? throw new InvalidOperationException(
+            $"{name} is required when FORGEFLEET_REAL_PI=1; this opt-in test never guesses a credential.");
+
+    private static PiRpcAgentRuntime CreateRuntime(SupervisorRuntimeOptions options) =>
+        new(options, NullLogger<PiRpcAgentRuntime>.Instance);
+
+    private static SupervisorRuntimeOptions Options(FakePiExecutable pi) => new()
+    {
+        Adapter = SupervisorRuntimeOptions.PiAdapter,
+        Executable = pi.ExecutablePath,
+        WorkspacePath = pi.Workspace,
+        GatewayBaseUrl = GatewayBaseUrl,
+        Provider = "forge-fleet",
+        Model = Model,
+        StartTimeout = TimeSpan.FromSeconds(5),
+        ShutdownGrace = TimeSpan.FromMilliseconds(150),
+    };
+
+    private static AgentTask AgentTaskFor(
+        string? workspace,
+        string instruction = "do the work",
+        string? token = AttemptToken) => new()
+        {
+            RunId = 1,
+            TaskId = 2,
+            AttemptId = "attempt-1",
+            RequirementsRevision = 3,
+            RepositoryUrl = "https://github.com/forge-fleet/forge-fleet.git",
+            Branch = "task/94",
+            Instruction = instruction,
+            AttemptToken = token,
+            WorkspacePath = workspace,
+        };
+
+    private static bool IsProcessAlive(int processId) => Directory.Exists($"/proc/{processId}");
+
+    private static async Task<bool> WaitForProcessToDisappear(int processId)
+    {
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            if (!IsProcessAlive(processId))
+            {
+                return true;
+            }
+
+            await Task.Delay(50, CancellationToken.None);
+        }
+
+        return false;
+    }
+}
+
+/// <summary>
+/// Skips the real-Pi test unless the operator opts in. The flag is checked at discovery, so a normal test run neither
+/// needs a Gateway nor pretends the adapter was exercised against a model. SPEC §16.7.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class RealPiFactAttribute : FactAttribute
+{
+    public RealPiFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FORGEFLEET_REAL_PI")))
+        {
+            Skip = "Set FORGEFLEET_REAL_PI=1 plus FORGEFLEET_PI_GATEWAY_BASE_URL, FORGEFLEET_PI_MODEL, and FORGEFLEET_PI_ATTEMPT_TOKEN to run against a real Pi and Gateway.";
+        }
+    }
+}
