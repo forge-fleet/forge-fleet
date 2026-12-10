@@ -54,16 +54,30 @@ from, and two Control Plane instances see the same set.
 
 ```bash
 make users-list                                   # username, actor, project, capabilities, created
-make users-create USERNAME=alice                  # prints a generated password once
-make users-create USERNAME=alice CAPABILITIES="steer tasks" PROJECT_ID=1
+
+# A new operator and the project it owns, together. The first-run path; safe to re-run.
+make users-provision USERNAME=alice
+
+# A second operator inside a project that already exists and that this actor owns.
+make users-create USERNAME=alice ACTOR_ID=alice PROJECT_ID=1 CAPABILITIES="steer tasks"
+
 make users-delete USERNAME=alice
 ```
 
-A created user defaults to project `1`; point it at a project its actor owns, or create a project through
-`POST /v1/projects` as that actor first ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). The
-capability names are `steer`, `checkpoint`, `budget`, `finalize`, `kill`, `tasks`, and the platform-wide `workers` and
-`metrics`. Identity hashes the password with its own `PasswordHasher`; no command prints a stored password, because
-none is stored.
+A user names an **actor** and a **project**, and every project-scoped request proves the actor owns that project, so
+the command refuses a pair it cannot prove ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). That is why
+`users-provision` exists: it finds or creates the actor's project first. `users-create` alone assumes the project is
+the actor's already, and defaults to project `1` and the username as the actor. Give `PASSWORD_FILE=<path>` to keep a
+chosen password off the command line; a generated one is printed once. The capability names are `steer`,
+`checkpoint`, `budget`, `finalize`, `kill`, `tasks`, and the platform-wide `workers` and `metrics`. Identity hashes
+the password with its own `PasswordHasher`; no command prints a stored password, because none is stored.
+
+Sign-in is rate-limited per client address (ten a minute) and an account locks after sixteen wrong passwords. An
+install behind a proxy needs forwarded headers so the limiter sees the caller, and may tune
+`ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`.
+
+If `make dev-stack` reports that the PostgreSQL volume predates the generated password, the volume was created before
+this change and still holds the old role password; `make dev-stack-reset CONFIRM=yes` is the fix.
 
 ### One source of truth per setting
 
@@ -100,11 +114,15 @@ list:
 
 ```bash
 # `umask 077` and a private file: the jar holds the session cookie, and curl creates it 0644 by default.
+# The password reaches curl on stdin, not on argv: /proc/<pid>/cmdline is readable by another local user.
 umask 077
 jar=$(mktemp)
+body=$(mktemp)
+read -r -p 'operator password: ' password
+printf '{"username":"local-operator","password":"%s"}' "$password" >"$body"
 curl -s -c "$jar" -X POST http://127.0.0.1:5173/v1/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"username":"local-operator","password":"<generated>"}'
+  -H 'Content-Type: application/json' --data-binary "@$body"
+rm -f "$body"
 # {"expiresAt":"…"}
 
 curl -s -b "$jar" http://127.0.0.1:5173/v1/auth/me

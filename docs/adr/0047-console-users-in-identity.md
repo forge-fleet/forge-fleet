@@ -69,6 +69,12 @@ gets right. Identity is the standard .NET answer and it is already the framework
 - Identity adds its tables (`AspNetUsers`-style, here `users` plus the role, claim, login, and token tables) to the
   `control_plane` schema, created by the same migration. Because nothing has been deployed, the Control Plane's history
   was squashed into one `Initial` that includes them, rather than a chain that adds them to an existing schema.
+- Sign-in is rate-limited per client address (ten a minute by default) and an account locks after sixteen failures.
+  The threshold is deliberately above the per-window budget, so one caller cannot lock an operator out inside a
+  minute; lockout is the slow-guess control, not the fast one, and the generated 64-hex password makes a fast guess
+  infeasible anyway. Both are settings (`ControlPlane:Auth:RateLimitPermitLimit` and `RateLimitWindow`), because an
+  install behind a proxy that fronts many clients needs a different budget. A proxy deployment must also enable
+  forwarded headers, or every client shares the proxy's address.
 - The password policy is a length floor without character-class rules, because a generated password's strength is its
   length and a class rule would reject a strong generated value without adding to a guess's cost. That policy belongs
   to the host (`ControlPlane`'s `IdentityOptions`); a tool that wrote users without it could produce a row the host
@@ -84,6 +90,9 @@ on: a created user authenticates, the stored column is Identity's hash (`Passwor
 a wrong password and an unknown user are both `null`, the unique username index refuses a duplicate, `EnsureAsync`
 refreshes claims but not the password, and `DeleteAsync` removes the row. `LoginEndpointTests` drive
 `POST /v1/auth/login` through the host: a token carries the user's project and capabilities, a user created after
-startup signs in without a restart, and the minted token passes the real JWT bearer handler. The local stack's
+startup signs in without a restart, the minted token passes the real JWT bearer handler, a burst of wrong passwords is
+`429`, and an account locks after the configured failures. `UsersCommandTests` pin the argument surface: an unknown
+option, a non-positive project id, a capability outside the vocabulary, a password file instead of an argument, and a
+refusal to write a user for a project its actor does not own. The local stack's
 recorded first run in [dev-setup](../dev-setup.md#recorded-first-run) is the end-to-end evidence: `make dev-stack`,
 sign in, read the operator's project's task list.

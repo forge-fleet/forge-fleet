@@ -2,6 +2,7 @@ using System.Threading.RateLimiting;
 using ForgeFleet.ControlPlane.Auth;
 using ForgeFleet.ControlPlane.Persistence;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.ControlPlane;
 
@@ -28,6 +29,9 @@ internal static class ConsoleSignInRegistration
                 options => !options.Enabled
                     || (options.Lifetime > TimeSpan.Zero && !string.IsNullOrWhiteSpace(options.Audience)),
                 "ControlPlane:Auth needs a positive Lifetime and a non-blank Audience when enabled.")
+            .Validate(
+                options => options.RateLimitPermitLimit > 0 && options.RateLimitWindow > TimeSpan.Zero,
+                "ControlPlane:Auth needs a positive RateLimitPermitLimit and RateLimitWindow, or sign-in is either unlimited or always refused.")
             .Validate(
                 options => !options.Enabled || DevelopmentSigningKey.TryRead(builder.Configuration, out _),
                 "ControlPlane:Auth:Enabled needs exactly one Development signing key under Authentication:Schemes:Bearer:SigningKeys. Run 'dotnet user-jwts key --reset --force', or mint a local token once, from the Control Plane project. ADR-0003.")
@@ -73,27 +77,39 @@ internal static class ConsoleSignInRegistration
             options.Password.RequireUppercase = false;
             options.Password.RequireNonAlphanumeric = false;
 
+            // Sixteen failures, above the limiter's ten-per-minute budget, so one caller cannot lock the account inside
+            // a single window: the limiter refuses the eleventh attempt before the lock can be reached. A lockout that
+            // a known username can trigger in a minute is a denial-of-service against that operator, and the 64-hex
+            // generated password already makes guessing infeasible. ADR-0047.
             options.Lockout.AllowedForNewUsers = true;
-            options.Lockout.MaxFailedAccessAttempts = 5;
+            options.Lockout.MaxFailedAccessAttempts = 16;
             options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
         });
 
-        // A fixed-window limiter per client address on the sign-in endpoint: the primary defence against online
+        // A fixed-window limiter per client address on the sign-in endpoint: the primary defense against online
         // guessing, because lockout alone lets a caller deny service to a known username by failing on purpose.
         // Partitioned by address so one attacker cannot exhaust another caller's budget. The queue is zero: a refused
-        // request is 429 now, not queued behind a window that may never free. ADR-0047.
+        // request is 429 now, not queued behind a window that may never free.
+        //
+        // The partition is the client address. Behind a proxy that would be the proxy's address for every caller, so a
+        // deployment behind one must enable forwarded headers; the loopback stack is unaffected. ADR-0047.
+        // The budget is read from the same options bag the endpoint validates, so an install that needs a different
+        // number changes a setting rather than the host.
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddPolicy(LoginRateLimiter.PolicyName, context =>
-                RateLimitPartition.GetFixedWindowLimiter(
-                    context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            options.AddPolicy<string>(LoginRateLimiter.PolicyName, context =>
+            {
+                var login = context.RequestServices.GetRequiredService<IOptions<LoginOptions>>().Value;
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    LoginRateLimiter.PartitionKey(context),
                     _ => new FixedWindowRateLimiterOptions
                     {
-                        PermitLimit = 10,
-                        Window = TimeSpan.FromMinutes(1),
+                        PermitLimit = login.RateLimitPermitLimit,
+                        Window = login.RateLimitWindow,
                         QueueLimit = 0,
-                    }));
+                    });
+            });
         });
 
         return builder;
