@@ -985,14 +985,18 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             return new CreateRunResult.Conflicted(CreateRunConflictReason.TaskRevisionAlreadyHasRun);
         }
 
+        var taskRevision = new Contracts.Tasks.TaskRevision(
+            currentRevision.TaskId,
+            currentRevision.RequirementsRevision,
+            currentRevision.Instruction,
+            currentRevision.RepositoryUrl,
+            currentRevision.Branch,
+            currentRevision.CreatedAt);
+
         var agentRun = AgentRun.Create(
             AgentRun.UnassignedId,
             run.ProjectId,
-            run.TaskId,
-            currentRevision.RequirementsRevision,
-            currentRevision.RepositoryUrl,
-            currentRevision.Branch,
-            currentRevision.Instruction,
+            taskRevision,
             run.AgentId,
             run.AttemptId,
             run.Deadline,
@@ -1013,13 +1017,7 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
             var task = Contracts.Tasks.Task.Restore(
                 taskRecord.TaskId,
                 taskRecord.ProjectId,
-                new Contracts.Tasks.TaskRevision(
-                    currentRevision.TaskId,
-                    currentRevision.RequirementsRevision,
-                    currentRevision.Instruction,
-                    currentRevision.RepositoryUrl,
-                    currentRevision.Branch,
-                    currentRevision.CreatedAt),
+                taskRevision,
                 taskRecord.State,
                 taskRecord.CreatedAt,
                 taskRecord.UpdatedAt);
