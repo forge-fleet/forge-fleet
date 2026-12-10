@@ -1,5 +1,7 @@
+using ForgeFleet.Contracts.Runtime;
 using ForgeFleet.Supervisor;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace ForgeFleet.Supervisor.Tests;
 
@@ -58,11 +60,52 @@ public sealed class SupervisorRuntimeOptionsTests
     }
 
     [Fact]
+    public void TheCatalog_ResolvesEveryRegisteredName_ToAnAgentRuntimeImplementation()
+    {
+        var names = SupervisorRuntimeAdapterCatalog.Names();
+
+        Assert.Contains(SupervisorRuntimeOptions.FakeAdapter, names);
+        Assert.Contains(SupervisorRuntimeOptions.PiAdapter, names);
+
+        foreach (var name in names)
+        {
+            var implementation = SupervisorRuntimeAdapterCatalog.ImplementationTypeFor(name);
+
+            Assert.True(typeof(IAgentRuntime).IsAssignableFrom(implementation));
+            Assert.False(implementation.IsAbstract);
+            Assert.False(implementation.IsInterface);
+        }
+    }
+
+    [Fact]
+    public void TheCatalog_RegistersTheSelectedAdapterAsIAgentRuntime()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(new SupervisorRuntimeOptions { Adapter = SupervisorRuntimeOptions.PiAdapter });
+        services.AddLogging();
+
+        SupervisorRuntimeAdapterCatalog.Register(services, SupervisorRuntimeOptions.PiAdapter);
+
+        using var provider = services.BuildServiceProvider();
+        Assert.IsType<PiRpcAgentRuntime>(provider.GetRequiredService<IAgentRuntime>());
+    }
+
+    [Fact]
+    public void ThePiRpcAlias_ResolvesToThePiImplementation()
+    {
+        var implementation = SupervisorRuntimeAdapterCatalog.ImplementationTypeFor("PiRpc");
+
+        Assert.Equal(typeof(PiRpcAgentRuntime), implementation);
+    }
+
+    [Fact]
     public void AnUnknownAdapter_IsRefused_NotReplacedByTheFake()
     {
         var exception = Assert.Throws<InvalidOperationException>(() =>
             SupervisorRuntimeOptions.Bind(Configured(("Supervisor:Runtime:Adapter", "something-else"))));
 
         Assert.Contains("Unknown Supervisor:Runtime:Adapter", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("'Fake'", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("'Pi'", exception.Message, StringComparison.Ordinal);
     }
 }

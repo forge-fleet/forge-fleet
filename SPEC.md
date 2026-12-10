@@ -879,6 +879,8 @@ public interface IAgentRuntime
 
 Capabilities: `SupportsImmediateSteering`, `SupportsQueueing`, `SupportsAbortTurn`, `SupportsSessionResume`, `SupportsSafePause`, `SupportsStructuredEvents`.
 
+Adapter selection is a registry: each configured name maps to one `IAgentRuntime` implementation, and an unknown name is a startup refusal. Adding an engine is a new implementation plus one registration, not a change to the Supervisor loop or another host composition branch.
+
 The Pi adapter starts `pi --mode rpc --no-session -na --provider <id> --model <id>` in the run's workspace. A task workspace wins over `Supervisor:Runtime:WorkspacePath`; when neither is present the start is refused rather than inheriting the Supervisor's own directory. A start without an attempt-scoped token is refused too. For each session the adapter creates a `0700` agent directory and writes a `models.json` whose provider `baseUrl` is the Gateway and whose `apiKey` is the attempt token; no upstream provider key, and no provider-key variable name, is written or passed to the child. The directory is removed when the session stops or the start fails.
 
 Pi is queue-only: `Immediate` and `RestartFromCheckpoint` are explicit capability refusals, and a steer is `Applied` only when Pi reports its disposition `queued`, not when an extension reports it `handled`. Abort sends Pi's `abort` command but never claims the provider stopped billing (LLM-04). Pi events are relayed as agent-sourced, structured events. Stopping closes stdin, waits the configured grace, then kills the process tree so no grandchild survives. Session resume and safe pause are not advertised.

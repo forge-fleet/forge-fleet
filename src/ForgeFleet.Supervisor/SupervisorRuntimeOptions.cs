@@ -19,8 +19,8 @@ public sealed class SupervisorRuntimeOptions
     public const string PiAdapter = "Pi";
 
     /// <summary>
-    /// <c>Fake</c> or <c>Pi</c>. A missing value is <see cref="FakeAdapter"/>; anything else is refused by
-    /// <see cref="Bind"/>.
+    /// A name registered in <see cref="SupervisorRuntimeAdapterCatalog"/>. A missing value is
+    /// <see cref="FakeAdapter"/>; anything else is refused by <see cref="Bind"/>.
     /// </summary>
     public string Adapter { get; set; } = FakeAdapter;
 
@@ -59,30 +59,7 @@ public sealed class SupervisorRuntimeOptions
         var options = configuration.GetSection(SectionName).Get<SupervisorRuntimeOptions>()
             ?? new SupervisorRuntimeOptions();
 
-        options.Adapter = NormalizeAdapter(options.Adapter);
+        options.Adapter = SupervisorRuntimeAdapterCatalog.Normalize(options.Adapter);
         return options;
-    }
-
-    private static string NormalizeAdapter(string? adapter)
-    {
-        if (string.IsNullOrWhiteSpace(adapter))
-        {
-            return FakeAdapter;
-        }
-
-        if (string.Equals(adapter, FakeAdapter, StringComparison.OrdinalIgnoreCase))
-        {
-            return FakeAdapter;
-        }
-
-        // "PiRpc" is the class name and a natural spelling in configuration; both name the same adapter.
-        if (string.Equals(adapter, PiAdapter, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(adapter, "PiRpc", StringComparison.OrdinalIgnoreCase))
-        {
-            return PiAdapter;
-        }
-
-        throw new InvalidOperationException(
-            $"Unknown Supervisor:Runtime:Adapter '{adapter}'. Use '{FakeAdapter}' or '{PiAdapter}'.");
     }
 }
