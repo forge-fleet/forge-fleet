@@ -99,16 +99,18 @@ Signing in through the Console's own origin, which is the proxy the browser uses
 list:
 
 ```bash
-# The session is the cookie this writes, not a value in the body.
-curl -s -c /tmp/ff-cookies.txt -X POST http://127.0.0.1:5173/v1/auth/login \
+# `umask 077` and a private file: the jar holds the session cookie, and curl creates it 0644 by default.
+umask 077
+jar=$(mktemp)
+curl -s -c "$jar" -X POST http://127.0.0.1:5173/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"local-operator","password":"<generated>"}'
 # {"expiresAt":"…"}
 
-curl -s -b /tmp/ff-cookies.txt http://127.0.0.1:5173/v1/auth/me
+curl -s -b "$jar" http://127.0.0.1:5173/v1/auth/me
 # {"actorId":"local-operator","projectId":1}
 
-curl -s -b /tmp/ff-cookies.txt http://127.0.0.1:5173/v1/projects/1/tasks
+curl -s -b "$jar" http://127.0.0.1:5173/v1/projects/1/tasks
 # {"nextTaskId":null,"hasMore":false,"tasks":[]}
 ```
 

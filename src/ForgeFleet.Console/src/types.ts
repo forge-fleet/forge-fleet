@@ -74,11 +74,13 @@ export interface LoginResponse {
   expiresAt: string;
 }
 
-/** The body of GET /v1/auth/me: who the server says the cookie's caller is. ADR-0048. */
+/**
+ * The body of GET /v1/auth/me: who the server says the cookie's caller is. There is no expiry field; an expired
+ * session is a 401, which is the only signal the console acts on. ADR-0048.
+ */
 export interface OperatorSession {
   actorId: string;
   projectId: number;
-  expiresAt: string;
 }
 
 export interface Task {

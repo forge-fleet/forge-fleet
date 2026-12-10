@@ -36,7 +36,7 @@ describe('LoginPage', () => {
       // The login sets the HttpOnly cookie; this test cannot see it, which is the property under test. The console
       // then asks who the server says it is and signs in from that answer. ADR-0048.
       if (path === '/v1/auth/me') {
-        return jsonResponse({ actorId: 'operator-7', projectId: 12, expiresAt });
+        return jsonResponse({ actorId: 'operator-7', projectId: 12 });
       }
 
       return jsonResponse(loginBody);

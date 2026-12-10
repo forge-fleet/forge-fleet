@@ -7,14 +7,20 @@
 #
 # `make dev-stack` runs this container together with the three host processes (ADR-0046).
 # The Control Plane reads ConnectionStrings:ControlPlane (see appsettings.Development.json).
+#
+# The password is substituted, not fixed. `dev-stack` generates .dev/postgres-password (mode 0600) and exports
+# POSTGRES_PASSWORD from it, so the credential to a database that now holds the console users is not a value in this
+# file (ADR-0047). A bare `docker compose up -d`, with no stack running, falls back to the throwaway default below;
+# that is Development-only, loopback-only, and is what keeps the container usable on its own.
 services:
   postgres:
     image: postgres:18-alpine
     container_name: forge-fleet-postgres
     environment:
       POSTGRES_USER: forgefleet
-      POSTGRES_PASSWORD: forgefleet
       POSTGRES_DB: forgefleet
+      # From the stack's generated file when it is running; the literal is only the standalone default.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forgefleet}
     ports:
       # 54318 avoids colliding with a Postgres already listening on 5432 on a dev machine, and the host address
       # keeps the dependency off the network: this file is Development-only.
