@@ -99,14 +99,21 @@ Signing in through the Console's own origin, which is the proxy the browser uses
 list:
 
 ```bash
-curl -s -X POST http://127.0.0.1:5173/v1/auth/login \
+# The session is the cookie this writes, not a value in the body.
+curl -s -c /tmp/ff-cookies.txt -X POST http://127.0.0.1:5173/v1/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"local-operator","password":"<generated>"}'
-# {"token":"eyJhbGciOiJIUzI1NiIs…","expiresAt":"…"}
+# {"expiresAt":"…"}
 
-curl -s http://127.0.0.1:5173/v1/projects/1/tasks -H "Authorization: Bearer <printed token>"
+curl -s -b /tmp/ff-cookies.txt http://127.0.0.1:5173/v1/auth/me
+# {"actorId":"local-operator","projectId":1}
+
+curl -s -b /tmp/ff-cookies.txt http://127.0.0.1:5173/v1/projects/1/tasks
 # {"nextTaskId":null,"hasMore":false,"tasks":[]}
 ```
+
+A script or `curl` that would rather not keep a cookie can send a bearer token instead, minted with
+`dotnet user-jwts` as [the Database section](#database) describes: `-H "Authorization: Bearer <token>"`.
 
 `make dev-stack-status` reports each process and its health probe, and lists the users in the database:
 
@@ -211,10 +218,13 @@ The tool stores the signing key in .NET user-secrets and prints the token. Send 
 
 ### Operator console sign-in
 
-The console exchanges credentials for a token at `POST /v1/auth/login`; it never asks you to paste a token, and it
-holds the minted one in memory only. A credential is a row in `control_plane.users`, checked by ASP.NET Core
-Identity's `UserManager` and `PasswordHasher` ([ADR-0047](adr/0047-console-users-in-identity.md)), and the endpoint
-signs with the same Development key the API validates, so the bearer pipeline accepts what it issues.
+The console exchanges credentials for a session at `POST /v1/auth/login`; it never asks you to paste a token, and the
+token is set as an `HttpOnly` cookie the page cannot read ([ADR-0048](adr/0048-console-session-cookie.md)). A reload
+stays signed in because the browser sends the cookie back, and `GET /v1/auth/me` returns the actor and project the
+server reads from it. A credential is a row in `control_plane.users`, checked by ASP.NET Core Identity's
+`UserManager` and `PasswordHasher` ([ADR-0047](adr/0047-console-users-in-identity.md)), and the endpoint signs with the
+same Development key the API validates, so the bearer pipeline accepts what it issues. A non-browser client still uses
+`Authorization: Bearer` with a token `dotnet user-jwts` minted, which is what the curl examples below do.
 
 A per-host run seeds one user from configuration, because a fresh database has no row to read. Put it in the ignored
 `appsettings.local.json` of the Control Plane:

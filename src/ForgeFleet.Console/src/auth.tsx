@@ -1,77 +1,73 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
+import { currentOperator, logout } from './api';
 
 export interface ConsoleSession {
-  token: string;
   projectId: number;
   actorId: string;
 }
 
 interface AuthValue {
   session: ConsoleSession | null;
-  signIn(token: string): void;
+  /** True until the first `GET /v1/auth/me` settles, so a reload does not flash the sign-in form. */
+  restoring: boolean;
+  signIn(session: ConsoleSession): void;
   signOut(): void;
-}
-
-interface JwtClaims {
-  sub?: unknown;
-  nameid?: unknown;
-  name?: unknown;
-  project?: unknown;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
 
-function decodePayload(token: string): JwtClaims {
-  const parts = token.split('.');
-  if (parts.length !== 3) {
-    throw new Error('The operator token is not a JWT.');
-  }
-
-  const payload = parts[1].replaceAll('-', '+').replaceAll('_', '/');
-  const padded = payload.padEnd(Math.ceil(payload.length / 4) * 4, '=');
-  return JSON.parse(atob(padded)) as JwtClaims;
-}
-
 /**
- * Reads the project and actor from the token the API will validate. Decoding here is not
- * authorization: it only lets the console address the caller's own project. The server proves
- * ownership and answers 403/404 when the claim is wrong. ADR-0030.
+ * The session is what the server says the caller is: `GET /v1/auth/me` returns the actor and project it read from the
+ * HttpOnly cookie's claims. The console never holds the token, so there is nothing to decode here and nothing script
+ * could steal. ADR-0048.
  */
-export function readSession(token: string): ConsoleSession {
-  const claims = decodePayload(token);
-  const projectClaim = Array.isArray(claims.project) ? claims.project[0] : claims.project;
-  const projectId = Number(projectClaim);
-
-  if (!Number.isSafeInteger(projectId) || projectId <= 0) {
-    throw new Error('The operator token must carry exactly one numeric project claim.');
-  }
-
-  const actor = claims.sub ?? claims.nameid ?? claims.name;
-  if (typeof actor !== 'string' || actor.length === 0) {
-    throw new Error('The operator token must carry an actor subject.');
-  }
-
-  return { token, projectId, actorId: actor };
-}
-
 export function AuthProvider({
   children,
-  initialToken,
+  initialSession,
 }: {
   children: ReactNode;
-  initialToken?: string | null;
+  /** A session a test already established, so it does not have to stub the restore call. */
+  initialSession?: ConsoleSession | null;
 }) {
-  const [session, setSession] = useState<ConsoleSession | null>(() =>
-    initialToken ? readSession(initialToken) : null,
-  );
+  const [session, setSession] = useState<ConsoleSession | null>(initialSession ?? null);
+  const [restoring, setRestoring] = useState(initialSession === undefined);
 
-  const signIn = useCallback((token: string) => setSession(readSession(token)), []);
-  const signOut = useCallback(() => setSession(null), []);
+  useEffect(() => {
+    if (initialSession !== undefined) {
+      return;
+    }
+
+    let cancelled = false;
+
+    void currentOperator()
+      .then((operator) => {
+        if (!cancelled && operator !== null) {
+          setSession(operator);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRestoring(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialSession]);
+
+  const signIn = useCallback((next: ConsoleSession) => setSession(next), []);
+
+  const signOut = useCallback(() => {
+    // Clear the cookie before dropping the client session, so a reload cannot restore it. A failed call still signs
+    // the console out locally: the cookie may be gone already, which is the state sign-out wants.
+    void logout().finally(() => setSession(null));
+  }, []);
 
   const value = useMemo(
-    () => ({ session, signIn, signOut }),
-    [session, signIn, signOut],
+    () => ({ session, restoring, signIn, signOut }),
+    [session, restoring, signIn, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

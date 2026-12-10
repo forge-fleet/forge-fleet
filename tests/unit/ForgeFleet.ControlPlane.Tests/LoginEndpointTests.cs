@@ -89,6 +89,22 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
             useRealJwtBearer: useRealJwtBearer,
             authorizationAudit: authorizationAudit);
 
+    /// <summary>The JWT the login cookie carries, read from the response the way a browser would store it.</summary>
+    private static string SessionToken(HttpResponseMessage response)
+    {
+        var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"), header =>
+            header.StartsWith(OperatorCookieAuthentication.CookieName, StringComparison.Ordinal));
+
+        // HttpOnly is the point: the cookie is not script-readable, and SameSite=Lax is the cross-site defense. Secure
+        // follows the request scheme, and this client speaks http, so it is asserted where it is set: over https.
+        // ADR-0048.
+        Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
+
+        var value = cookie[(cookie.IndexOf('=', StringComparison.Ordinal) + 1)..];
+        return value[..value.IndexOf(';', StringComparison.Ordinal)];
+    }
+
     private static StringContent Json(object body) =>
         new(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
 
@@ -104,7 +120,10 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        var token = body!["token"]!.GetValue<string>();
+
+        // The token leaves in the HttpOnly cookie, never in the body: script cannot read it. ADR-0048.
+        Assert.False(body!.ContainsKey("token"));
+        var token = SessionToken(response);
 
         var jwt = new JsonWebToken(token);
         Assert.Equal(Issuer, jwt.Issuer);
@@ -158,8 +177,7 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
             Json(new { username = "later-user", password = "later-test-password" }));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
-        var jwt = new JsonWebToken(body!["token"]!.GetValue<string>());
+        var jwt = new JsonWebToken(SessionToken(response));
         Assert.Equal("later-actor", jwt.Subject);
         Assert.Equal(project.ToString(System.Globalization.CultureInfo.InvariantCulture), jwt.GetPayloadValue<string>("project"));
     }
@@ -180,9 +198,9 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
             "/v1/auth/login",
             Json(new { username = Username, password = Password }));
         Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
-        var login = await loginResponse.Content.ReadFromJsonAsync<JsonObject>();
-        var token = login!["token"]!.GetValue<string>();
 
+        // The test client does not persist cookies, so the browser's behaviour is reproduced explicitly: the next
+        // request carries only the session cookie, with no Authorization header at all. ADR-0048.
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
             $"/v1/projects/{_projectId}/tasks")
@@ -194,7 +212,7 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
                 branch = "main",
             }),
         };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Add("Cookie", $"{OperatorCookieAuthentication.CookieName}={SessionToken(loginResponse)}");
 
         var response = await client.SendAsync(request);
 
@@ -206,9 +224,50 @@ public sealed class LoginEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task The_session_cookie_authenticates_me_and_logout_clears_it()
+    {
+        // The console restores a reload from GET /v1/auth/me using the cookie alone, and signs out by clearing the
+        // same cookie. Both are the browser's flow with no token in script. ADR-0048.
+        using var factory = Factory(useRealJwtBearer: true);
+        using var client = factory.CreateClient();
+
+        var login = await client.PostAsync("/v1/auth/login", Json(new { username = Username, password = Password }));
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var token = SessionToken(login);
+
+        using var me = new HttpRequestMessage(HttpMethod.Get, "/v1/auth/me");
+        me.Headers.Add("Cookie", $"{OperatorCookieAuthentication.CookieName}={token}");
+        var meResponse = await client.SendAsync(me);
+
+        Assert.Equal(HttpStatusCode.OK, meResponse.StatusCode);
+        var session = await meResponse.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal(ActorId, session!["actorId"]!.GetValue<string>());
+        Assert.Equal(_projectId, session["projectId"]!.GetValue<long>());
+        Assert.False(session.ContainsKey("token"));
+
+        var logout = await client.PostAsync("/v1/auth/logout", null);
+        Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+        var cleared = Assert.Single(logout.Headers.GetValues("Set-Cookie"));
+        Assert.StartsWith($"{OperatorCookieAuthentication.CookieName}=", cleared, StringComparison.Ordinal);
+        // An empty value with a past expiry is how a cookie is deleted.
+        Assert.Contains("expires=", cleared, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Me_answers_401_without_a_session_cookie()
+    {
+        using var factory = Factory(useRealJwtBearer: true);
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/v1/auth/me");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public void A_bootstrap_user_with_an_unknown_capability_is_refused_at_startup()
     {
-        using var factory = Factory(capabilities: ["tsks"]);
+        using var factory = Factory(capabilities: ["admin"]);
 
         var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
 

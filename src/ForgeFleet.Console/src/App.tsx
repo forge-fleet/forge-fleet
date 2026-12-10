@@ -8,11 +8,17 @@ import { TaskDetailPage } from './pages/TaskDetailPage';
 import { TaskListPage } from './pages/TaskListPage';
 
 export function App() {
-  const { session, signOut } = useAuth();
+  const { session, restoring, signOut } = useAuth();
   const api = useMemo(
-    () => (session === null ? null : createHttpApi(session.token, session.projectId)),
+    () => (session === null ? null : createHttpApi(session.projectId)),
     [session],
   );
+
+  // A reload starts with no session until GET /v1/auth/me answers from the cookie. Rendering the form during that
+  // window is what made a signed-in reload look signed out; the placeholder is the honest state. ADR-0048.
+  if (restoring) {
+    return <p className="muted">Restoring your session…</p>;
+  }
 
   if (session === null || api === null) {
     return <LoginPage />;

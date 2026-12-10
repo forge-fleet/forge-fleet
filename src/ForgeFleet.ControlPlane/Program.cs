@@ -36,13 +36,14 @@ builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
-// Development uses locally issued JWTs so command identity still comes from a signed token.
-// Other environments stay fail-closed until a trusted production issuer is configured. SPEC §9.1.
+// Development uses locally issued JWTs so command identity still comes from a signed token. The console receives one
+// as an HttpOnly cookie rather than a body field, so script cannot read it; the bearer handler validates it either way.
+// Other environments stay fail-closed until a trusted production issuer is configured. SPEC §9.1, ADR-0048.
 if (builder.Environment.IsDevelopment())
 {
     builder.Services
         .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-        .AddJwtBearer();
+        .AddJwtBearer(options => options.UseOperatorCookieSession());
 }
 else
 {

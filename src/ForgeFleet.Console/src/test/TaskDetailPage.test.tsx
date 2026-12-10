@@ -15,7 +15,6 @@ import {
   makePermissions,
   makeRun,
   makeTask,
-  makeToken,
 } from './fakes';
 
 function deferred<T>() {
@@ -32,7 +31,7 @@ function deferred<T>() {
 function renderPage(api: ReturnType<typeof fakeApi>) {
   return render(
     <MemoryRouter initialEntries={['/tasks/3']}>
-      <AuthProvider initialToken={makeToken()}>
+      <AuthProvider initialSession={{ actorId: 'operator-42', projectId: 7 }}>
         <ApiProvider value={api}>
           <Routes>
             <Route path="/tasks/:taskId" element={<TaskDetailPage />} />

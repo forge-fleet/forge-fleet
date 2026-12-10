@@ -114,7 +114,7 @@ Two rules this table makes visible:
 | Attempt token              | In an env var, a log, an event, `models.json` for longer than the session | [ADR-0041](../adr/0041-pi-rpc-runtime-adapter.md): it is the attempt's only model credential.                                              |
 | Control Plane worker token | In an agent container's environment                                       | `/proc/<pid>/environ` is readable by the same uid; a sibling container is not ([ADR-0044](../adr/0044-supervisor-is-a-separate-image.md)). |
 | Installation token         | In a plaintext column, an event, an audit row, a log                      | [ADR-0039](../adr/0039-installation-token-sealed-at-rest.md): sealed at rest so it can be revoked.                                         |
-| Operator JWT               | In `localStorage`                                                         | The Console keeps it in memory ([LoginPage.tsx](../../src/ForgeFleet.Console/src/pages/LoginPage.tsx)), so a script cannot read it back.   |
+| Operator JWT               | Browser `HttpOnly` cookie                                                 | The Console never reads it; `GET /v1/auth/me` reports the actor and project ([ADR-0048](../adr/0048-console-session-cookie.md)).           |
 
 ## 3. Trust domains
 
