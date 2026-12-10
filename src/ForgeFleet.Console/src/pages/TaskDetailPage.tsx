@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ApiError, UnauthorizedError } from '../api';
+import type { ConsoleApi } from '../api';
 import { useApi } from '../apiContext';
 import { useAuth } from '../auth';
 import { formatInstant, isRunOffline, offlineReason } from '../format';
@@ -36,6 +37,56 @@ function refusalFrom(error: ApiError): Refusal {
   };
 }
 
+async function readAllRuns(api: ConsoleApi, taskId: number): Promise<AgentRunSummary[]> {
+  const runs: AgentRunSummary[] = [];
+  let after: number | undefined;
+
+  while (true) {
+    const page = await api.listRuns(taskId, after);
+    runs.push(...page.runs);
+    if (!page.hasMore || page.nextRunId === null || page.nextRunId === after) {
+      return runs;
+    }
+
+    after = page.nextRunId;
+  }
+}
+
+async function readAllEvents(
+  api: ConsoleApi,
+  runId: number,
+): Promise<{ events: AgentEvent[]; historyExpired: boolean }> {
+  const events: AgentEvent[] = [];
+  let historyExpired = false;
+  let after: number | undefined;
+
+  while (true) {
+    const page = await api.listEvents(runId, after);
+    events.push(...page.events);
+    historyExpired ||= page.historyExpired;
+    if (!page.hasMore || page.nextSequence === after) {
+      return { events, historyExpired };
+    }
+
+    after = page.nextSequence;
+  }
+}
+
+async function readAllCommands(api: ConsoleApi, runId: number): Promise<CommandSummary[]> {
+  const commands: CommandSummary[] = [];
+  let after: number | undefined;
+
+  while (true) {
+    const page = await api.listCommands(runId, after);
+    commands.push(...page.commands);
+    if (!page.hasMore || page.nextSequence === after) {
+      return commands;
+    }
+
+    after = page.nextSequence;
+  }
+}
+
 export function TaskDetailPage() {
   const { taskId: taskIdParam } = useParams();
   const taskId = Number(taskIdParam);
@@ -45,12 +96,14 @@ export function TaskDetailPage() {
   const [runs, setRuns] = useState<AgentRunSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<number | null>(null);
   const [events, setEvents] = useState<AgentEvent[]>([]);
+  const [historyExpired, setHistoryExpired] = useState(false);
   const [commands, setCommands] = useState<CommandSummary[]>([]);
   const [permissions, setPermissions] = useState<CommandPermissions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [accepted, setAccepted] = useState<CommandAccepted | null>(null);
   const [loading, setLoading] = useState(true);
+  const selectedRunIdRef = useRef<number | null>(null);
 
   const selectedRun = runs.find((run) => run.runId === selectedRunId) ?? null;
 
@@ -84,19 +137,20 @@ export function TaskDetailPage() {
     }
 
     try {
-      const [loadedTask, runPage] = await Promise.all([
+      const [loadedTask, allRuns] = await Promise.all([
         api.getTask(taskId),
-        api.listRuns(taskId),
+        readAllRuns(api, taskId),
       ]);
 
       setTask(loadedTask);
-      setRuns(runPage.runs);
+      setRuns(allRuns);
       setSelectedRunId((current) => {
-        if (current !== null && runPage.runs.some((run) => run.runId === current)) {
-          return current;
-        }
-
-        return runPage.runs[0]?.runId ?? null;
+        const next =
+          current !== null && allRuns.some((run) => run.runId === current)
+            ? current
+            : allRuns[0]?.runId ?? null;
+        selectedRunIdRef.current = next;
+        return next;
       });
       setError(null);
     } catch (loadError) {
@@ -109,18 +163,27 @@ export function TaskDetailPage() {
   const loadRunDetail = useCallback(
     async (runId: number) => {
       try {
-        const [eventPage, commandPage, permissionRead] = await Promise.all([
-          api.listEvents(runId),
-          api.listCommands(runId),
+        const [eventHistory, allCommands, permissionRead] = await Promise.all([
+          readAllEvents(api, runId),
+          readAllCommands(api, runId),
           api.getCommandPermissions(runId),
         ]);
 
-        setEvents(eventPage.events);
-        setCommands(commandPage.commands);
+        // A selection change while these reads were in flight must not paint the old run's
+        // evidence under the new run's heading. SPEC §16.10.
+        if (selectedRunIdRef.current !== runId) {
+          return;
+        }
+
+        setEvents(eventHistory.events);
+        setHistoryExpired(eventHistory.historyExpired);
+        setCommands(allCommands);
         setPermissions(permissionRead);
         setError(null);
       } catch (loadError) {
-        handleError(loadError);
+        if (selectedRunIdRef.current === runId) {
+          handleError(loadError);
+        }
       }
     },
     [api, handleError],
@@ -130,11 +193,31 @@ export function TaskDetailPage() {
     void loadTaskAndRuns();
   }, [loadTaskAndRuns]);
 
+  const selectRun = useCallback((runId: number) => {
+    if (selectedRunIdRef.current === runId) {
+      return;
+    }
+
+    selectedRunIdRef.current = runId;
+    setSelectedRunId(runId);
+    setEvents([]);
+    setCommands([]);
+    setPermissions(null);
+    setHistoryExpired(false);
+    setAccepted(null);
+    setRefusal(null);
+  }, []);
+
   useEffect(() => {
+    selectedRunIdRef.current = selectedRunId;
+    setEvents([]);
+    setCommands([]);
+    setPermissions(null);
+    setHistoryExpired(false);
+    setAccepted(null);
+    setRefusal(null);
+
     if (selectedRunId === null) {
-      setEvents([]);
-      setCommands([]);
-      setPermissions(null);
       return;
     }
 
@@ -166,7 +249,10 @@ export function TaskDetailPage() {
         ...values,
       });
 
-      setAccepted(result);
+      if (selectedRunIdRef.current === selectedRun.runId) {
+        setAccepted(result);
+      }
+
       // Commands apply synchronously to the run row (Kill moves Running to Terminating), so a
       // re-read is what makes the state visible without a page reload. Polling keeps it current.
       await loadTaskAndRuns();
@@ -239,7 +325,7 @@ export function TaskDetailPage() {
         <RunTimeline
           runs={runs}
           selectedRunId={selectedRunId}
-          onSelect={setSelectedRunId}
+          onSelect={selectRun}
         />
       </section>
 
@@ -311,7 +397,7 @@ export function TaskDetailPage() {
 
           <section>
             <h3>Events</h3>
-            <EventHistory events={events} />
+            <EventHistory events={events} historyExpired={historyExpired} />
           </section>
         </section>
       ) : null}

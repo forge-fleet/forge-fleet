@@ -127,6 +127,7 @@ export function fakeApi(overrides: Partial<ConsoleApi> = {}): ConsoleApi {
       runId: 10,
       nextSequence: 0,
       hasMore: false,
+      historyExpired: false,
       events: [],
     })),
     listCommands: vi.fn(async () => ({

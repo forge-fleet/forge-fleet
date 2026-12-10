@@ -40,6 +40,23 @@ describe('createHttpApi', () => {
     expect(submitInit.method).toBe('POST');
   });
 
+  it('adds the returned cursors to the run, event, and command reads', async () => {
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({}),
+    );
+    const api = createHttpApi('operator-token', 7, fetchImpl as typeof fetch);
+
+    await api.listRuns(3, 10);
+    await api.listEvents(10, 5);
+    await api.listCommands(10, 7);
+
+    expect(fetchImpl.mock.calls.map(([input]) => String(input))).toEqual([
+      '/v1/agent-runs?taskId=3&max=50&after=10',
+      '/v1/agent-runs/10/events?max=200&after=5',
+      '/v1/agent-runs/10/commands?max=200&after=7',
+    ]);
+  });
+
   it('keeps a 403 capability refusal as data for the surface', async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse(

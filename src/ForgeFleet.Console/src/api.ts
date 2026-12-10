@@ -38,9 +38,9 @@ export class ApiError extends Error {
 export interface ConsoleApi {
   listTasks(after?: number): Promise<TaskPage>;
   getTask(taskId: number): Promise<Task>;
-  listRuns(taskId: number): Promise<AgentRunPage>;
-  listEvents(runId: number): Promise<AgentEventPage>;
-  listCommands(runId: number): Promise<CommandListPage>;
+  listRuns(taskId: number, after?: number): Promise<AgentRunPage>;
+  listEvents(runId: number, after?: number): Promise<AgentEventPage>;
+  listCommands(runId: number, after?: number): Promise<CommandListPage>;
   getCommandPermissions(runId: number): Promise<CommandPermissions>;
   submitCommand(runId: number, command: SubmitCommand): Promise<CommandAccepted>;
 }
@@ -93,10 +93,18 @@ export function createHttpApi(
         `/v1/projects/${projectId}/tasks?max=50${after ? `&after=${after}` : ''}`,
       ),
     getTask: (taskId) => request<Task>(`/v1/tasks/${taskId}`),
-    listRuns: (taskId) => request<AgentRunPage>(`/v1/agent-runs?taskId=${taskId}&max=50`),
-    listEvents: (runId) => request<AgentEventPage>(`/v1/agent-runs/${runId}/events?max=200`),
-    listCommands: (runId) =>
-      request<CommandListPage>(`/v1/agent-runs/${runId}/commands?max=200`),
+    listRuns: (taskId, after) =>
+      request<AgentRunPage>(
+        `/v1/agent-runs?taskId=${taskId}&max=50${after ? `&after=${after}` : ''}`,
+      ),
+    listEvents: (runId, after) =>
+      request<AgentEventPage>(
+        `/v1/agent-runs/${runId}/events?max=200${after ? `&after=${after}` : ''}`,
+      ),
+    listCommands: (runId, after) =>
+      request<CommandListPage>(
+        `/v1/agent-runs/${runId}/commands?max=200${after ? `&after=${after}` : ''}`,
+      ),
     getCommandPermissions: (runId) =>
       request<CommandPermissions>(`/v1/agent-runs/${runId}/command-permissions`),
     submitCommand: (runId, command) =>
