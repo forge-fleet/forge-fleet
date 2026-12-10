@@ -1,5 +1,4 @@
 using System.Text.Json.Serialization;
-using System.Threading.RateLimiting;
 using ForgeFleet.ControlPlane;
 using ForgeFleet.ControlPlane.AgentRuns;
 using ForgeFleet.ControlPlane.Audit;
@@ -69,86 +68,9 @@ builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHand
 builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, CapabilityAuthorizationResultHandler>();
 builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
 
-// The console signs in with a project-scoped token minted for a user in control_plane.users. The signing key is
-// the Development key dotnet user-jwts owns, so the bearer pipeline above validates what this endpoint issues.
-// Disabled by default, and the production issuer remains deferred rather than falling back to accept-all.
-// ADR-0003, ADR-0047.
-builder.Services
-    .AddOptions<LoginOptions>()
-    .Bind(builder.Configuration.GetSection(LoginOptions.SectionName))
-    .Validate(
-        options => !options.Enabled
-            || (options.Lifetime > TimeSpan.Zero && !string.IsNullOrWhiteSpace(options.Audience)),
-        "ControlPlane:Auth needs a positive Lifetime and a non-blank Audience when enabled.")
-    .Validate(
-        options => !options.Enabled || DevelopmentSigningKey.TryRead(builder.Configuration, out _),
-        "ControlPlane:Auth:Enabled needs exactly one Development signing key under Authentication:Schemes:Bearer:SigningKeys. Run 'dotnet user-jwts key --reset --force', or mint a local token once, from the Control Plane project. ADR-0003.")
-    .ValidateOnStart();
-
-// The one user a fresh database may be seeded with, so someone can sign in before any user exists. It is written into
-// users once; every later user is created by the `users` command. ADR-0047.
-builder.Services
-    .AddOptions<LoginBootstrapOptions>()
-    .Bind(builder.Configuration.GetSection(LoginBootstrapOptions.SectionName))
-    .Validate(
-        options => string.IsNullOrWhiteSpace(options.Username)
-            // The actor defaults to the username, which is what UserSeeding does; validating the raw null would
-            // reject a seed the seeder would happily create. ADR-0047.
-            || UserRules.ProblemWith(
-                options.Username,
-                options.Password,
-                string.IsNullOrWhiteSpace(options.ActorId) ? options.Username : options.ActorId,
-                options.ProjectId,
-                options.Capabilities is { Count: > 0 } capabilities ? capabilities : UserRules.DefaultCapabilities) is null,
-        "ControlPlane:Auth:Bootstrap needs a password, an actorId (or a username to default from), a positive projectId, and capabilities this build enforces.")
-    .ValidateOnStart();
-builder.Services.AddSingleton<IAccessTokenIssuer, DevelopmentAccessTokenIssuer>();
-// A user is a row, not configuration: created and deleted at runtime, shared by every instance. ASP.NET Core Identity
-// owns the password hash and the unique username; UserStore is a thin wrapper over UserManager. AGENTS rule 4,
-// ADR-0047. AddIdentityCore adds no cookie scheme, so the API's bearer authentication is unaffected.
-builder.Services
-    .AddIdentityCore<User>()
-    .AddEntityFrameworkStores<ControlPlaneDbContext>();
-builder.Services.AddScoped<IUserStore, UserStore>();
-
-// Identity's password policy is a length floor, not a character-class rule. A generated password here is 32
-// characters from RandomNumberGenerator, so its entropy comes from length; requiring an uppercase letter or a symbol
-// would only reject a strong generated value while adding nothing to a guess's cost. The floor still refuses a
-// one-character password. ADR-0047.
-builder.Services.Configure<IdentityOptions>(options =>
-{
-    options.Password.RequiredLength = 12;
-    options.Password.RequireDigit = false;
-    options.Password.RequireLowercase = false;
-    options.Password.RequireUppercase = false;
-    options.Password.RequireNonAlphanumeric = false;
-
-    // Lockout is the second line behind the rate limiter: after five wrong passwords the account stops accepting
-    // any for fifteen minutes. Without these the columns existed but nothing set them, so a guess could run forever.
-    // The limiter is what stops a fast online guess; lockout is what stops a slow one against one account.
-    // ADR-0047.
-    options.Lockout.AllowedForNewUsers = true;
-    options.Lockout.MaxFailedAccessAttempts = 5;
-    options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
-});
-
-// A fixed-window limiter per client address on the sign-in endpoint. It is the primary defense against online
-// guessing, because lockout alone lets a caller deny service to a known username by failing on purpose. Partitioned
-// by address so one attacker cannot exhaust another caller's budget. The queue is zero: a refused request is 429 now,
-// not queued behind a window that may never free. ADR-0047.
-builder.Services.AddRateLimiter(options =>
-{
-    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy(LoginRateLimiter.PolicyName, context =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-            _ => new FixedWindowRateLimiterOptions
-            {
-                PermitLimit = 10,
-                Window = TimeSpan.FromMinutes(1),
-                QueueLimit = 0,
-            }));
-});
+// The console sign-in: the Identity user store, its policy, and the limiter. The registration is a block of its own so
+// this file stays the wiring a reader can scan; the reasons live where the types are. ADR-0003, ADR-0047, ADR-0048.
+builder.AddConsoleSignIn();
 
 builder.Services.AddSingleton(TimeProvider.System);
 

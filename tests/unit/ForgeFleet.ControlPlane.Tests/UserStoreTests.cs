@@ -9,6 +9,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// username is unique, and the bootstrap seed never rotates a password. Those are the properties sign-in depends on.
 /// ADR-0003, ADR-0047.
 /// </summary>
+[Collection(ConsoleAuthCollection.Name)]
 public sealed class UserStoreTests(PostgresFixture fixture) : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
     private long _projectId;

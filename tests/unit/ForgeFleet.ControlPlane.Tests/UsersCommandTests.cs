@@ -11,6 +11,7 @@ namespace ForgeFleet.ControlPlane.Tests;
 /// The tests in one class run sequentially, but a reset in one test must not land between another test's command and
 /// its assertion, so each test seeds what it needs and the class resets once, up front.
 /// </remarks>
+[Collection(ConsoleAuthCollection.Name)]
 public sealed class UsersCommandTests(PostgresFixture fixture) : IClassFixture<PostgresFixture>, IAsyncLifetime
 {
     public async Task InitializeAsync() => await fixture.ResetAsync();
