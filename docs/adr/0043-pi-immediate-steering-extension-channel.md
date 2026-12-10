@@ -5,7 +5,7 @@
 | **Status**         | Accepted (PoC, adapter-level); deployment evidence pending |
 | **Date**           | 2026-12-10                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | **Spec**           | [§16.3 Steering modes](../../SPEC.md#163-steering-modes) · [§16.7 Supervisor and runtime adapter](../../SPEC.md#167-agent-supervisor-and-runtime-adapter-net) · [§27 Contract status](../../SPEC.md#27-contract-status)                                                                                                                                                                                                                                                                                                                               |
-| **Related**        | [ADR-0041](0041-pi-rpc-runtime-adapter.md) the Pi RPC adapter · [ADR-0008](0008-attempt-scoped-llm-tokens.md) attempt-scoped credentials · [issue #110](https://github.com/forge-fleet/forge-fleet/issues/110) · [issue #94](https://github.com/forge-fleet/forge-fleet/issues/94)                                                                                                                                                                                                                                                                    |
+| **Related**        | [ADR-0041](0041-pi-rpc-runtime-adapter.md) the Pi RPC adapter · [ADR-0008](0008-attempt-scoped-llm-tokens.md) attempt-scoped credentials · [issue #110](https://github.com/forge-fleet/forge-fleet/issues/110) · [issue #117](https://github.com/forge-fleet/forge-fleet/issues/117) deployment evidence · [issue #94](https://github.com/forge-fleet/forge-fleet/issues/94)                                                                                                                                                                                                                                                                    |
 | **Verification**   | [PiRpcAgentRuntimeTests](../../tests/unit/ForgeFleet.Supervisor.Tests/PiRpcAgentRuntimeTests.cs) · [SteerKeyTests](../../tests/unit/ForgeFleet.Contracts.Tests/SteerKeyTests.cs) · [SupervisorRuntimeOptionsTests](../../tests/unit/ForgeFleet.Supervisor.Tests/SupervisorRuntimeOptionsTests.cs) · [verify-agent-image.sh](../../scripts/m0/verify-agent-image.sh) · [FakeSteerExtension](../../tests/unit/ForgeFleet.Supervisor.Tests/FakeSteerExtension.cs) |
 
 ## Context
@@ -121,10 +121,11 @@ port 80 or 443. The extension is loaded with `-e` rather than discovered from a 
   by the agent, beside the existing `pi --version` assertion.
 - The Control Plane's lease response gains a credential-shaped field. It is not stored in a row, is redacted from
   record rendering, and is re-minted on every claim.
-- A real-provider mid-turn steer is still not demonstrated, so issue #110 stays open until that deployment evidence
-  exists. The tests drive a loopback extension stub and a scripted Pi, proving the HTTP path, extension key refusal,
-  capability change, no-stdin rule, and no-fallback rule. The nightly
-  real-Pi smoke remains the place to prove a provider-side turn while a tool is executing.
+- A real-provider mid-turn steer is still not demonstrated, so [issue #117](https://github.com/forge-fleet/forge-fleet/issues/117)
+  tracks the Kubernetes deployment evidence; issue #110 closes with the adapter and image work. The tests drive a
+  loopback extension stub and a scripted Pi, proving the HTTP path, extension key refusal, capability change,
+  no-stdin rule, and no-fallback rule. The nightly real-Pi smoke remains the place to prove a provider-side turn
+  while a tool is executing.
 
 ## Verification
 
