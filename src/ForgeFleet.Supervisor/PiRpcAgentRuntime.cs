@@ -327,16 +327,25 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         string sessionId,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        // A live session and a finished session expose the same channel. The channel is bounded and completed by
-        // cleanup, so a consumer that subscribes after an exit still drains the buffered tail instead of seeing an
-        // empty stream that is indistinguishable from an unknown id. SPEC §16.7.
-        var reader = _registry.FindEventReader(sessionId);
-        if (reader is null)
+        // A live session exposes its bounded relay; a finished one exposes only its copied tail. The distinction
+        // matters because a finished session must not keep the whole relay alive for a late subscriber. SPEC §16.7.
+        var events = _registry.FindEvents(sessionId);
+        if (events is null)
         {
             yield break;
         }
 
-        await foreach (var runtimeEvent in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        if (events.Live is { } reader)
+        {
+            await foreach (var runtimeEvent in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return runtimeEvent;
+            }
+
+            yield break;
+        }
+
+        foreach (var runtimeEvent in events.Retained ?? [])
         {
             yield return runtimeEvent;
         }
@@ -351,8 +360,8 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             await _reaper.StopAsync(session, graceful: true, cancellationToken).ConfigureAwait(false);
 
             // Keep the completed session in the bounded finished history so a late status or event subscription
-            // still observes the id and its buffered event tail after an explicit stop.
-            _registry.RememberFinished(session.Id, session.CleanupTask, session.Events);
+            // still observes the id and its retained event tail after an explicit stop.
+            _registry.RememberFinished(session.Id, session.CleanupTask, session.SnapshotRetainedEvents());
         }
         else if (finished is not null)
         {

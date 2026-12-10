@@ -79,20 +79,22 @@ is not queued and is reported as a failure, because claiming otherwise would be 
 `GetStatusAsync` sends `get_state` and maps `isStreaming` to a running status; a missing boolean is reported as an
 unknown state rather than an idle run. Once the process has exited it reports `Finished` with `SessionKnown=true`, and
 an id the adapter never held reports `SessionKnown=false`, so a typo and a finished session are not the same answer.
-Pi records are relayed as `RuntimeEventSource.Agent`, never re-labelled as Supervisor observations. The relay is bounded:
-once 1024 records are buffered the oldest is dropped and the drop is counted and logged. The channel is kept for the
-bounded finished-session history too, so a consumer that subscribes after an explicit stop or an exit drains the same
-buffered tail instead of seeing an empty stream that is indistinguishable from an unknown id. No production consumer
+Pi records are relayed as `RuntimeEventSource.Agent`, never re-labelled as Supervisor observations. The live relay is
+bounded: once 1024 records are buffered the oldest is dropped and the drop is counted and logged. No production consumer
 reads the relay yet, so the alternative — unbounded buffering — would grow on the hot stream; wiring it into the durable
-event log is a separate change. Each record is also bounded: `MaxRecordBytes` defaults to 16 MiB, and a record over it
-is discarded through its LF with a warning rather than ending the session. Pi 1.8.0 truncates ordinary tool output to
-50 KB, but inline image blocks and extension payloads are not covered by that limit, so the bound is a memory guard an
-operator can raise, not a claim about Pi's protocol.
+event log is a separate change. When a session finishes, the relay channel is not retained. Instead, the history keeps a
+copied tail of at most 256 events, trimmed toward 2 Mi characters of payload with the newest event always kept. That lets a
+consumer that subscribes after an explicit stop or an exit drain something rather than an empty stream that is
+indistinguishable from an unknown id, without 64 finished sessions each pinning a 1024-record channel for the life of
+the process. Each record is also bounded: `MaxRecordBytes` defaults to 16 MiB, and a record over it is discarded through
+its LF with a warning rather than ending the session. Pi 1.8.0 truncates ordinary tool output to 50 KB, but inline image
+blocks and extension payloads are not covered by that limit, so the bound is a memory guard an operator can raise, not a
+claim about Pi's protocol.
 
 An exit is also a lifecycle event for the adapter: the session leaves the live table, the process handle is disposed
 after the pumps end, the token-bearing directory is removed, pending replies fail, and the event channel completes. A
-bounded history of finished ids lets a late status still say `Finished` rather than `unknown` and keeps the event tail
-reachable, while neither the table nor the process handles grow with each exit. A stdout pump that ends while the
+bounded history of finished ids lets a late status still say `Finished` rather than `unknown` and keeps the copied event
+tail reachable, while neither the table nor the process handles grow with each exit. A stdout pump that ends while the
 session is still live is treated the same way as an exit: the adapter kills the process tree, runs the same cleanup,
 and records a finished session, because a session whose only input stream is gone would otherwise look `Running` while
 every later command merely times out. `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then kills the tree. The
@@ -130,10 +132,13 @@ path can observe a half-attached session.
 
 A generic line reader is not correct for Pi's JSONL protocol: U+2028 and U+2029 are valid inside JSON strings and a
 record may arrive across reads. `PiRpcJsonLineReader` splits only on LF, strips an optional preceding CR, and reassembles
-records across arbitrary reads. A malformed record ends the session rather than being ignored as a partial command. A
-record over the configurable bound is discarded through its LF and the pump continues at the next record, so one large
-tool or image payload does not turn into a dead relay. The reader stops accumulating at the bound and discards the
-rest of that record.
+records across arbitrary reads. Framing is stateless — the reader has already consumed a record through its LF before
+the parser sees it — so a malformed record is logged, counted, and dropped while the pump continues with the next one.
+Only a dead stream (EOF, read error, or cancellation) ends the session; a response lost to a dropped record already
+times out with the honest indeterminate result, so killing the process tree adds no diagnostic value. A record over the
+configurable bound is handled the same way: discarded through its LF, then the pump continues. One large tool or image
+payload therefore does not turn into a dead relay. The reader stops accumulating at the bound and discards the rest of
+that record.
 
 `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then calls `Process.Kill(entireProcessTree: true)` if the
 process is still alive. The post-kill wait has its own ceiling, and a kill that does not take logs the pid so an
@@ -186,14 +191,15 @@ Pi writes only when stdin close was enough, with a grace long enough not to depe
 - `Stop_RemovesTheTokenBearingDirectory_AndKillsTheProcessTree` reads the grandchild pid and polls until it disappears;
   `Stop_ClosesStdinAndLetsPiExitGracefullyBeforeKillingIt` observes Pi's graceful marker.
 - `GetStatus_ReportsFinishedInsteadOfThrowing_AfterPiExits`, `GetStatus_DistinguishesAnUnknownSessionFromAFinishedOne`,
-  `Events_AreRelayedAsAgentSourcedPiEvents`, `Events_AfterTheSessionExits_ReturnTheBufferedTail`, and
-  `Events_AfterAnExplicitStop_ReturnTheBufferedTail` cover the status and event paths.
-- `AProtocolFailure_EndsTheSessionAsFinished_AndKillsTheProcessTree` emits a malformed record mid-session and observes
-  the adapter reap it rather than leaving a live-looking session; `ARecordOverTheConfiguredBound_IsDropped_AndTheSessionStaysLive`
+  `Events_AreRelayedAsAgentSourcedPiEvents`, `Events_AfterAnExplicitStop_KeepOnlyTheBoundedRetainedTail`,
+  `Events_AfterAnExplicitStop_ReturnTheBufferedTail`, and `Events_AfterTheSessionExits_ReturnTheBufferedTail` cover the
+  status and event paths, including the 256-event retention cap.
+- `AMalformedRecord_IsDropped_AndTheSessionStaysLive` emits a malformed record mid-session, observes the pending command
+  time out honestly, and then proves the process tree and status are still live; `ARecordOverTheConfiguredBound_IsDropped_AndTheSessionStaysLive`
   proves one oversized record is dropped and the next command still succeeds.
-- `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, CRLF stripping, and an oversized record
-  that is skipped before the next record is read; `SupervisorRuntimeOptionsTests` covers the section, the defaults,
-  and the unknown-adapter refusal.
+- `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, CRLF stripping, an oversized record that
+  is skipped before the next record is read, and an unterminated oversized record discarded to end of stream;
+  `SupervisorRuntimeOptionsTests` covers the section, the defaults, and the unknown-adapter refusal.
 - The opt-in `RealPi_CompletesAPromptThroughTheGateway_WhenTheOptInIsSet` is skipped unless `FORGEFLEET_REAL_PI=1` and
   the Gateway endpoint, model, and attempt token are supplied. A local run on 2026-12-10 with Pi 1.8.0 and
   `scripts/ci/stub-openai-gateway.py` passed in 299 ms; the strict stub observed `POST /v1/chat/completions` with the

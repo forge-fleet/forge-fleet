@@ -18,7 +18,22 @@ internal sealed class PiSession(string id, string agentDirectory)
     /// </summary>
     public const int MaxBufferedEvents = 1024;
 
+    /// <summary>
+    /// A finished session is retained for a late event subscription, so it keeps only a small copied tail instead of
+    /// the relay channel. The cap is deliberately smaller than <see cref="MaxBufferedEvents"/>: 64 finished sessions
+    /// multiply whatever each one keeps, and the durable event log has no consumer here yet.
+    /// </summary>
+    public const int MaxRetainedEvents = 256;
+
+    /// <summary>
+    /// The retained tail is also bounded by payload size. A single event is always kept even when it exceeds this
+    /// bound, so the newest completion record cannot disappear from a late subscriber's stream.
+    /// </summary>
+    public const int MaxRetainedEventChars = 2 * 1024 * 1024;
+
     private readonly Lock _cleanupGate = new();
+    private readonly Lock _tailGate = new();
+    private readonly Queue<RuntimeEvent> _tail = new();
     private Task _stdoutPump = Task.CompletedTask;
     private Task _stderrPump = Task.CompletedTask;
     private Task? _cleanup;
@@ -26,6 +41,8 @@ internal sealed class PiSession(string id, string agentDirectory)
     private int _finished;
     private int _exitHandled;
     private int _droppedEvents;
+    private int _malformedRecords;
+    private int _tailChars;
 
     public string Id { get; } = id;
 
@@ -62,6 +79,32 @@ internal sealed class PiSession(string id, string agentDirectory)
     public bool TryBeginExit() => Interlocked.Exchange(ref _exitHandled, 1) == 0;
 
     public int RecordDroppedEvent() => Interlocked.Increment(ref _droppedEvents);
+
+    public int RecordMalformedRecord() => Interlocked.Increment(ref _malformedRecords);
+
+    public void RecordRetainedEvent(RuntimeEvent runtimeEvent)
+    {
+        lock (_tailGate)
+        {
+            _tail.Enqueue(runtimeEvent);
+            _tailChars += runtimeEvent.Payload?.Length ?? 0;
+
+            while (_tail.Count > MaxRetainedEvents
+                   || (_tail.Count > 1 && _tailChars > MaxRetainedEventChars))
+            {
+                var dropped = _tail.Dequeue();
+                _tailChars -= dropped.Payload?.Length ?? 0;
+            }
+        }
+    }
+
+    public IReadOnlyList<RuntimeEvent> SnapshotRetainedEvents()
+    {
+        lock (_tailGate)
+        {
+            return _tail.ToArray();
+        }
+    }
 
     public void FailPending(string detail)
     {

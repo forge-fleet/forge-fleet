@@ -4,7 +4,14 @@ using ForgeFleet.Contracts.Runtime;
 namespace ForgeFleet.Supervisor;
 
 /// <summary>A completed session kept only long enough for a late status, stop, or event subscription to observe it.</summary>
-internal sealed record FinishedPiSession(Task Cleanup, Channel<RuntimeEvent> Events);
+internal sealed record FinishedPiSession(Task Cleanup, IReadOnlyList<RuntimeEvent> Events);
+
+/// <summary>
+/// The event source for one id: a live session's channel or the copied tail retained after the session finished.
+/// </summary>
+internal sealed record PiEventSubscription(
+    ChannelReader<RuntimeEvent>? Live,
+    IReadOnlyList<RuntimeEvent>? Retained);
 
 /// <summary>
 /// Owns the live-session and finished-session tables. The two tables are updated under one lock so a session cannot be
@@ -37,17 +44,17 @@ internal sealed class PiSessionRegistry
         }
     }
 
-    public ChannelReader<RuntimeEvent>? FindEventReader(string sessionId)
+    public PiEventSubscription? FindEvents(string sessionId)
     {
         lock (_gate)
         {
             if (_sessions.TryGetValue(sessionId, out var session))
             {
-                return session.Events.Reader;
+                return new PiEventSubscription(session.Events.Reader, Retained: null);
             }
 
             return _finishedSessions.TryGetValue(sessionId, out var finished)
-                ? finished.Events.Reader
+                ? new PiEventSubscription(Live: null, finished.Events)
                 : null;
         }
     }
@@ -87,12 +94,12 @@ internal sealed class PiSessionRegistry
             }
 
             _sessions.Remove(session.Id);
-            RememberFinishedLocked(session.Id, cleanup, session.Events);
+            RememberFinishedLocked(session.Id, cleanup, session.SnapshotRetainedEvents());
             return true;
         }
     }
 
-    public void RememberFinished(string sessionId, Task cleanup, Channel<RuntimeEvent> events)
+    public void RememberFinished(string sessionId, Task cleanup, IReadOnlyList<RuntimeEvent> events)
     {
         lock (_gate)
         {
@@ -100,7 +107,7 @@ internal sealed class PiSessionRegistry
         }
     }
 
-    private void RememberFinishedLocked(string sessionId, Task cleanup, Channel<RuntimeEvent> events)
+    private void RememberFinishedLocked(string sessionId, Task cleanup, IReadOnlyList<RuntimeEvent> events)
     {
         _finishedSessions[sessionId] = new FinishedPiSession(cleanup, events);
         while (_finishedSessions.Count > MaxFinishedSessions)

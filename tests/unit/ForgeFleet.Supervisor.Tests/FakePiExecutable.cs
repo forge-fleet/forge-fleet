@@ -24,7 +24,8 @@ internal sealed class FakePiExecutable : IDisposable
         bool wrongGetStateId = false,
         bool getStateWithoutState = false,
         bool malformedOnSteer = false,
-        bool oversizedOnSteer = false)
+        bool oversizedOnSteer = false,
+        int eventBurstOnPrompt = 0)
     {
         _root = Path.Combine(Path.GetTempPath(), $"forge-fleet-fake-pi-{Guid.NewGuid():N}");
         _observationDirectory = Path.Combine(_root, "observation");
@@ -84,6 +85,11 @@ internal sealed class FakePiExecutable : IDisposable
                 prompt)
                   respond '{"disposition":"started"}'
                   printf '{"type":"agent_start"}\n'
+                  i=0
+                  while [ "$i" -lt "{{eventBurstOnPrompt}}" ]; do
+                    printf '{"type":"agent_start"}\n'
+                    i=$((i + 1))
+                  done
                   ;;
                 steer)
                   if [ "{{(malformedOnSteer ? "1" : "0")}}" = "1" ]; then
