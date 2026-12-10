@@ -1,0 +1,69 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ApiError, createHttpApi } from '../api';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('createHttpApi', () => {
+  it('uses the documented project, run, event, command, and permission endpoints', async () => {
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({}),
+    );
+    const api = createHttpApi('operator-token', 7, fetchImpl as typeof fetch);
+
+    await api.listTasks();
+    await api.getTask(3);
+    await api.listRuns(3);
+    await api.listEvents(10);
+    await api.listCommands(10);
+    await api.getCommandPermissions(10);
+    await api.submitCommand(10, { type: 'Kill', expectedRunVersion: 5 });
+
+    expect(fetchImpl.mock.calls.map(([input]) => String(input))).toEqual([
+      '/v1/projects/7/tasks?max=50',
+      '/v1/tasks/3',
+      '/v1/agent-runs?taskId=3&max=50',
+      '/v1/agent-runs/10/events?max=200',
+      '/v1/agent-runs/10/commands?max=200',
+      '/v1/agent-runs/10/command-permissions',
+      '/v1/agent-runs/10/commands',
+    ]);
+
+    const submitInit = fetchImpl.mock.calls[6]![1]!;
+    const headers = new Headers(submitInit.headers);
+    expect(headers.get('Authorization')).toBe('Bearer operator-token');
+    expect(headers.get('Idempotency-Key')).toBeTruthy();
+    expect(submitInit.method).toBe('POST');
+  });
+
+  it('keeps a 403 capability refusal as data for the surface', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(
+        {
+          title: 'Capability required',
+          detail: "This request requires the 'kill' capability.",
+          reason: 'CapabilityRequired',
+          capability: 'kill',
+        },
+        403,
+      ),
+    );
+    const api = createHttpApi('operator-token', 7, fetchImpl as typeof fetch);
+
+    await expect(
+      api.submitCommand(10, { type: 'Kill', expectedRunVersion: 5 }),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        status: 403,
+        problem: expect.objectContaining({ capability: 'kill' }),
+      }),
+    );
+    await expect(
+      api.submitCommand(10, { type: 'Kill', expectedRunVersion: 5 }),
+    ).rejects.toBeInstanceOf(ApiError);
+  });
+});
