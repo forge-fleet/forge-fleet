@@ -125,18 +125,21 @@ dev-stack-reset:
 # connection string the Control Plane host reads, so the command and the host agree on the users it sees.
 DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefleet;Password=forgefleet
 DEV_ENV := env DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
-DEV_USERS := $(DEV_ENV) dotnet run --project src/ForgeFleet.ControlPlane --no-build -- users
+# --no-launch-profile: the command needs no launch profile, and `dotnet run` otherwise prints "Using launch settings
+# from …" before the table.
+DEV_USERS := $(DEV_ENV) dotnet run --project src/ForgeFleet.ControlPlane --no-build --no-launch-profile -- users
 
+# @-prefixed lines keep make from echoing the long command line; only the command's output is worth reading.
 users-list:
-	$(DEV_USERS) list
+	@$(DEV_USERS) list
 
 users-create:
 	@test -n "$(USERNAME)" || (echo 'Usage: make users-create USERNAME=<name> [PASSWORD=<pw>] [CAPABILITIES="steer tasks"]'; exit 1)
-	$(DEV_USERS) create --username $(USERNAME) $(if $(PASSWORD),--password $(PASSWORD),) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
+	@$(DEV_USERS) create --username $(USERNAME) $(if $(PASSWORD),--password $(PASSWORD),) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
 
 users-delete:
 	@test -n "$(USERNAME)" || (echo 'Usage: make users-delete USERNAME=<name>'; exit 1)
-	$(DEV_USERS) delete --username $(USERNAME)
+	@$(DEV_USERS) delete --username $(USERNAME)
 
 # Parse every agent and skill frontmatter block. The same command runs in ci.yml before restore:
 # an unquoted `: ` in a description is a YAML error that otherwise only shows up as a skill that

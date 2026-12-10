@@ -160,7 +160,7 @@ control_plane_cli() {
     "ASPNETCORE_ENVIRONMENT=Development" \
     "ConnectionStrings__ControlPlane=$POSTGRES_CONNECTION" \
     "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning" \
-    dotnet run --project "$REPO_ROOT/src/ForgeFleet.ControlPlane" --no-build -- "$@"
+    dotnet run --project "$REPO_ROOT/src/ForgeFleet.ControlPlane" --no-build --no-launch-profile -- "$@"
 }
 
 # The password the stack generated for its operator, so `up` can print it once. Kept in .dev/ like the other generated
