@@ -7,14 +7,5 @@ namespace ForgeFleet.Supervisor;
 /// fenced start report; the message says which precondition failed. A failed start leaves no process and no
 /// token-bearing agent directory behind. SPEC §16.7, LLM-01.
 /// </summary>
-public sealed class PiRpcStartException : InvalidOperationException
-{
-    public PiRpcStartException(string errorCode, string message, Exception? innerException = null)
-        : base(message, innerException)
-    {
-        ErrorCode = errorCode;
-    }
-
-    /// <summary>Always <see cref="RuntimeErrorCodes.AdapterUnavailable"/> today; kept explicit so a caller can branch.</summary>
-    public string ErrorCode { get; }
-}
+public sealed class PiRpcStartException(string errorCode, string message, Exception? innerException = null)
+    : AgentRuntimeStartException(errorCode, message, innerException);

@@ -162,6 +162,27 @@ public sealed class AgentSupervisorTests
     }
 
     [Fact]
+    public async Task RequestStatus_ForASessionTheAdapterNoLongerKnows_IsRefusedRatherThanApplied()
+    {
+        var (supervisor, runtime) = Create();
+        await supervisor.StartAsync(Assignment(), CancellationToken.None);
+        runtime.ExpireSession("fake-session-1");
+
+        var status = new RuntimeCommand
+        {
+            CommandId = 5,
+            RunId = 1,
+            Type = AgentCommandType.RequestStatus,
+            Mode = DeliveryMode.Enqueue,
+        };
+
+        var application = await supervisor.DispatchAsync(1, status, CancellationToken.None);
+
+        Assert.Equal(CommandApplicationOutcome.Refused, application.Outcome);
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, application.ErrorCode);
+    }
+
+    [Fact]
     public async Task RequestStatus_IsApplied_BecauseTheAdapterAnswered()
     {
         var (supervisor, _) = Create();

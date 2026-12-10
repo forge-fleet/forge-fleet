@@ -1,10 +1,10 @@
 namespace ForgeFleet.Contracts.Runtime;
 
 /// <summary>
-/// The adapter boundary between the platform and a coding engine. Copilot CLI remains
-/// the engine; the Supervisor is a small process that owns this interface. The SDK is
-/// appropriate only where a PoC confirms the semantics, so every optional capability is
-/// advertised rather than assumed. SPEC §16.7.
+/// The adapter boundary between the platform and a coding engine. Pi RPC is the first shipped implementation and
+/// Copilot CLI remains a supported engine; the Supervisor is a small process that owns this interface. The SDK is
+/// appropriate only where a PoC confirms the semantics, so every optional capability is advertised rather than
+/// assumed. SPEC §16.7.
 /// </summary>
 /// <remarks>
 /// Signatures mirror the conceptual interface in the specification. Checkpointing and
