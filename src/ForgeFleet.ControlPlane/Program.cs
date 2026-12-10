@@ -182,6 +182,26 @@ builder.Services.AddScoped<ICommandDeliveryStore, PostgresCommandDeliveryStore>(
 // in-process buffer. The writers in this service append to it in their own transaction. ADR-0011, ADR-0023.
 builder.Services.AddScoped<IAgentEventStore, PostgresAgentEventStore>();
 
+// The event log would otherwise grow without bound. The sweep is policy-driven, bounded per pass, and
+// safe with two instances because it locks candidate rows with SKIP LOCKED. SPEC §19, ADR-0042.
+builder.Services
+    .AddOptions<EventRetentionOptions>()
+    .Bind(builder.Configuration.GetSection(EventRetentionOptions.SectionName))
+    .Validate(
+        options => options.Window > TimeSpan.Zero && options.Interval > TimeSpan.Zero && options.MaxEventsPerPass > 0,
+        "ControlPlane:EventRetention needs a positive Window, Interval, and MaxEventsPerPass, or a sweep could delete nothing or never stop.")
+    .Validate(
+        options => options.ExemptEventTypes is { } exempt
+            && exempt.All(type => !string.IsNullOrWhiteSpace(type)),
+        "ControlPlane:EventRetention:ExemptEventTypes cannot be null or contain a blank event name.")
+    .ValidateOnStart();
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<EventRetentionOptions>>().Value);
+builder.Services.AddScoped<IEventRetentionStore, PostgresEventRetentionStore>();
+if (builder.Configuration.GetValue($"{EventRetentionOptions.SectionName}:Enabled", true))
+{
+    builder.Services.AddHostedService<EventRetentionService>();
+}
+
 // The deadline reconciler: enforces every run's absolute deadline, drives a stopped run to Finished,
 // and records its cleanup. It is the background pass SPEC §3 ("every attempt has a bounded lifetime")
 // needs, without which a run that reaches Terminating sits there forever. SPEC §11.2, §16.5, ADR-0027.

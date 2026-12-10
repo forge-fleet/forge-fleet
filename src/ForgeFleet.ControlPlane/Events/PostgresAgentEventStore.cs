@@ -21,12 +21,16 @@ public sealed class PostgresAgentEventStore(ControlPlaneDbContext db) : IAgentEv
 
         // An unknown run is a 404, not an empty page: a caller must be able to tell "no such run"
         // from "this run has nothing yet". The project predicate is part of the check, so another
-        // project's run is a 404 too rather than a 403 that would confirm it exists. SPEC §12.3, ADR-0030.
-        var exists = await db.AgentRuns
+        // project's run is a 404 too rather than a 403 that would confirm it exists. The row also
+        // carries the retention marker, so an empty page can say the history expired rather than
+        // implying nothing ever happened. SPEC §12.3, ADR-0030, ADR-0042.
+        var run = await db.AgentRuns
             .AsNoTracking()
-            .AnyAsync(r => r.RunId == runId && r.ProjectId == projectId, cancellationToken);
+            .Where(r => r.RunId == runId && r.ProjectId == projectId)
+            .Select(r => new { r.EventHistoryPrunedThroughSequence })
+            .SingleOrDefaultAsync(cancellationToken);
 
-        if (!exists)
+        if (run is null)
         {
             return null;
         }
@@ -51,6 +55,10 @@ public sealed class PostgresAgentEventStore(ControlPlaneDbContext db) : IAgentEv
         // the boundary. An empty page leaves the caller's cursor where it was.
         var nextSequence = events.Count > 0 ? events[^1].Sequence : afterSequence;
 
-        return new AgentEventPage(events, nextSequence, hasMore);
+        return new AgentEventPage(
+            events,
+            nextSequence,
+            hasMore,
+            run.EventHistoryPrunedThroughSequence is not null);
     }
 }

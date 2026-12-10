@@ -5,7 +5,7 @@
 | **Status**       | Accepted (PoC)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | **Date**         | 2026-12-07                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **Spec**         | [§16.11 Events and observability](../../SPEC.md#1611-events-and-observability) · [§19.2 Observability and operations](../../SPEC.md#192-observability-and-operations)                                                                                                                                                                                                                                                                                                                                |
-| **Related**      | [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease expiry writes `EndedAt = ExpiresAt` · [ADR-0023](0023-durable-agent-event-log.md) the event log · [ADR-0031](0031-capabilities-as-authorization-policies.md) capabilities are policies · [ADR-0033](0033-worker-list-is-a-platform-wide-read.md) the sibling platform-wide read · [#54](https://github.com/forge-fleet/forge-fleet/issues/54) event retention |
+| **Related**      | [ADR-0011](0011-stateless-services-and-grant-persistence.md) stateless services · [ADR-0021](0021-lease-lifecycle-and-expiry.md) lease expiry writes `EndedAt = ExpiresAt` · [ADR-0023](0023-durable-agent-event-log.md) the event log · [ADR-0031](0031-capabilities-as-authorization-policies.md) capabilities are policies · [ADR-0033](0033-worker-list-is-a-platform-wide-read.md) the sibling platform-wide read · [ADR-0042](0042-event-retention-by-run-age.md) event retention |
 | **Verification** | [MetricsEndpointTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/MetricsEndpointTests.cs) · [ObservabilityActivityTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityActivityTests.cs) · [ObservabilityEndpointTracingTests](../../tests/unit/ForgeFleet.ControlPlane.Tests/ObservabilityEndpointTracingTests.cs) · [CleanupAndLeaseTelemetryTests](../../tests/unit/ForgeFleet.Contracts.Tests/CleanupAndLeaseTelemetryTests.cs)                                               |
 
 ## Context
@@ -31,7 +31,7 @@ each family on every `GET /metrics` from `commands`, `command_deliveries`, `agen
 `agent_events`, using one statement per family — `GROUP BY` or `COUNT(*) FILTER` — so no family issues a query per bucket and
 none materializes a result set. The predicates that filter to a small subset are covered by the partial
 indexes the migrations declare; the two grouping families use a composite `(State, CleanupStatus)`, and the
-`events_recorded` row count is O(rows) until event retention bounds `agent_events` (#54) — a cost
+`events_recorded` row count remains O(rows) now that event retention bounds `agent_events` ([ADR-0042](0042-event-retention-by-run-age.md)) — a cost
 [docs/observability.md](../observability.md) states rather than implies away.
 Nothing is incremented in-process, so a restart, a second instance, or a rolled-back transaction changes
 nothing about the next scrape — and
@@ -120,7 +120,7 @@ tracing off for a value that looks configured.
 ## Consequences
 
 - The event count is a **gauge** named `events_recorded`, not a `_total` counter, because retention
-  [#54](https://github.com/forge-fleet/forge-fleet/issues/54) may delete rows and a monotonic type would make
+  ([ADR-0042](0042-event-retention-by-run-age.md)) may delete rows and a monotonic type would make
   every rate wrong. The same reasoning keeps it from being a windowed metric.
 - Queue age is reported (`now − min(CreatedAt)` over `Pending` runs); it needs no new column because
   `CreatedAt` already records when a run was enqueued.

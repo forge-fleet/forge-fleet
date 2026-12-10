@@ -177,6 +177,74 @@ public sealed class AgentEventEndpointTests(PostgresFixture fixture)
         Assert.Empty(page!["events"]!.AsArray());
         Assert.False(page["hasMore"]!.GetValue<bool>());
         Assert.Equal(0, page["nextSequence"]!.GetValue<long>());
+
+        // Nothing was pruned, so the empty page is "nothing happened", not "history expired". ADR-0042.
+        Assert.False(page["historyExpired"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task APartlyExpiredHistory_KeepsSurvivorSequences_AndPagesOverThem()
+    {
+        var runId = await CreateRunAsync();
+        await SendSteerAsync(runId);
+        await SendSteerAsync(runId);
+
+        await MarkFinishedAndPruneAsync(runId, maxEvents: 1);
+
+        var page = await (await GetAsync(runId)).Content.ReadFromJsonAsync<JsonObject>();
+        var events = page!["events"]!.AsArray();
+
+        // Sequence 1 was deleted; the survivors keep their original numbers, so a gap is visible rather
+        // than renumbered away. ADR-0023, ADR-0042.
+        Assert.Equal([2L, 3L], events.Select(e => e!["sequence"]!.GetValue<long>()));
+        Assert.True(page["historyExpired"]!.GetValue<bool>());
+        Assert.Equal(3, page["nextSequence"]!.GetValue<long>());
+
+        var rest = await (await GetAsync(runId, "?after=2")).Content.ReadFromJsonAsync<JsonObject>();
+        var survivor = Assert.Single(rest!["events"]!.AsArray());
+        Assert.Equal(3, survivor!["sequence"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task AnAgedOutHistory_Is200WithHistoryExpired_RatherThanAnEmptyListThatReadsAsNothingHappened()
+    {
+        var runId = await CreateRunAsync();
+
+        await MarkFinishedAndPruneAsync(runId, maxEvents: 1000);
+
+        var response = await GetAsync(runId);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var page = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Empty(page!["events"]!.AsArray());
+        Assert.False(page["hasMore"]!.GetValue<bool>());
+        Assert.True(page["historyExpired"]!.GetValue<bool>());
+    }
+
+    /// <summary>
+    /// Makes the run look long finished and runs one real retention pass over it, so the endpoint sees
+    /// the same marker and deleted rows a production sweep leaves. ADR-0042.
+    /// </summary>
+    private async Task MarkFinishedAndPruneAsync(long runId, int maxEvents)
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var run = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+            run.State = Contracts.Lifecycle.AgentRunState.Finished;
+            run.FinishedAt = DateTimeOffset.UtcNow.AddDays(-40);
+            await db.SaveChangesAsync();
+        }
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IEventRetentionStore>();
+            await store.PruneExpiredAsync(
+                DateTimeOffset.UtcNow.AddDays(-30),
+                [AgentEventNames.CredentialRevoked],
+                maxEvents,
+                CancellationToken.None);
+        }
     }
 
     [Fact]
