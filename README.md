@@ -288,6 +288,8 @@ of these are required — there is no default endpoint or model:
 | `PI_API_KEY`                          | Provider key. Required only when generating.                                       |
 | `PI_BASE_URL`                         | OpenAI-compatible base URL. Required only when generating.                         |
 | `PI_MODEL`                            | Model id. Required only when generating.                                           |
+| `PI_CONTEXT_WINDOW`                   | Context window in tokens. Optional; unset leaves Pi's default of 128000.            |
+| `PI_MAX_OUTPUT_TOKENS`                | Maximum output tokens. Optional; unset leaves Pi's default of 16384.               |
 | `PI_PROVIDER_ID`                      | Provider id written into the generated `models.json`. Defaults to `forge-fleet`.   |
 | `PI_CODING_AGENT_DIR`                 | Use this config directory instead of generating one.                               |
 | `REPOSITORY_URL`, `REPOSITORY_BRANCH` | Clone into the workspace on first start; a second start reuses it.                 |
@@ -306,6 +308,29 @@ docker run --rm -it --network host \
 A generated `models.json` and `settings.json` live in a `0700` directory as `0600` files, the provider
 key is removed from the environment before Pi starts, and the directory is deleted when the process
 exits. Both `pi`'s own flags and the container arguments pass through: `docker run … agent-pi pi --print "…"`.
+
+The generated model entry declares no context window, so Pi's own defaults apply — **128000 tokens of
+context and 16384 output tokens**. Those are safe for a model with a 128k window and wrong for one
+with more: a larger window is never autodetected, because neither the Gateway nor an
+OpenAI-compatible endpoint returns one in a discovery call Pi could read. Declare it when the served
+model is bigger:
+
+```bash
+docker run --rm -it --network host \
+  -e PI_API_KEY=ollama \
+  -e PI_BASE_URL=http://localhost:11434/v1 \
+  -e PI_MODEL=deepseek-v4.1-flash:cloud \
+  -e PI_CONTEXT_WINDOW=262144 \
+  -e PI_MAX_OUTPUT_TOKENS=32768 \
+  -v "$PWD":/workspace \
+  agent-pi
+```
+
+Set `PI_CONTEXT_WINDOW` to what the model actually accepts (`ollama show <model>` reports it), never
+above it: an over-declared window turns graceful compaction into a provider "context length exceeded"
+error. It is a model capability, not a budget grant — the Gateway still caps an attempt's total input
+at `LlmGateway:InputTokenLimitPerAttempt` (500000 by default), so one 262144-token request spends over
+half of it. Both variables are validated as positive integers and a malformed value refuses to start.
 
 Published builds are `ghcr.io/forge-fleet/forge-fleet/agent-pi[-dotnet|-java][:<sha>|:latest]`, from
 `main` only, and only the images a merge actually affects are rebuilt.
