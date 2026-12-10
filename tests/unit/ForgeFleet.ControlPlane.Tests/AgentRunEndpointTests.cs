@@ -401,6 +401,24 @@ public sealed class AgentRunEndpointTests(PostgresFixture fixture)
     }
 
     [Fact]
+    public async Task Create_UnknownFutureRevision_Is404_AndWritesNoRun()
+    {
+        var response = await PostAsync(
+            Body(requirementsRevision: _requirementsRevision + 1),
+            $"key-{Guid.NewGuid():n}");
+
+        // A future revision never existed, so it is not superseded by a newer one: the task itself is
+        // found, but the revision it names is not. Reporting 409 would tell the caller to re-read a
+        // current revision that still would not be the one it asked for.
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.NotNull(problem);
+        Assert.Equal("RequirementsRevisionNotFound", problem["reason"]?.GetValue<string>());
+
+        await AssertNoRunWasWritten();
+    }
+
+    [Fact]
     public async Task Create_RevisionThatAlreadyHasARun_Is409_AndWritesNoSecondRun()
     {
         var first = await PostAsync(Body(), $"key-{Guid.NewGuid():n}");

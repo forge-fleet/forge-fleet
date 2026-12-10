@@ -273,11 +273,12 @@ to change that rule.
   are database-generated `bigint` identities: this repository assigns them and only ever compares
   them, and task intake is what mints a `TaskId`. `AttemptId` and `AgentId` stay `string` because
   they are **external identities** — the correlation key the LLM Gateway mints as its grant-ledger
-  key and an `AgentDefinition` CRD object name. `agent_runs.TaskId` stays text until it is migrated
-  to the minted key, which is a separate change. Do not convert an external id to an integer to
-  "speed up indexing": a `varchar(200)` and a `bigint` are indexed by the same B-tree, so the only
-  thing a conversion buys is a second mapping and a broken cross-service key. SPEC §10,
-  [ADR-0030](docs/adr/0030-project-binding-and-scoped-run-reads.md).
+  key and an `AgentDefinition` CRD object name. `agent_runs.TaskId` is the minted `bigint`, with a
+  composite foreign key to `(TaskId, RequirementsRevision)`, so a run is bound to the revision it
+  executes and snapshots that revision's instruction, repository URL, and branch. Do not convert an
+  external id to an integer to "speed up indexing": a `varchar(200)` and a `bigint` are indexed by the
+  same B-tree, so the only thing a conversion buys is a second mapping and a broken cross-service key.
+  SPEC §10, [ADR-0030](docs/adr/0030-project-binding-and-scoped-run-reads.md).
 
 - **State transitions** are a closed table (SPEC §11.2). `AgentRun.TryTransition` returns
   `false` rather than throwing, so a duplicate delivery is a no-op, not a crash. A `Task` follows
@@ -404,11 +405,11 @@ shows up as a schema drift, a missing index, or a caller that now depends on a c
   returns domain values — `AgentRun`, `Project`, `AgentEvent`, or a `Result` record that says what
   happened. It never returns `AgentRunRecord`, `CommandRecord`, or any other EF class. The row is
   private to the store; an endpoint or a handler that needs a field reads it from the domain value.
-- **Types are the schema contract.** Use `long` for a key this platform mints (`RunId`, `ProjectId`)
-  and `string` for an external identity (`AttemptId`, `AgentId`), with `TaskId` a minted key since
-  intake (`agent_runs.TaskId` is the one remaining text copy, pending its own migration); the migration, the EF
-  property, the domain value, and the DTO must all agree. A `string`-typed `long` at one boundary is
-  an untested conversion waiting to fail.
+- **Types are the schema contract.** Use `long` for a key this platform mints (`RunId`, `ProjectId`,
+  `TaskId`) and `string` for an external identity (`AttemptId`, `AgentId`); `agent_runs.TaskId` is the
+  minted key, bound with `RequirementsRevision` to the immutable revision the run executes. The
+  migration, the EF property, the domain value, and the DTO must all agree. A `string`-typed `long` at
+  one boundary is an untested conversion waiting to fail.
 - **Declare the keys and indexes the queries and rules need.** A child that cannot outlive its parent
   gets a foreign key; a concurrency rule gets the index that makes it a database guarantee (the
   filtered unique index on a live lease, the unique `(RunId, Sequence)` on events), and the index's

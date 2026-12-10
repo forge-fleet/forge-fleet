@@ -953,9 +953,16 @@ public sealed class PostgresAgentRunStore : IAgentRunStore
                 $"Task '{run.TaskId}' has no requirements revision. SPEC §11.1.");
         }
 
-        // The run executes the revision it named, never a silently newer one. A superseded revision is a
-        // conflict the caller must resolve by naming the current revision. SPEC §11.1, §11.4.
-        if (run.RequirementsRevision != currentRevision.RequirementsRevision)
+        // The run executes the revision it named, never a silently newer one. A request for a revision the
+        // task never had is not supersession — nothing exists to be superseded — so it is a 404, while a
+        // revision the task has moved past is the conflict the caller resolves by naming the current one.
+        // SPEC §11.1, §11.4, §12.3.
+        if (run.RequirementsRevision > currentRevision.RequirementsRevision)
+        {
+            return new CreateRunResult.Conflicted(CreateRunConflictReason.RequirementsRevisionNotFound);
+        }
+
+        if (run.RequirementsRevision < currentRevision.RequirementsRevision)
         {
             return new CreateRunResult.Conflicted(CreateRunConflictReason.RequirementsRevisionSuperseded);
         }

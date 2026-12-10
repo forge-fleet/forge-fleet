@@ -307,8 +307,9 @@ public static class AgentRunEndpoints
         TypedResults.Ok(AgentRunCreatedResponse.FromDomain(run));
 
     /// <summary>
-    /// <c>409</c> for a create that contradicts the run the attempt already has. §12.3 lists
-    /// <c>409</c> for a state conflict, and the <c>reason</c> extension is the stable code a client
+    /// <c>409</c> for a create that contradicts the run the attempt already has, and <c>404</c> for a
+    /// requirements revision the task never had. §12.3 lists <c>409</c> for a state conflict and <c>404</c>
+    /// for something the caller cannot find, and the <c>reason</c> extension is the stable code a client
     /// branches on rather than the prose. SPEC §12.3.
     /// </summary>
     private static IResult Conflict(CreateRunConflictReason reason) => reason switch
@@ -327,6 +328,11 @@ public static class AgentRunEndpoints
             title: "Requirements revision superseded",
             detail: "The task has a newer requirements revision. Create the run for the current revision rather than executing stale requirements. SPEC §11.1.",
             statusCode: StatusCodes.Status409Conflict,
+            extensions: Reason(CodeFor(reason))),
+        CreateRunConflictReason.RequirementsRevisionNotFound => Results.Problem(
+            title: "Requirements revision not found",
+            detail: "The task has no requirements revision with that number. Name a revision that exists on the task; a future revision is not a superseded one. SPEC §11.1.",
+            statusCode: StatusCodes.Status404NotFound,
             extensions: Reason(CodeFor(reason))),
         CreateRunConflictReason.TaskRevisionAlreadyHasRun => Results.Problem(
             title: "Task revision already has a run",
@@ -379,6 +385,7 @@ public static class AgentRunEndpoints
         CreateRunConflictReason.AttemptAlreadyHasRun => AgentRunErrorCode.AttemptAlreadyHasRun,
         CreateRunConflictReason.ReplayOfExpiredRun => AgentRunErrorCode.ReplayOfExpiredRun,
         CreateRunConflictReason.RequirementsRevisionSuperseded => AgentRunErrorCode.RequirementsRevisionSuperseded,
+        CreateRunConflictReason.RequirementsRevisionNotFound => AgentRunErrorCode.RequirementsRevisionNotFound,
         CreateRunConflictReason.TaskRevisionAlreadyHasRun => AgentRunErrorCode.TaskRevisionAlreadyHasRun,
         CreateRunConflictReason.TaskNotReady => AgentRunErrorCode.TaskNotReady,
         _ => throw new InvalidOperationException($"Unhandled conflict reason {reason}."),

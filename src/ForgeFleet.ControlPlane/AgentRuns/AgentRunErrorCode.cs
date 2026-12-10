@@ -17,6 +17,12 @@ public enum AgentRunErrorCode
     /// <summary>The task has a newer requirements revision than the run requested. SPEC §11.1.</summary>
     RequirementsRevisionSuperseded,
 
+    /// <summary>
+    /// The task has no requirements revision with the requested number. The revision is unknown rather than
+    /// superseded, so the create is <c>404</c>. SPEC §11.1, §12.3.
+    /// </summary>
+    RequirementsRevisionNotFound,
+
     /// <summary>The requested task revision already has a run. SPEC §11.1, §16.4.</summary>
     TaskRevisionAlreadyHasRun,
 
