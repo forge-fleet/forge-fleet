@@ -457,6 +457,24 @@ done
 
 # --- checks ----------------------------------------------------------------------------------
 
+echo "== no agent image contains the Supervisor or a .NET SDK"
+# The Supervisor is its own image ([ADR-0044](../../docs/adr/0044-supervisor-is-a-separate-image.md)). A binary here
+# would mean the two were re-coupled in a Dockerfile, which is the shape the ADR rejects: a same-container Supervisor.
+# The .NET SDK check is only meaningful where no flavour added one; `agent-pi-dotnet` carries the SDK because a .NET
+# project needs it, not because the platform's own process needed compiling.
+for image in "$image_pi" "$image_dotnet" "$image_java"; do
+    if docker run --rm --entrypoint sh "$image" -c 'test -e /opt/forge-fleet/supervisor' >/dev/null 2>&1; then
+        fail "${image##*/} carries the Supervisor binary"
+    else
+        pass "${image##*/} has no Supervisor binary"
+    fi
+done
+if docker run --rm --entrypoint sh "$image_pi" -c 'command -v dotnet' >/dev/null 2>&1; then
+    fail "the base image carries the .NET SDK"
+else
+    pass "the base image carries no .NET SDK"
+fi
+
 echo "== pinned Pi version ${pin} is the installed one"
 installed="$(docker run --rm --entrypoint pi "$image_pi" --version)"
 if [[ "$installed" == "$pin" ]]; then

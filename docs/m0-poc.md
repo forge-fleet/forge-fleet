@@ -294,6 +294,15 @@ base, so the Pi pin, the `gh` checksums, and the entrypoint exist exactly once. 
 version prefix is unexpected; it caught a wrong Java version string at build time rather than at first
 run.
 
+The Supervisor is a **separate image**, [images/supervisor](../images/supervisor), and no agent image
+contains it ([ADR-0044](adr/0044-supervisor-is-a-separate-image.md)). It is a self-contained
+single-file binary on a digest-pinned `runtime-deps` base, compiled for both architectures from the SDK on
+the build platform, so the .NET SDK never enters an agent layer. The intended deployment is a sidecar
+beside the agent in the attempt Pod: the agent process then shares neither a PID namespace nor an
+environment with the process holding the Control Plane credential, which closes the `/proc` exposure a
+same-container Supervisor has. How the Pod wires the two — and who claims the lease — is
+[#87](https://github.com/forge-fleet/forge-fleet/issues/87).
+
 **Demonstrated.** `./scripts/m0/verify-agent-image.sh` builds the base and both flavours and asserts:
 
 | Property                                     | Check                                                                                                                                                                                                          |

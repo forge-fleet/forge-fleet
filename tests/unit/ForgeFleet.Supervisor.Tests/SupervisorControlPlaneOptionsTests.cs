@@ -57,3 +57,52 @@ public sealed class SupervisorControlPlaneOptionsTests
         Assert.Null(options.BaseUrl);
     }
 }
+
+/// <summary>
+/// The token file is the Supervisor image's documented credential path: a mounted Secret read once at startup beats an
+/// environment variable, which any process with the same uid can read from <c>/proc/&lt;pid&gt;/environ</c> and which a
+/// child inherits. SPEC §17 SEC-06.
+/// </summary>
+public sealed class SupervisorControlPlaneTokenFileTests
+{
+    [Fact]
+    public void ATokenFile_IsReadAndTrimmed_AndWinsOverTheEnvironmentValue()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"forge-fleet-token-{Guid.NewGuid():N}");
+        File.WriteAllText(path, "  from-the-file\n");
+
+        try
+        {
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(
+                [
+                    new KeyValuePair<string, string?>("Supervisor:ControlPlane:Token", "from-the-environment"),
+                    new KeyValuePair<string, string?>("Supervisor:ControlPlane:TokenFile", path),
+                ])
+                .Build();
+
+            var options = SupervisorControlPlaneOptions.Bind(configuration);
+
+            Assert.Equal("from-the-file", options.Token);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void AMissingTokenFile_Throws_RatherThanStartingWithoutACredential()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+            [
+                new KeyValuePair<string, string?>(
+                    "Supervisor:ControlPlane:TokenFile",
+                    Path.Combine(Path.GetTempPath(), $"absent-{Guid.NewGuid():N}")),
+            ])
+            .Build();
+
+        Assert.ThrowsAny<IOException>(() => SupervisorControlPlaneOptions.Bind(configuration));
+    }
+}

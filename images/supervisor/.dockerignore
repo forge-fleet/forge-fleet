@@ -1,0 +1,5 @@
+# The Supervisor image's default context is this directory only; the repository is a named `repo` build context
+# (see the Dockerfile). Nothing else here may travel into the SDK stage.
+*
+!Dockerfile
+!appsettings.json

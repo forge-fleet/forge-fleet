@@ -269,14 +269,28 @@ will not do, and a Python *project* still gets its own flavour image the way .NE
 own work — both are offline and need no cluster. It is pinned by version and per-architecture
 checksum, like `gh`, and the build fails if the resolved version drifts.
 
+The **Supervisor** is a separate image, [images/supervisor](images/supervisor), and the agent images do
+not contain it. It runs as its own container beside the agent in the attempt Pod, so the untrusted agent
+process never shares a PID namespace — or an environment — with the process that holds the Control Plane
+credential. It compiles once, as a self-contained single-file binary on a digest-pinned `runtime-deps`
+base, so no .NET SDK enters an agent image.
+
 ```bash
-# The base must exist first: every flavour names it.
+# The Supervisor, built on its own. The repository is a named context: this directory is the
+# default one, and the SDK stage needs the source tree.
+docker buildx build --build-context repo="$PWD" -t forgefleet/supervisor:local images/supervisor
+
+# The agent base: Pi, gh, git, a shell — no Supervisor and no SDK.
 docker build -t forgefleet/agent-pi-base:local images/agent-pi
 
 # Pick a flavour.
 docker build --build-arg BASE_IMAGE=forgefleet/agent-pi-base:local \
   -t agent-pi-java images/agent-pi-java
 ```
+
+The Supervisor reads its Control Plane bearer token from a file (`Supervisor:ControlPlane:TokenFile`), not
+an environment variable: a mounted Secret is not in `/proc/<pid>/environ`, is not inherited by a child, and
+does not appear in `docker inspect`.
 
 The image ships **no provider configuration** — no key, endpoint, model id, or vendor name. Supply it
 at start, either as a mounted directory or through environment variables:
@@ -375,10 +389,10 @@ docker pull ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet:latest
 docker run --rm --entrypoint dotnet ghcr.io/forge-fleet/forge-fleet/agent-pi-dotnet:latest --version
 ```
 
-The image runs the agent, not a Forge Fleet task: there is no Supervisor inside it yet
-([#77](https://github.com/forge-fleet/forge-fleet/issues/77)), so it has no Control Plane client and no
-lease. What you can exercise is the image contract — Pi answering a prompt, and the .NET SDK building
-a project in a mounted workspace.
+The image runs the agent, not a Forge Fleet task: the Supervisor is its own image, not a layer here, so
+nothing in an agent image has a Control Plane client or a lease. What you can exercise is the image
+contract — Pi answering a prompt, and the .NET SDK building a project in a mounted workspace. The sidecar
+shape and the lease hand-over are [#87](https://github.com/forge-fleet/forge-fleet/issues/87).
 
 ### Local cluster
 
