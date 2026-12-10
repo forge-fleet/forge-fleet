@@ -27,6 +27,17 @@ public static class UsersCommand
 {
     public const string Verb = "users";
 
+    private static class Flags
+    {
+        public const string Username = "--username";
+        public const string Password = "--password";
+        public const string PasswordFile = "--password-file";
+        public const string ActorId = "--actor-id";
+        public const string ProjectId = "--project-id";
+        public const string Capability = "--capability";
+        public const string ResetPassword = "--reset-password";
+    }
+
     private const string Usage =
         "usage: users list\n"
         + "       users create --username NAME [--password P | --password-file FILE] [--actor-id A]\n"
@@ -127,7 +138,7 @@ public static class UsersCommand
 
     private static async Task<int> CreateAsync(IUserStore users, IServiceProvider services, CommandLine options)
     {
-        if (options.Value("--username") is not { } username)
+        if (options.Value(Flags.Username) is not { } username)
         {
             return Fail("create needs --username.");
         }
@@ -137,7 +148,7 @@ public static class UsersCommand
             return Fail($"Console user '{username}' already exists. Use 'make users-delete' first.");
         }
 
-        var explicitProject = options.Long("--project-id", out var projectError);
+        var explicitProject = options.Long(Flags.ProjectId, out var projectError);
         if (projectError is not null)
         {
             return Fail(projectError);
@@ -166,7 +177,7 @@ public static class UsersCommand
 
     private static async Task<int> DeleteAsync(IUserStore users, CommandLine options)
     {
-        if (options.Value("--username") is not { } username)
+        if (options.Value(Flags.Username) is not { } username)
         {
             return Fail("delete needs --username.");
         }
@@ -186,15 +197,15 @@ public static class UsersCommand
         IServiceProvider serviceProvider,
         CommandLine options)
     {
-        if (options.Value("--username") is not { } username)
+        if (options.Value(Flags.Username) is not { } username)
         {
             return Fail("provision needs --username.");
         }
 
-        var actorId = options.Value("--actor-id") ?? username;
+        var actorId = options.Value(Flags.ActorId) ?? username;
         var existing = await FindAsync(users, username).ConfigureAwait(false);
 
-        var explicitProject = options.Long("--project-id", out var projectError);
+        var explicitProject = options.Long(Flags.ProjectId, out var projectError);
         if (projectError is not null)
         {
             return Fail(projectError);
@@ -228,14 +239,14 @@ public static class UsersCommand
         // `.dev/` and the database are one state. When the stack has just generated a fresh password file over a volume
         // that still holds the operator, the file's password is the one nobody has; rotating it here is what makes the
         // printed credential work. Without the flag an existing password is never touched. ADR-0047, ADR-0048.
-        if (options.Bool("--reset-password"))
+        if (options.Bool(Flags.ResetPassword))
         {
             await users.ResetPasswordAsync(provisioned, resolved.Password, CancellationToken.None).ConfigureAwait(false);
         }
 
         // A provision that did not rotate keeps the password that already worked, and this command cannot read it back;
         // say so rather than printing an empty field.
-        Describe(provisioned, options.Bool("--reset-password") ? resolved.Password : null);
+        Describe(provisioned, options.Bool(Flags.ResetPassword) ? resolved.Password : null);
         return 0;
     }
 
@@ -293,12 +304,12 @@ public static class UsersCommand
         string? actorId = null)
     {
         var resolvedProject = projectId ?? 1;
-        var resolvedActor = actorId ?? options.Value("--actor-id") ?? username;
+        var resolvedActor = actorId ?? options.Value(Flags.ActorId) ?? username;
 
         // A file keeps the secret off argv, where another local user can read /proc/<pid>/cmdline. A command that names
         // both is refused rather than resolved by precedence: which one won would be a detail nobody should have to
         // remember about a credential. ADR-0047.
-        if (options.Value("--password") is not null && options.Value("--password-file") is not null)
+        if (options.Value(Flags.Password) is not null && options.Value(Flags.PasswordFile) is not null)
         {
             Fail("Give either --password or --password-file, not both.");
             return null;
@@ -307,8 +318,8 @@ public static class UsersCommand
         string? password;
         try
         {
-            password = options.Value("--password")
-                ?? (options.Value("--password-file") is { } path ? File.ReadAllText(path).Trim() : null)
+            password = options.Value(Flags.Password)
+                ?? (options.Value(Flags.PasswordFile) is { } path ? File.ReadAllText(path).Trim() : null)
                 ?? GeneratePassword();
         }
         catch (IOException exception)
@@ -317,7 +328,7 @@ public static class UsersCommand
             return null;
         }
 
-        var capabilities = options.Values("--capability") is { Count: > 0 } declared
+        var capabilities = options.Values(Flags.Capability) is { Count: > 0 } declared
             ? ExpandCapabilities(declared)
             : UserRules.DefaultCapabilities.ToList();
 
@@ -424,9 +435,9 @@ public static class UsersCommand
     private sealed class CommandLine
     {
         private static readonly string[] ValueOptions =
-            ["--username", "--password", "--password-file", "--actor-id", "--project-id", "--capability"];
+            [Flags.Username, Flags.Password, Flags.PasswordFile, Flags.ActorId, Flags.ProjectId, Flags.Capability];
 
-        private static readonly string[] Flags = ["--reset-password"];
+        private static readonly string[] Switches = [Flags.ResetPassword];
 
         private readonly List<KeyValuePair<string, string>> _pairs;
 
@@ -441,7 +452,7 @@ public static class UsersCommand
             while (index < args.Length)
             {
                 var name = args[index];
-                if (Flags.Contains(name, StringComparer.Ordinal))
+                if (Switches.Contains(name, StringComparer.Ordinal))
                 {
                     pairs.Add(new(name, string.Empty));
                     index++;
@@ -451,7 +462,7 @@ public static class UsersCommand
                 if (!ValueOptions.Contains(name, StringComparer.Ordinal))
                 {
                     error = $"Unknown option '{name}'. Known options: "
-                        + $"{string.Join(", ", [.. ValueOptions, .. Flags])}.";
+                        + $"{string.Join(", ", [.. ValueOptions, .. Switches])}.";
                     return null;
                 }
 
