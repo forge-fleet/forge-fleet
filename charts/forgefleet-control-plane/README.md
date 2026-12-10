@@ -14,9 +14,11 @@ helm install forgefleet-control-plane charts/forgefleet-control-plane \
   --set existingSecret=forgefleet-control-plane
 ```
 
-The chart defaults to the `forgefleet` namespace, not the foundation chart's `platform` namespace,
-which is default-deny. Admitting an operator or an ingress controller is the peer policy's job; this
-chart does not own another chart's allow rules.
+This is a **Development install**. The login endpoint signs with the Development issuer and answers
+`503` outside Development (ADR-0003), so the chart sets `ASPNETCORE_ENVIRONMENT=Development`; a
+production identity issuer is a later decision. The chart defaults to the `forgefleet` namespace, not
+the foundation chart's `platform` namespace, which is default-deny. Admitting an operator or an ingress
+controller is the peer policy's job; this chart does not own another chart's allow rules.
 
 ## Why the console is here
 

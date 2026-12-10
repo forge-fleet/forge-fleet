@@ -127,9 +127,11 @@ Put the operator in the ignored `appsettings.local.json` of the Control Plane, i
 ```
 
 `ActorId` and `ProjectId` become the token's `sub` and `project` claims, so the actor must own that
-project ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). `Enabled` is off by default; an
-install with no credentials answers `503`, not `401`-as-any-user, and an invalid username or password is
-`401` with reason `InvalidCredentials`. Production still has no issuer: this endpoint is the
+project ([ADR-0030](adr/0030-project-binding-and-scoped-run-reads.md)). `appsettings.local.json` is
+gitignored and excluded from the image build context, and the Control Plane Dockerfile refuses to build
+if one reaches the publish output, so this password never becomes an image layer. `Enabled` is off by
+default; an install with no credentials answers `503`, not `401`-as-any-user, and an invalid username
+or password is `401` with reason `InvalidCredentials`. Production still has no issuer: this endpoint is the
 Development issuer [ADR-0003](adr/0003-development-jwt-authentication.md) names, and nothing replaces it
 with an accept-all fallback.
 

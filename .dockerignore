@@ -6,6 +6,11 @@
 **/node_modules
 **/dist
 **/*.tsbuildinfo
+# A local settings file holds real credentials and is gitignored, but the build context is not.
+# Docker would happily COPY it into the publish output and bake it into a layer. AGENTS.md rule 3.
+**/appsettings.local.json
+**/appsettings.*.local.json
+**/appsettings.*.Local.json
 artifacts
 .git
 .github
