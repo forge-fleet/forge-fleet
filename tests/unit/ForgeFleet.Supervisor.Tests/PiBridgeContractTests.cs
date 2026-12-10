@@ -115,6 +115,72 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
     }
 
     [Fact]
+    public async Task SteeringOverTheBridge_PassesTheExtensionToPi_WithoutCheckingTheSupervisorsFilesystem()
+    {
+        // The extension is installed in the agent image, not the Supervisor's. A presence check against this host would
+        // always be false, so `-e` would never be passed and Immediate steering would be silently impossible. With the
+        // shipped default path, which does not exist here, the bridge must still load it and name it in the frame.
+        // ADR-0043, ADR-0045.
+        var shippedPath = new PiSteeringOptions().ExtensionPath;
+        Assert.False(File.Exists(shippedPath));
+
+        var key = SteerKey.Create();
+        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        var shared = SharedTemp();
+        var options = new SupervisorRuntimeOptions
+        {
+            Adapter = SupervisorRuntimeOptions.PiAdapter,
+            Transport = SupervisorRuntimeOptions.TransportBridge,
+            BridgeEndpoint = Endpoint(),
+            Executable = pi.ExecutablePath,
+            SharedVolumePath = shared,
+            AgentDirectoryPath = shared,
+            WorkspacePath = pi.Workspace,
+            GatewayBaseUrl = "http://gateway.test/v1",
+            Model = "test-model",
+            StartTimeout = TimeSpan.FromSeconds(5),
+            Steering = new PiSteeringOptions
+            {
+                Enabled = true,
+                // A loopback endpoint the extension would answer on, but nothing listens here: the point is that the
+                // adapter passes -e, not that the health check succeeds.
+                Endpoint = $"http://127.0.0.1:{BridgeProcess.FreePort()}",
+                ProbeTimeout = TimeSpan.FromMilliseconds(100),
+            },
+        };
+        var runtime = new PiRpcAgentRuntime(options, NullLogger<PiRpcAgentRuntime>.Instance);
+
+        var session = await runtime.StartAsync(
+            new AgentTask
+            {
+                RunId = 1,
+                TaskId = 2,
+                AttemptId = "attempt-1",
+                RequirementsRevision = 1,
+                RepositoryUrl = "https://example.invalid/repository.git",
+                Branch = "task/124",
+                Instruction = "do the work",
+                AttemptToken = "attempt-token",
+                SteerKey = key,
+                WorkspacePath = pi.Workspace,
+            },
+            CancellationToken.None);
+
+        try
+        {
+            var arguments = pi.Arguments();
+            var extension = Array.IndexOf(arguments, "-e");
+            Assert.True(extension >= 0, $"Pi was not started with -e over the bridge: {string.Join(' ', arguments)}");
+            Assert.Equal(shippedPath, arguments[extension + 1]);
+            Assert.Contains("FORGEFLEET_STEER_KEY_FILE=", pi.Environment(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task AStartFrameThatNamesACredentialVariable_IsRefused_AndPiIsNotStarted()
     {
         // The frame carries per-session paths, never the attempt token. A frame that tries to pass a credential by

@@ -20,7 +20,7 @@ internal static class PiLaunch
         // SPEC §17, issue #95.
         List<string> arguments = ["--mode", "rpc", "--no-session", "-na", "--no-approve"];
 
-        if (steering is not null && PiExtensionPackage.Exists(options.Steering.ExtensionPath))
+        if (steering is not null && PiExtensionPackage.Exists(options))
         {
             // The pinned extension is loaded explicitly rather than through a project .pi directory. --no-approve
             // still refuses project resources, and the package path is root-owned in the image so the agent cannot

@@ -45,6 +45,8 @@ spec:
         requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 256Mi }
         limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi }
       volumeMounts:
+        # The workspace is on a volume both containers mount at the same path, so the Supervisor's existence check and
+        # Pi's working directory name the same directory. ADR-0045.
         - { name: workspace, mountPath: /workspace }
         - { name: attempt-state, mountPath: "/var/run/forge-fleet/agent" }
     - name: supervisor
