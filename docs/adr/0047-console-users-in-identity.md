@@ -67,7 +67,8 @@ gets right. Identity is the standard .NET answer and it is already the framework
 - The host must be able to reach PostgreSQL to create a user, which it already must for every other operation; a
   `users` command run against a fresh database applies migrations rather than requiring a first boot.
 - Identity adds its tables (`AspNetUsers`-style, here `users` plus the role, claim, login, and token tables) to the
-  `control_plane` schema. They are created by the same migration stream.
+  `control_plane` schema, created by the same migration. Because nothing has been deployed, the Control Plane's history
+  was squashed into one `Initial` that includes them, rather than a chain that adds them to an existing schema.
 - The password policy is a length floor without character-class rules, because a generated password's strength is its
   length and a class rule would reject a strong generated value without adding to a guess's cost. That policy belongs
   to the host (`ControlPlane`'s `IdentityOptions`); a tool that wrote users without it could produce a row the host
