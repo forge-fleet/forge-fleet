@@ -94,7 +94,8 @@ claim about Pi's protocol.
 An exit is also a lifecycle event for the adapter: the session leaves the live table, the process handle is disposed
 after the pumps end, the token-bearing directory is removed, pending replies fail, and the event channel completes. A
 bounded history of finished ids lets a late status still say `Finished` rather than `unknown` and keeps the copied event
-tail reachable, while neither the table nor the process handles grow with each exit. A stdout pump that ends while the
+tail reachable, while neither the table nor the process handles grow with each exit. The tail is snapshotted again after
+the pumps stop, so records drained while the exit handler is racing the pump are not discarded with the channel. A stdout pump that ends while the
 session is still live is treated the same way as an exit: the adapter kills the process tree, runs the same cleanup,
 and records a finished session, because a session whose only input stream is gone would otherwise look `Running` while
 every later command merely times out. `StopSessionAsync` closes stdin, waits `ShutdownGrace`, then kills the tree. The
@@ -116,8 +117,9 @@ pending replies, and one idempotent cleanup; `PiSessionRegistry` owns the live/f
 the JSONL transport and request/response correlation; `PiSessionReaper` owns stop, exit reaping, and cleanup;
 `PiSessionConfiguration`, `PiAgentDirectory`, and `PiProcessFactory` own launch validation, the credential directory,
 and child creation; `PiRpcJsonLineReader` owns framing. `PiRpcAgentRuntime` maps `IAgentRuntime` operations onto those
-collaborators and remains the only public type. The pieces stay internal to Pi until a second implementation needs
-them. Extracting a shared process runtime before that would be speculative, and the duplication it would remove does
+collaborators and remains the only public adapter type; `PiRpcJsonLineReader` and `PiRpcRecordTooLargeException` stay
+public only because the framing tests construct them directly. The other pieces stay internal to Pi until a second
+implementation needs them. Extracting a shared process runtime before that would be speculative, and the duplication it would remove does
 not exist yet.
 
 ### The session table is process state, not cross-instance request state
@@ -197,6 +199,9 @@ Pi writes only when stdin close was enough, with a grace long enough not to depe
 - `AMalformedRecord_IsDropped_AndTheSessionStaysLive` emits a malformed record mid-session, observes the pending command
   time out honestly, and then proves the process tree and status are still live; `ARecordOverTheConfiguredBound_IsDropped_AndTheSessionStaysLive`
   proves one oversized record is dropped and the next command still succeeds.
+- `ADeadStdoutPump_EndsTheSessionAsFinished_AndKillsTheProcessTree` closes the child's stdout while it is still
+  running, pins the pump-failure path through `ReapFailedAsync` without deadlocking on the pump, and observes the
+  finished history, the reaped grandchild, and the removed agent directory.
 - `PiRpcJsonLineReaderTests` covers U+2028/U+2029, a record split across reads, CRLF stripping, an oversized record that
   is skipped before the next record is read, and an unterminated oversized record discarded to end of stream;
   `SupervisorRuntimeOptionsTests` covers the section, the defaults, and the unknown-adapter refusal.

@@ -30,7 +30,7 @@ internal sealed class PiAgentDirectory(ILogger logger)
         return directory;
     }
 
-    public async Task WriteModelsJsonAsync(
+    public static async Task WriteModelsJsonAsync(
         string agentDirectory,
         string attemptToken,
         PiSessionConfiguration configuration,

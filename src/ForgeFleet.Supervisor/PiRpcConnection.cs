@@ -221,15 +221,7 @@ internal sealed class PiRpcConnection(
             {
                 logger.LogWarning(
                     exception,
-                    "Pi sent a record that is not valid RPC JSON; dropping it and continuing to read the stream {SessionId}.",
-                    session.Id);
-            }
-            else
-            {
-                logger.LogDebug(
-                    exception,
-                    "Pi sent another record that is not valid RPC JSON; dropping it {MalformedRecords} for {SessionId}.",
-                    malformed,
+                    "Pi sent a record that is not valid RPC JSON; dropping it and continuing to read the stream {SessionId}. Later malformed records are counted without another warning.",
                     session.Id);
             }
         }

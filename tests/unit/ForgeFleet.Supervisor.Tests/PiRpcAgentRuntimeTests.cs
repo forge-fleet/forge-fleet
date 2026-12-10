@@ -406,6 +406,30 @@ public sealed class PiRpcAgentRuntimeTests
     }
 
     [Fact]
+    public async Task ADeadStdoutPump_EndsTheSessionAsFinished_AndKillsTheProcessTree()
+    {
+        using var pi = new FakePiExecutable(spawnGrandchild: true, closeStdoutOnPrompt: true);
+        var options = Options(pi);
+        // The child stops reading stdin before it closes stdout, so a status probe can race the pump failure. A short
+        // command timeout keeps that probe from waiting for the whole default budget while the reap is in progress.
+        options.CommandTimeout = TimeSpan.FromMilliseconds(100);
+        var runtime = CreateRuntime(options);
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+        var grandchild = pi.GrandchildProcessId();
+
+        var status = await WaitForFinishedAsync(runtime, session.SessionId);
+
+        Assert.Equal(AgentRunState.Finished, status.State);
+        Assert.True(status.SessionKnown);
+        Assert.True(
+            await WaitForProcessToDisappear(grandchild),
+            "A dead stdout pump left the process tree running.");
+        Assert.True(
+            await WaitForDirectoryToDisappear(pi.AgentDirectory()),
+            "A dead stdout pump left the token-bearing directory behind.");
+    }
+
+    [Fact]
     public async Task AMalformedRecord_IsDropped_AndTheSessionStaysLive()
     {
         using var pi = new FakePiExecutable(spawnGrandchild: true, malformedOnSteer: true);

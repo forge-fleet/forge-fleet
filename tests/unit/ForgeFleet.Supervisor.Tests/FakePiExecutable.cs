@@ -25,6 +25,7 @@ internal sealed class FakePiExecutable : IDisposable
         bool getStateWithoutState = false,
         bool malformedOnSteer = false,
         bool oversizedOnSteer = false,
+        bool closeStdoutOnPrompt = false,
         int eventBurstOnPrompt = 0)
     {
         _root = Path.Combine(Path.GetTempPath(), $"forge-fleet-fake-pi-{Guid.NewGuid():N}");
@@ -49,7 +50,9 @@ internal sealed class FakePiExecutable : IDisposable
             fi
 
             if [ "{{(spawnGrandchild ? "1" : "0")}}" = "1" ]; then
-              sleep 300 &
+              # Keep the grandchild off the RPC pipes: otherwise it would hold stdout open after the shell closes
+              # it, and the pump-failure test could not produce EOF without also killing the grandchild first.
+              sleep 300 >/dev/null 2>&1 &
               echo $! > "$OBS/grandchild.pid"
             fi
 
@@ -90,6 +93,13 @@ internal sealed class FakePiExecutable : IDisposable
                     printf '{"type":"agent_start"}\n'
                     i=$((i + 1))
                   done
+                  if [ "{{(closeStdoutOnPrompt ? "1" : "0")}}" = "1" ]; then
+                    # Let StartAsync publish the session, then close only stdout: the child stays alive but the
+                    # adapter has no ear. The pump must reap this as a finished session rather than a live one.
+                    sleep 1
+                    exec 1>&-
+                    sleep 300
+                  fi
                   ;;
                 steer)
                   if [ "{{(malformedOnSteer ? "1" : "0")}}" = "1" ]; then

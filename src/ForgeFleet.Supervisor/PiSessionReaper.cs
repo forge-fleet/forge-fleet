@@ -114,6 +114,13 @@ internal sealed class PiSessionReaper(
         {
             logger.LogWarning(exception, "The Pi session's exit cleanup failed; the process and directory may remain.");
         }
+        finally
+        {
+            // The first snapshot was published before cleanup so status never sees the id as unknown mid-exit.
+            // Refresh it after the pumps stop; records drained in that window belong in the tail, not only in the
+            // channel that is about to be released.
+            registry.RememberFinished(session.Id, cleanup, session.SnapshotRetainedEvents());
+        }
     }
 
     private async Task CleanupAsync(PiSession session, string reason)
