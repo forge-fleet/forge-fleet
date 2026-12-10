@@ -90,6 +90,17 @@ const record = (line) => {
         handshakeAnswered = true;
         const session = parsed.data?.sessionId ?? '<none>';
         console.log(`probe: get_state answered success=${parsed.success} sessionId=${session} isStreaming=${parsed.data?.isStreaming}`);
+
+        // Pi reports the model it resolved from the config directory the frame named. When the probe supplies one across
+        // the shared volume, this proves Pi read *that* file from the other container rather than an empty default.
+        const provider = parsed.data?.model?.provider ?? '<none>';
+        const model = parsed.data?.model?.id ?? '<none>';
+        console.log(`probe: Pi resolved provider=${provider} model=${model}`);
+        if (process.env.PROBE_AGENT_DIR && (provider !== 'probe' || model !== 'probe')) {
+            fail(`Pi did not read the config at ${process.env.PROBE_AGENT_DIR}; it resolved ${provider}/${model}`);
+            return;
+        }
+
         console.log('probe: PASS the bridge carried a JSONL exchange with Pi over the Pod loopback');
         socket.end();
         // The close handler below treats an early close as a failure; this path has already passed, so exit before it

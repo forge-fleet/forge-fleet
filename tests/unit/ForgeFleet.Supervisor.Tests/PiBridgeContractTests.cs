@@ -12,8 +12,25 @@ namespace ForgeFleet.Supervisor.Tests;
 /// about the socket rather than the records: where it listens, what a Supervisor that cannot reach it does, and what a
 /// start frame may name. ADR-0045.
 /// </summary>
-public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<BridgeFixture>
+public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<BridgeFixture>, IDisposable
 {
+    private readonly List<string> _created = [];
+
+    public void Dispose()
+    {
+        foreach (var path in _created)
+        {
+            try
+            {
+                Directory.Delete(path, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort test cleanup.
+            }
+        }
+    }
+
     // One instance: CA1861 objects to a fresh constant array at each call site, and the frame does not mutate it.
     private static readonly string[] ShellArguments = ["-c", "exit 0"];
 
@@ -49,7 +66,7 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
     }
 
     [Fact]
-    public async Task AStartedSession_WritesTheAttemptFile_WhereTheFrameSaidPgWouldFindIt()
+    public async Task AStartedSession_WritesTheAttemptFile_WhereTheFrameSaidPiWouldFindIt()
     {
         // The Supervisor writes models.json under its own mount of the shared volume; the frame names the path the agent
         // container sees. Here both are the same directory, so the assertion is that the frame named a path the process
@@ -179,6 +196,97 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
             await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
         }
     }
+
+    [Fact]
+    public async Task ADistinctAgentRoot_MapsTheSessionDirectoryOntoTheAgentVisiblePath()
+    {
+        // The Pod mounts one volume at two paths: the Supervisor writes /var/run/... and Pi reads /agent/... This asserts
+        // the frame names the agent root while the file is written under the supervisor root, which an identity mapping
+        // (both roots equal) cannot. ADR-0045.
+        var supervisorRoot = SharedTemp();
+        var agentRoot = $"/agent-{Guid.NewGuid():N}";
+        using var pi = new FakePiExecutable();
+        var options = new SupervisorRuntimeOptions
+        {
+            Adapter = SupervisorRuntimeOptions.PiAdapter,
+            Transport = SupervisorRuntimeOptions.TransportBridge,
+            BridgeEndpoint = Endpoint(),
+            Executable = pi.ExecutablePath,
+            SharedVolumePath = supervisorRoot,
+            AgentDirectoryPath = agentRoot,
+            WorkspacePath = pi.Workspace,
+            GatewayBaseUrl = "http://gateway.test/v1",
+            Model = "test-model",
+            StartTimeout = TimeSpan.FromSeconds(5),
+        };
+        var runtime = new PiRpcAgentRuntime(options, NullLogger<PiRpcAgentRuntime>.Instance);
+
+        // The two roots are not the same directory on this host, so Pi cannot open the agent path. The frame names it
+        // before the handshake, so the start fails after Pi records the environment; the mapping, not a live session, is
+        // the property under test. Any session that did start is stopped so the bridge's one slot is released.
+        try
+        {
+            var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+            await runtime.StopSessionAsync(session.SessionId, CancellationToken.None);
+        }
+        catch (PiRpcStartException)
+        {
+            // Expected: Pi was handed a path under AgentDirectoryPath that this fake cannot read.
+        }
+
+        // The frame must name the agent mount, not the Supervisor's. The session directory's own name is the relative
+        // segment AgentVisiblePath appends, so the assertion is exact: agentRoot + the same name that was created under
+        // the supervisor mount, which the cleanup removes after the failed start.
+        var named = pi.AgentDirectory();
+        Assert.Equal(agentRoot, Path.GetDirectoryName(named));
+        Assert.Matches(@"forge-fleet-pi-[0-9a-f]{32}$", Path.GetFileName(named));
+    }
+
+    [Fact]
+    public async Task ASilentListener_IsRefused_WithAdapterUnavailable_NotACancellation()
+    {
+        // A bridge that accepts and never answers must be a refused start. Otherwise the start timeout escapes as
+        // OperationCanceledException into the Supervisor loop, which treats it as a shutdown. ADR-0045.
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        var accepted = listener.AcceptSocketAsync();
+
+        var runtime = new PiRpcAgentRuntime(
+            new SupervisorRuntimeOptions
+            {
+                Adapter = SupervisorRuntimeOptions.PiAdapter,
+                Transport = SupervisorRuntimeOptions.TransportBridge,
+                BridgeEndpoint = endpoint,
+                SharedVolumePath = SharedTemp(),
+                AgentDirectoryPath = Path.GetTempPath(),
+                WorkspacePath = Path.GetTempPath(),
+                GatewayBaseUrl = "http://gateway.test/v1",
+                Model = "test-model",
+                StartTimeout = TimeSpan.FromMilliseconds(400),
+            },
+            NullLogger<PiRpcAgentRuntime>.Instance);
+
+        var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
+            runtime.StartAsync(AgentTaskFor(Path.GetTempPath()), CancellationToken.None));
+
+        Assert.Equal(RuntimeErrorCodes.AdapterUnavailable, exception.ErrorCode);
+        listener.Stop();
+        await accepted.ContinueWith(_ => { }, CancellationToken.None);
+    }
+
+    private static ForgeFleet.Contracts.Runtime.AgentTask AgentTaskFor(string workspace) => new()
+    {
+        RunId = 1,
+        TaskId = 2,
+        AttemptId = "attempt-1",
+        RequirementsRevision = 1,
+        RepositoryUrl = "https://example.invalid/repository.git",
+        Branch = "task/124",
+        Instruction = "do the work",
+        AttemptToken = "attempt-token",
+        WorkspacePath = workspace,
+    };
 
     [Fact]
     public async Task AStartFrameThatNamesACredentialVariable_IsRefused_AndPiIsNotStarted()
@@ -345,18 +453,33 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
         object frame)
     {
         var uri = new Uri(endpoint);
-        using var client = new TcpClient();
-        await client.ConnectAsync(IPAddress.Parse(uri.Host), uri.Port, CancellationToken.None);
-        await using var stream = client.GetStream();
-        await stream.WriteAsync(
-            Encoding.UTF8.GetBytes(JsonSerializer.Serialize(frame) + "\n"),
-            CancellationToken.None).ConfigureAwait(false);
 
-        var reply = await ReadRecordAsync(stream);
-        return (reply.Id, reply.Success, reply.Error, reply.Data);
+        // The fixture's bridge serves one session at a time and answers an explicit `busy` event while a previous
+        // session is reaping. That is not the frame under test, so the send is retried until the bridge answers the frame
+        // itself. ADR-0045.
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Parse(uri.Host), uri.Port, CancellationToken.None);
+            await using var stream = client.GetStream();
+            await stream.WriteAsync(
+                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(frame) + "\n"),
+                CancellationToken.None).ConfigureAwait(false);
+
+            var reply = await ReadRecordAsync(stream);
+            if (reply.Busy)
+            {
+                await Task.Delay(25, CancellationToken.None);
+                continue;
+            }
+
+            return (reply.Id, reply.Success, reply.Error, reply.Data);
+        }
+
+        throw new TimeoutException("The bridge stayed busy and never answered the frame.");
     }
 
-    private static async Task<(string? Id, bool Success, string? Error, JsonElement Data)> ReadRecordAsync(
+    private static async Task<(string? Id, bool Success, string? Error, JsonElement Data, bool Busy)> ReadRecordAsync(
         Stream stream)
     {
         var buffer = new MemoryStream();
@@ -371,10 +494,11 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
                 using var document = JsonDocument.Parse(line);
                 var root = document.RootElement;
                 var id = root.TryGetProperty("id", out var idElement) ? idElement.GetString() : null;
+                var busy = root.TryGetProperty("event", out var eventElement) && eventElement.GetString() == "busy";
                 var success = root.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.True;
                 var error = root.TryGetProperty("error", out var errorElement) ? errorElement.GetString() : null;
                 var data = root.TryGetProperty("data", out var dataElement) ? dataElement.Clone() : default;
-                return (id, success, error, data);
+                return (id, success, error, data, busy);
             }
 
             var read = await stream.ReadAsync(chunk.AsMemory(), deadline.Token).ConfigureAwait(false);
@@ -383,10 +507,11 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
         }
     }
 
-    private static string SharedTemp()
+    private string SharedTemp()
     {
         var path = Path.Combine(Path.GetTempPath(), $"forge-fleet-shared-{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
+        _created.Add(path);
         return path;
     }
 

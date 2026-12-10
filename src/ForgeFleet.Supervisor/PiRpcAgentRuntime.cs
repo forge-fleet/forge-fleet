@@ -71,16 +71,11 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
         var steerChannel = PiSteerChannel.Create(_options, task, _logger);
 
-        // In the bridge transport the directory must be on the volume both containers mount, and the frame must carry
-        // the path as the agent container sees it, because Pi runs there and its filesystem namespace is separate. The
-        // child transport shares this process's filesystem, so the temp directory and its own path are correct there.
-        // ADR-0045, LLM-01.
-        var agentDirectory = PiAgentDirectory.Create(_options.UsesBridge ? _options.SharedVolumePath : null);
-        var agentDirectoryForPi = _options.UsesBridge
-            ? AgentVisiblePath(_options.SharedVolumePath, _options.AgentDirectoryPath, agentDirectory)
-            : agentDirectory;
-        var steerKeyFile = Path.Combine(agentDirectory, "steer-key");
-        var steerKeyFileForPi = Path.Combine(agentDirectoryForPi, "steer-key");
+        var paths = CreateAgentPaths();
+        var agentDirectory = paths.Local;
+        var agentDirectoryForPi = paths.AgentVisible;
+        var steerKeyFile = paths.SteerKeyFile;
+        var steerKeyFileForPi = paths.SteerKeyFileAgentVisible;
         PiSession? session = null;
 
         try
@@ -118,20 +113,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
             await _starter.HandshakeAsync(piSession, cancellationToken).ConfigureAwait(false);
 
-            // The extension reads and unlinks the key while Pi loads its extensions, before the handshake. If the file
-            // is still there, no extension consumed it: delete it before the initial prompt so a tool cannot read it,
-            // and do not probe a listener that is not the pinned package. SPEC §16.3, ADR-0043.
-            var steerKeyConsumed = false;
-            if (steerChannel is not null)
-            {
-                steerKeyConsumed = !File.Exists(steerKeyFile);
-                if (!steerKeyConsumed)
-                {
-                    _logger.LogWarning(
-                        "Pi did not consume the steering extension's key file; this session is queue-only. SPEC §16.3.");
-                    PiAgentDirectory.DeleteSteerKeyFile(steerKeyFile);
-                }
-            }
+            var steerKeyConsumed = ConsumeSteerKey(steerChannel, steerKeyFile);
 
             // A handshake answer from a process that is already gone is not a live session. Check once before the
             // id is published; after this point an exit is an ordinary Finished observation. SPEC §16.7.
@@ -482,13 +464,79 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
     }
 
     /// <summary>
+    /// Decides whether the session may advertise immediate steering. The extension reads and unlinks the key while Pi
+    /// loads its extensions, before the handshake; if the file is still there, no extension consumed it, so it is deleted
+    /// before the initial prompt (a tool must not read it) and the listener is not probed. SPEC §16.3, ADR-0043.
+    /// </summary>
+    private bool ConsumeSteerKey(PiSteerChannel? steerChannel, string steerKeyFile)
+    {
+        if (steerChannel is null)
+        {
+            return false;
+        }
+
+        var consumed = !File.Exists(steerKeyFile);
+        if (!consumed)
+        {
+            _logger.LogWarning(
+                "Pi did not consume the steering extension's key file; this session is queue-only. SPEC §16.3.");
+            PiAgentDirectory.DeleteSteerKeyFile(steerKeyFile);
+        }
+
+        return consumed;
+    }
+
+    /// <summary>
+    /// Creates the session's credential directory and the two names it has: the path this host writes, and the path Pi
+    /// reads. The child transport shares this filesystem, so both are the temp directory. The bridge transport writes on
+    /// the shared volume and names the agent container's mount, because Pi runs there. A volume that is missing, not
+    /// writable, or named by incompatible roots is a refused start with the adapter's code. ADR-0045, LLM-01.
+    /// </summary>
+    private (string Local, string AgentVisible, string SteerKeyFile, string SteerKeyFileAgentVisible) CreateAgentPaths()
+    {
+        try
+        {
+            var local = PiAgentDirectory.Create(_options.UsesBridge ? _options.SharedVolumePath : null);
+            var agentVisible = _options.UsesBridge
+                ? AgentVisiblePath(_options.SharedVolumePath, _options.AgentDirectoryPath, local)
+                : local;
+            return (local, agentVisible, Path.Combine(local, "steer-key"), Path.Combine(agentVisible, "steer-key"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // There is no directory to remove: the failure is what stopped it being created.
+            throw new PiRpcStartException(
+                RuntimeErrorCodes.AdapterUnavailable,
+                $"The per-session agent directory could not be created: {exception.Message}",
+                exception);
+        }
+    }
+
+    /// <summary>
     /// Translates a directory this host created under its mount of the shared volume into the path the agent container
     /// sees for the same directory, so the frame names a path Pi can open. Both mounts hold the same <c>Name</c> once the
     /// session directory is stripped. ADR-0045.
     /// </summary>
     private static string AgentVisiblePath(string sharedVolumePath, string agentDirectoryPath, string directory)
     {
+        if (!Path.IsPathFullyQualified(agentDirectoryPath))
+        {
+            // Options built directly, without going through Bind, can carry a relative root. The frame would then name a
+            // path Pi cannot resolve, so this is refused rather than sent.
+            throw new ArgumentException(
+                "Supervisor:Runtime:AgentDirectoryPath must be absolute when the shared volume and the agent directory are different mounts.",
+                nameof(agentDirectoryPath));
+        }
+
         var relative = Path.GetRelativePath(sharedVolumePath, directory);
+        if (relative.StartsWith("..", StringComparison.Ordinal))
+        {
+            // The directory is not under the shared volume, so no agent-visible path names the same file.
+            throw new ArgumentException(
+                "The session directory is not beneath Supervisor:Runtime:SharedVolumePath.",
+                nameof(sharedVolumePath));
+        }
+
         return Path.Combine(agentDirectoryPath, relative);
     }
 
