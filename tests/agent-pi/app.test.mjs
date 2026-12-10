@@ -72,7 +72,7 @@ test('a malformed port is a refusal, not a silent default', () => {
 });
 
 test('the listener binds the loopback address the Supervisor names', async () => {
-    const server = createBridgeServer({ port: 0, graceMs: DEFAULT_GRACE_MS, log: () => {} });
+    const server = createBridgeServer({ graceMs: DEFAULT_GRACE_MS, log: () => {} });
     await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
 
     try {
@@ -95,7 +95,7 @@ test('the shipped defaults are the port and grace the Supervisor config names', 
 test('a connection that sends no start frame is dropped and frees the slot for the next one', async () => {
     // A listener is reachable by any process in the Pod, including the untrusted agent. A silent connection must not hold
     // the one session slot forever, so it is closed at the start-frame deadline and the slot is released. ADR-0045.
-    const server = createBridgeServer({ port: 0, graceMs: 100, startFrameMs: 150, log: () => {} });
+    const server = createBridgeServer({ graceMs: 100, startFrameMs: 150, log: () => {} });
     await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
     const port = server.address().port;
 

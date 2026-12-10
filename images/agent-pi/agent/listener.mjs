@@ -10,7 +10,9 @@ export const DEFAULT_PORT = 43124;
 export const DEFAULT_GRACE_MS = 5000;
 export const DEFAULT_START_FRAME_MS = 10000;
 
-export function createBridgeServer({ port, graceMs, startFrameMs = DEFAULT_START_FRAME_MS, log }) {
+// The listener is created unbound; the caller's `listen` decides the port. `startBridge` binds the configured one, and a
+// test binds 0 to get an ephemeral port, so the port is deliberately not a parameter here.
+export function createBridgeServer({ graceMs, startFrameMs = DEFAULT_START_FRAME_MS, log }) {
   let busy = false;
 
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
@@ -48,7 +50,7 @@ export function startBridge({ environment = process.env, log }) {
   const port = positiveInteger(environment, 'FORGEFLEET_BRIDGE_PORT', DEFAULT_PORT, { max: 65535 });
   const graceMs = positiveInteger(environment, 'FORGEFLEET_BRIDGE_SHUTDOWN_GRACE_MS', DEFAULT_GRACE_MS);
   const startFrameMs = positiveInteger(environment, 'FORGEFLEET_BRIDGE_START_FRAME_MS', DEFAULT_START_FRAME_MS);
-  const server = createBridgeServer({ port, graceMs, startFrameMs, log });
+  const server = createBridgeServer({ graceMs, startFrameMs, log });
 
   server.listen(port, LOOPBACK, () => {
     log(`listening on ${LOOPBACK}:${server.address().port}`);
