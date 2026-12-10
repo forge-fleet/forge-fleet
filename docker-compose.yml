@@ -1,9 +1,11 @@
 # Local dependencies for development and integration tests.
-# Nothing here is used in a deployment: SPEC §13 puts the real topology in K3s.
+# Nothing here is used in a deployment: SPEC §13 puts the real topology in K3s. Development-only: the port below
+# is published on 127.0.0.1, so the database is not reachable from another host.
 #
 #   docker compose up -d
 #   dotnet run --project src/ForgeFleet.ControlPlane
 #
+# `make dev-stack` runs this container together with the three host processes (ADR-0046).
 # The Control Plane reads ConnectionStrings:ControlPlane (see appsettings.Development.json).
 services:
   postgres:
@@ -14,8 +16,9 @@ services:
       POSTGRES_PASSWORD: forgefleet
       POSTGRES_DB: forgefleet
     ports:
-      # 54318 avoids colliding with a Postgres already listening on 5432 on a dev machine.
-      - "54318:5432"
+      # 54318 avoids colliding with a Postgres already listening on 5432 on a dev machine, and the host address
+      # keeps the dependency off the network: this file is Development-only.
+      - "127.0.0.1:54318:5432"
     volumes:
       # PostgreSQL 18 moved its data directory; mounting /var/lib/postgresql (not .../data)
       # is the documented layout for the 18+ image and keeps pg_upgrade workable.

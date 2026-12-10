@@ -7,6 +7,6 @@ namespace ForgeFleet.ControlPlane.Auth;
 /// </summary>
 public interface IAccessTokenIssuer
 {
-    /// <summary>Mints a token for <paramref name="credential"/>'s actor, project, and capabilities.</summary>
-    IssuedAccessToken Issue(LoginCredential credential);
+    /// <summary>Mints a token for <paramref name="user"/>'s actor, project, and capabilities.</summary>
+    IssuedAccessToken Issue(User user);
 }

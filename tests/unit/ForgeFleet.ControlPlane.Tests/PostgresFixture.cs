@@ -72,6 +72,8 @@ public sealed class PostgresFixture : IAsyncLifetime
     {
         await using var db = await CreateDbContextAsync();
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE TABLE control_plane.audit_events, control_plane.agent_events, control_plane.command_deliveries, control_plane.leases, control_plane.workers, control_plane.commands, control_plane.agent_runs, control_plane.task_revisions, control_plane.tasks, control_plane.projects RESTART IDENTITY CASCADE;");
+            // Identity's table names are PascalCase, so each is quoted: an unquoted identifier folds to lowercase in
+            // PostgreSQL and would name a table that does not exist. ADR-0047.
+            "TRUNCATE TABLE control_plane.\"AspNetUserTokens\", control_plane.\"AspNetUserRoles\", control_plane.\"AspNetUserLogins\", control_plane.\"AspNetUserClaims\", control_plane.\"AspNetRoleClaims\", control_plane.\"AspNetRoles\", control_plane.users, control_plane.audit_events, control_plane.agent_events, control_plane.command_deliveries, control_plane.leases, control_plane.workers, control_plane.commands, control_plane.agent_runs, control_plane.task_revisions, control_plane.tasks, control_plane.projects RESTART IDENTITY CASCADE;");
     }
 }

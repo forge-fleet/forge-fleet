@@ -12,7 +12,9 @@ K := limactl shell $(VM_NAME) sudo k3s kubectl
         k8s-status k8s-pods k8s-events k8s-ready doctor \
         tunnel kubeconfig context kubectl egress egress-check lima-egress-check \
         egress-chart-check gateway-chart-check crds catalog-check crd-schema crd-schema-check \
-        frontmatter-check agent-image-check supervisor-image-check pod-loopback-check
+        frontmatter-check agent-image-check supervisor-image-check pod-loopback-check \
+        dev-stack dev-stack-down dev-stack-restart dev-stack-status dev-stack-reset \
+        users-list users-create users-delete
 
 vm-create:
 	limactl start --name=$(VM_NAME) $(VM_CONFIG)
@@ -94,6 +96,47 @@ pod-loopback-check:
 # settings select Pi, and a Control Plane it cannot reach makes it fail closed. Docker only; no registry.
 supervisor-image-check:
 	./scripts/m0/verify-supervisor-image.sh
+
+# The trusted components on a developer's machine: PostgreSQL in compose, and the Control Plane, LLM Gateway, and
+# Console as host processes under `dotnet watch` / Vite, so a code change reloads with no image build. Every port is
+# bound to 127.0.0.1 and every credential is generated into .dev/ (gitignored) on the first start. Development only;
+# the real topology is K3s (SPEC §13). ADR-0046, docs/dev-setup.md.
+dev-stack:
+	./scripts/dev/stack.sh up
+
+dev-stack-down:
+	./scripts/dev/stack.sh down
+
+dev-stack-restart:
+	./scripts/dev/stack.sh restart
+
+dev-stack-status:
+	./scripts/dev/stack.sh status
+
+# Destructive: stops the stack and deletes the PostgreSQL volume (runs, grants, projects, users), the signing key, the
+# Gateway operator token, and the operator password. `make dev-stack` then starts a fresh stack.
+dev-stack-reset:
+	./scripts/dev/stack.sh reset
+
+# Console users, which are rows in the same PostgreSQL database the Control Plane reads at login, created and deleted
+# through the Control Plane's own `users` verb over the same ConnectionString. USERNAME is required for create and
+# delete; CAPABILITIES and PASSWORD are optional. A generated password is printed once. ADR-0047.
+# The compose database on 127.0.0.1:54318 by default; override DEV_CONNECTION to point at another. This is the same
+# connection string the Control Plane host reads, so the command and the host agree on the users it sees.
+DEV_CONNECTION ?= Host=127.0.0.1;Port=54318;Database=forgefleet;Username=forgefleet;Password=forgefleet
+DEV_ENV := env DOTNET_ENVIRONMENT=Development ConnectionStrings__ControlPlane="$(DEV_CONNECTION)" "Logging__LogLevel__Microsoft.EntityFrameworkCore=Warning"
+DEV_USERS := $(DEV_ENV) dotnet run --project src/ForgeFleet.ControlPlane --no-build -- users
+
+users-list:
+	$(DEV_USERS) list
+
+users-create:
+	@test -n "$(USERNAME)" || (echo 'Usage: make users-create USERNAME=<name> [PASSWORD=<pw>] [CAPABILITIES="steer tasks"]'; exit 1)
+	$(DEV_USERS) create --username $(USERNAME) $(if $(PASSWORD),--password $(PASSWORD),) $(if $(CAPABILITIES),--capability "$(CAPABILITIES)",)
+
+users-delete:
+	@test -n "$(USERNAME)" || (echo 'Usage: make users-delete USERNAME=<name>'; exit 1)
+	$(DEV_USERS) delete --username $(USERNAME)
 
 # Parse every agent and skill frontmatter block. The same command runs in ci.yml before restore:
 # an unquoted `: ` in a description is a YAML error that otherwise only shows up as a skill that

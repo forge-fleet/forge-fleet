@@ -19,6 +19,7 @@ using ForgeFleet.Integrations;
 using ForgeFleet.Shared;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -66,10 +67,10 @@ builder.Services.AddSingleton<IAuthorizationHandler, CapabilityAuthorizationHand
 builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, CapabilityAuthorizationResultHandler>();
 builder.Services.AddSingleton<ICommandCapabilityPolicy, CommandCapabilityPolicy>();
 
-// The console signs in with a project-scoped token minted from configured credentials. The signing key is the
-// Development key dotnet user-jwts owns, so the bearer pipeline above validates what this endpoint issues.
+// The console signs in with a project-scoped token minted for a user in control_plane.users. The signing key is
+// the Development key dotnet user-jwts owns, so the bearer pipeline above validates what this endpoint issues.
 // Disabled by default, and the production issuer remains deferred rather than falling back to accept-all.
-// ADR-0003.
+// ADR-0003, ADR-0047.
 builder.Services
     .AddOptions<LoginOptions>()
     .Bind(builder.Configuration.GetSection(LoginOptions.SectionName))
@@ -78,20 +79,46 @@ builder.Services
             || (options.Lifetime > TimeSpan.Zero && !string.IsNullOrWhiteSpace(options.Audience)),
         "ControlPlane:Auth needs a positive Lifetime and a non-blank Audience when enabled.")
     .Validate(
-        options => !options.Enabled || (options.Credentials is { Count: > 0 } credentials
-            && credentials.All(IsUsableCredential)),
-        "ControlPlane:Auth:Enabled requires at least one credential, and each needs a username, password, actorId, positive projectId, and capabilities this build enforces.")
-    .Validate(
-        options => !options.Enabled || (options.Credentials is { } credentials
-            && credentials.Select(credential => credential.Username)
-                .Distinct(StringComparer.Ordinal)
-                .Count() == credentials.Count),
-        "ControlPlane:Auth:Credentials cannot repeat a username, or a sign-in would not identify one operator.")
-    .Validate(
         options => !options.Enabled || DevelopmentSigningKey.TryRead(builder.Configuration, out _),
         "ControlPlane:Auth:Enabled needs exactly one Development signing key under Authentication:Schemes:Bearer:SigningKeys. Run 'dotnet user-jwts key --reset --force', or mint a local token once, from the Control Plane project. ADR-0003.")
     .ValidateOnStart();
+
+// The one user a fresh database may be seeded with, so someone can sign in before any user exists. It is written into
+// users once; every later user is created by the `users` command. ADR-0047.
+builder.Services
+    .AddOptions<LoginBootstrapOptions>()
+    .Bind(builder.Configuration.GetSection(LoginBootstrapOptions.SectionName))
+    .Validate(
+        options => string.IsNullOrWhiteSpace(options.Username)
+            || UserRules.ProblemWith(
+                options.Username,
+                options.Password,
+                options.ActorId,
+                options.ProjectId,
+                options.Capabilities is { Count: > 0 } capabilities ? capabilities : UserRules.DefaultCapabilities) is null,
+        "ControlPlane:Auth:Bootstrap needs a password, an actorId (or a username to default from), a positive projectId, and capabilities this build enforces.")
+    .ValidateOnStart();
 builder.Services.AddSingleton<IAccessTokenIssuer, DevelopmentAccessTokenIssuer>();
+// A user is a row, not configuration: created and deleted at runtime, shared by every instance. ASP.NET Core Identity
+// owns the password hash and the unique username; UserStore is a thin wrapper over UserManager. AGENTS rule 4,
+// ADR-0047. AddIdentityCore adds no cookie scheme, so the API's bearer authentication is unaffected.
+builder.Services
+    .AddIdentityCore<User>()
+    .AddEntityFrameworkStores<ControlPlaneDbContext>();
+builder.Services.AddScoped<IUserStore, UserStore>();
+
+// Identity's password policy is a length floor, not a character-class rule. A generated password here is 32
+// characters from RandomNumberGenerator, so its entropy comes from length; requiring an uppercase letter or a symbol
+// would only reject a strong generated value while adding nothing to a guess's cost. The floor still refuses a
+// one-character password. ADR-0047.
+builder.Services.Configure<IdentityOptions>(options =>
+{
+    options.Password.RequiredLength = 12;
+    options.Password.RequireDigit = false;
+    options.Password.RequireLowercase = false;
+    options.Password.RequireUppercase = false;
+    options.Password.RequireNonAlphanumeric = false;
+});
 
 builder.Services.AddSingleton(TimeProvider.System);
 
@@ -312,9 +339,23 @@ app.MapFallback(
         statusCode: StatusCodes.Status404NotFound));
 app.MapFallbackToFile("index.html");
 
+// The `users` verb runs before the host starts: it is a developer command over the credential file the host reads,
+// not an endpoint. It needs the built container (for the project store) and the host's own configuration, so it is
+// dispatched here rather than from a separate executable that would have to repeat both. ADR-0046.
+if (args.Contains(UsersCommand.Verb, StringComparer.Ordinal))
+{
+    // `create`, `delete`, and `list` are file operations; only `provision` and a `create` without --project-id
+    // need the database, and that command migrates on demand. Migrating here would make a credential command
+    // require a running PostgreSQL for work it does not do.
+    var verbAt = Array.IndexOf(args, UsersCommand.Verb);
+    return await UsersCommand.RunAsync(args[verbAt..], app.Services);
+}
+
 app.InitializeDatabase();
+await app.SeedUserAsync();
 
 await app.RunAsync();
+return 0;
 
 public partial class Program
 {
@@ -322,13 +363,4 @@ public partial class Program
     protected Program()
     {
     }
-
-    private static bool IsUsableCredential(LoginCredential credential) =>
-        !string.IsNullOrWhiteSpace(credential.Username)
-        && !string.IsNullOrEmpty(credential.Password)
-        && !string.IsNullOrWhiteSpace(credential.ActorId)
-        && credential.ProjectId > 0
-        && credential.Capabilities is { } capabilities
-        && capabilities.All(capability =>
-            ControlPlaneCapabilities.All.Contains(capability, StringComparer.Ordinal));
 }

@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 
 namespace ForgeFleet.ControlPlane.Auth;
@@ -14,7 +11,7 @@ public static class LoginEndpoints
 {
     public static IEndpointRouteBuilder MapLoginEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapPost("/v1/auth/login", Login);
+        endpoints.MapPost("/v1/auth/login", LoginAsync);
         return endpoints;
     }
 
@@ -23,14 +20,17 @@ public static class LoginEndpoints
     /// <c>400</c> for a body field the server refuses. An install without configured credentials answers
     /// <c>503</c> rather than treating every caller as having no password.
     /// </summary>
-    private static IResult Login(
+    private static async Task<IResult> LoginAsync(
         LoginRequest? request,
         IOptions<LoginOptions> options,
         IAccessTokenIssuer issuer,
-        IHostEnvironment environment)
+        IUserStore users,
+        IHostEnvironment environment,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(issuer);
+        ArgumentNullException.ThrowIfNull(users);
         ArgumentNullException.ThrowIfNull(environment);
 
         var configured = options.Value;
@@ -68,30 +68,16 @@ public static class LoginEndpoints
             return InvalidCredentials();
         }
 
-        var username = request.Username.Trim();
-        var credential = configured.Credentials.FirstOrDefault(candidate =>
-            string.Equals(candidate.Username, username, StringComparison.Ordinal));
-
-        // The same answer for an unknown user and a wrong password: a successful lookup must not tell an
-        // attacker which half was correct.
-        if (credential is null || !PasswordsMatch(credential.Password, request.Password))
+        // A user is a row, so two instances read the same set and a user created at runtime can sign in without a
+        // restart. The store answers an unknown user and a wrong password the same way. ADR-0047.
+        var user = await users.AuthenticateAsync(request.Username.Trim(), request.Password, cancellationToken);
+        if (user is null)
         {
             return InvalidCredentials();
         }
 
-        var issued = issuer.Issue(credential);
+        var issued = issuer.Issue(user);
         return Results.Ok(new LoginResponse(issued.Token, issued.ExpiresAt));
-    }
-
-    /// <summary>
-    /// Compares digests of equal length rather than the secrets themselves, so the comparison takes the same
-    /// time whether the values differ in the first byte or the last.
-    /// </summary>
-    private static bool PasswordsMatch(string expected, string supplied)
-    {
-        var expectedDigest = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
-        var suppliedDigest = SHA256.HashData(Encoding.UTF8.GetBytes(supplied));
-        return CryptographicOperations.FixedTimeEquals(expectedDigest, suppliedDigest);
     }
 
     private static IResult InvalidCredentials() =>

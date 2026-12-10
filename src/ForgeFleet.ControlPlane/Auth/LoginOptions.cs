@@ -1,9 +1,12 @@
 namespace ForgeFleet.ControlPlane.Auth;
 
 /// <summary>
-/// The configured console sign-in. A credential names the actor and project a token is minted for, so the
-/// endpoint never invents either from the request body. Disabled by default and unavailable outside the
-/// Development issuer, because production identity is still undecided. ADR-0003.
+/// The console sign-in's policy. The credentials themselves are rows in <c>control_plane.users</c>, not
+/// configuration: a user is created and deleted at runtime by the <c>users</c> command, and two Control Plane
+/// instances must read the same set. This type holds what an operator configures — whether sign-in is on, the token
+/// lifetime, the audience, and whether the bootstrap credential from configuration is honoured.
+/// DISABLED by default and unavailable outside the Development issuer, because production identity is still
+/// undecided. ADR-0003, ADR-0047.
 /// </summary>
 public sealed class LoginOptions
 {
@@ -24,6 +27,5 @@ public sealed class LoginOptions
     /// </summary>
     public string Audience { get; init; } = "forgefleet-control-plane";
 
-    /// <summary>The configured operators. Empty means login cannot be enabled.</summary>
-    public IReadOnlyList<LoginCredential> Credentials { get; init; } = [];
+
 }

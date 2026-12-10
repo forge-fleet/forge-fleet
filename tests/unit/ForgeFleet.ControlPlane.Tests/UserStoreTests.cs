@@ -1,0 +1,105 @@
+using ForgeFleet.ControlPlane.Auth;
+using ForgeFleet.ControlPlane.Persistence;
+
+namespace ForgeFleet.ControlPlane.Tests;
+
+/// <summary>
+/// The console user store over ASP.NET Core Identity against real PostgreSQL: a created user authenticates, the row's
+/// password is Identity's hash rather than plaintext, a wrong password and an unknown user are the same answer, the
+/// username is unique, and the bootstrap seed never rotates a password. Those are the properties sign-in depends on.
+/// ADR-0003, ADR-0047.
+/// </summary>
+public sealed class UserStoreTests(PostgresFixture fixture) : IClassFixture<PostgresFixture>, IAsyncLifetime
+{
+    private long _projectId;
+
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        await using var db = await fixture.CreateDbContextAsync();
+        _projectId = await TestProjects.SeedAsync(db);
+    }
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
+    private static NewUser NewUser(string username, string password = "a-real-test-password", long projectId = 1) =>
+        new()
+        {
+            Username = username,
+            Password = password,
+            ActorId = $"{username}-actor",
+            ProjectId = projectId,
+            Capabilities = ["steer", "tasks"],
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+
+    private Task<UserStore> StoreAsync() => TestUsers.CreateStoreAsync(fixture);
+
+    [Fact]
+    public async Task A_created_user_authenticates_and_the_row_holds_an_identity_hash()
+    {
+        var store = await StoreAsync();
+        await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        var authenticated = await store.AuthenticateAsync("alice", "a-real-test-password", CancellationToken.None);
+        Assert.NotNull(authenticated);
+        Assert.Equal(_projectId, authenticated.ProjectId);
+        Assert.Equal(["steer", "tasks"], authenticated.Capabilities);
+
+        await using var db = await fixture.CreateDbContextAsync();
+        var row = db.Users.Single();
+        Assert.NotNull(row.PasswordHash);
+        Assert.DoesNotContain("a-real-test-password", row.PasswordHash, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("alice", "wrong-test-password")]
+    [InlineData("nobody", "a-real-test-password")]
+    public async Task A_wrong_password_and_an_unknown_user_are_both_refused(string username, string password)
+    {
+        var store = await StoreAsync();
+        await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        Assert.Null(await store.AuthenticateAsync(username, password, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task The_username_is_unique()
+    {
+        var store = await StoreAsync();
+        await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        // Identity's normalized-username index is the guarantee, so the second create is refused rather than
+        // producing a second operator with the same name.
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Ensure_updates_the_claims_but_never_the_password()
+    {
+        var store = await StoreAsync();
+        await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        // The stack re-runs its bootstrap on every start; a restart must not rotate a credential out from under
+        // whoever is signed in. ADR-0047.
+        await store.EnsureAsync(
+            NewUser("alice", password: "a-different-test-password", projectId: _projectId) with { Capabilities = ["steer"] },
+            CancellationToken.None);
+
+        Assert.NotNull(await store.AuthenticateAsync("alice", "a-real-test-password", CancellationToken.None));
+        Assert.Null(await store.AuthenticateAsync("alice", "a-different-test-password", CancellationToken.None));
+        Assert.Equal(["steer"], (await store.ListAsync(CancellationToken.None)).Single().Capabilities);
+    }
+
+    [Fact]
+    public async Task Delete_removes_the_user_and_is_false_for_an_unknown_name()
+    {
+        var store = await StoreAsync();
+        await store.CreateAsync(NewUser("alice", projectId: _projectId), CancellationToken.None);
+
+        Assert.True(await store.DeleteAsync("alice", CancellationToken.None));
+        Assert.False(await store.DeleteAsync("alice", CancellationToken.None));
+        Assert.Empty(await store.ListAsync(CancellationToken.None));
+    }
+}

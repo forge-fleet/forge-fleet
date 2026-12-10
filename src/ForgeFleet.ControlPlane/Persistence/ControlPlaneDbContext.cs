@@ -1,12 +1,16 @@
+using ForgeFleet.ControlPlane.Auth;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
 namespace ForgeFleet.ControlPlane.Persistence;
 
 /// <summary>
-/// PostgreSQL persistence for the Control Plane's run and command state. SPEC §10, §16.4.
+/// PostgreSQL persistence for the Control Plane's run and command state. It derives from
+/// <see cref="IdentityDbContext{TUser}"/> so a console user is created, hashed, and checked by ASP.NET Core Identity's
+/// <c>UserManager</c> and <c>PasswordHasher</c> rather than a hand-written implementation. SPEC §10, §9.1.
 /// </summary>
 public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext> options)
-    : DbContext(options)
+    : IdentityDbContext<User>(options)
 {
     public DbSet<ProjectRecord> Projects => Set<ProjectRecord>();
     public DbSet<AgentRunRecord> AgentRuns => Set<AgentRunRecord>();
@@ -34,13 +38,21 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
     /// </summary>
     public const int MaxIdentifierLength = 200;
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    protected override void OnModelCreating(ModelBuilder builder)
     {
-        modelBuilder.HasDefaultSchema(Schema);
+        builder.HasDefaultSchema(Schema);
+        // Identity maps its own tables (users, roles, claims, logins, tokens) in this base call. The default schema
+        // above applies to them too, so they land in control_plane beside the rest of this service's tables.
+        base.OnModelCreating(builder);
+
+        // Identity's passkey support (added in .NET 10) maps a keyless helper type this API never uses; there is no
+        // WebAuthn surface here, so it stays out of the model rather than gaining a table nobody reads. ADR-0047.
+        builder.Ignore<Microsoft.AspNetCore.Identity.IdentityPasskeyData>();
+
         // Keep this service's migration history inside its own schema. Without this, two contexts
         // in one database would share public."__EFMigrationsHistory" and each would see the
         // other's rows — a rollback by one service would then reason about the other's history.
-        modelBuilder.Entity<ProjectRecord>(project =>
+        builder.Entity<ProjectRecord>(project =>
         {
             project.ToTable("projects");
             project.HasKey(p => p.ProjectId);
@@ -55,7 +67,25 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             project.HasIndex(p => p.OwnerActorId);
         });
 
-        modelBuilder.Entity<TaskRecord>(task =>
+        // Identity maps its own tables and its own password-hash and normalized-username columns; only the claims a
+        // token needs are ours. The username is Identity's UserName, unique through its normalized index. The actor
+        // and project are claims the endpoints still prove ownership of, and a project cannot be deleted out from
+        // under a credential that names it. SPEC §9.1, ADR-0030, ADR-0047.
+        builder.Entity<User>(user =>
+        {
+            user.ToTable("users");
+            user.Property(u => u.ActorId).HasMaxLength(MaxIdentifierLength).IsRequired();
+            // A primitive collection, not a scalar mapped to text[]: EF then treats it as the set it is, so a query
+            // and a change to it behave like any other collection. SPEC §10.
+            user.PrimitiveCollection(u => u.Capabilities);
+
+            user.HasOne<ProjectRecord>()
+                .WithMany()
+                .HasForeignKey(u => u.ProjectId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<TaskRecord>(task =>
         {
             task.ToTable("tasks");
             task.HasKey(t => t.TaskId);
@@ -75,7 +105,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
-        modelBuilder.Entity<TaskRevisionRecord>(revision =>
+        builder.Entity<TaskRevisionRecord>(revision =>
         {
             revision.ToTable("task_revisions");
             // A revision is identified by its task and its number, so the composite key makes
@@ -98,7 +128,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
-        modelBuilder.Entity<AgentRunRecord>(run =>
+        builder.Entity<AgentRunRecord>(run =>
         {
             run.ToTable("agent_runs");
             run.HasKey(r => r.RunId);
@@ -186,7 +216,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
-        modelBuilder.Entity<CommandRecord>(command =>
+        builder.Entity<CommandRecord>(command =>
         {
             command.ToTable("commands");
             command.HasKey(c => c.CommandId);
@@ -221,7 +251,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
-        modelBuilder.Entity<CommandDeliveryRecord>(delivery =>
+        builder.Entity<CommandDeliveryRecord>(delivery =>
         {
             delivery.ToTable("command_deliveries");
             // A delivery is keyed by the command and the claiming epoch, because one command may be
@@ -250,7 +280,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
-        modelBuilder.Entity<AgentEventRecord>(events =>
+        builder.Entity<AgentEventRecord>(events =>
         {
             events.ToTable("agent_events");
             events.HasKey(e => e.EventId);
@@ -269,7 +299,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             events.HasIndex(e => new { e.RunId, e.Sequence }).IsUnique();
         });
 
-        modelBuilder.Entity<WorkerRecord>(worker =>
+        builder.Entity<WorkerRecord>(worker =>
         {
             worker.ToTable("workers");
             worker.HasKey(w => w.WorkerId);
@@ -281,7 +311,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             worker.Property(w => w.Capabilities).HasColumnType("text[]");
         });
 
-        modelBuilder.Entity<AuditEventRecord>(audit =>
+        builder.Entity<AuditEventRecord>(audit =>
         {
             audit.ToTable("audit_events");
             audit.HasKey(e => e.AuditEventId);
@@ -306,7 +336,7 @@ public sealed class ControlPlaneDbContext(DbContextOptions<ControlPlaneDbContext
             // the project's own visibility), and an audit row must outlive the run it records. SPEC §10.
         });
 
-        modelBuilder.Entity<LeaseRecord>(lease =>
+        builder.Entity<LeaseRecord>(lease =>
         {
             lease.ToTable("leases");
             lease.HasKey(l => l.LeaseId);
