@@ -358,8 +358,9 @@ to change that rule.
   already a per-run cursor.
 - **An event is a row, written with the change it describes, ordered per run.** `control_plane.agent_events`
   is the one durable history — the outbox was retired into it ([ADR-0023](docs/adr/0023-durable-agent-event-log.md)).
-  `Sequence` is a per-run stream, dense from 1, unique by index, so ordering is the write's property, not a
-  timestamp's. Every writer appends through `AgentEventLog.Append` in the same transaction as its state
+  `Sequence` is a per-run stream, dense from 1 at the write and unique by index, so ordering is the
+  write's property, not a timestamp's. Retention may later delete a prefix and leave a gap; it never
+  renumbers a survivor, and the pruned high-water mark keeps the next append above it (ADR-0042). Every writer appends through `AgentEventLog.Append` in the same transaction as its state
   change: an event without its change, or a change without its event, is the bug — except the
   `Starting → Pending` lease requeue, worker registration, and recording a run's `WorkspaceId`, none of
   which has a vocabulary name in the per-run stream it would have to join; the two gaps are recorded in

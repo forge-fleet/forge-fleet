@@ -20,7 +20,10 @@ public sealed record AgentEvent
     public required long EventId { get; init; }
     public required long RunId { get; init; }
 
-    /// <summary>Position in this run's stream, unique within the run and dense from 1. SPEC §10.</summary>
+    /// <summary>
+    /// Position in this run's stream, unique within the run and dense from 1 at the write. Retention may
+    /// later delete a prefix and leave a gap; a survivor keeps this value. SPEC §10, ADR-0042.
+    /// </summary>
     public required long Sequence { get; init; }
 
     /// <summary>One of <see cref="AgentEventNames"/>; the vocabulary lives in exactly that type.</summary>
