@@ -163,8 +163,7 @@ frontmatter check — with coverage collected, on every pull request and on ever
 green local run means a green pipeline. The gate lives in
 [.github/workflows/ci.yml](.github/workflows/ci.yml); change both together or not at all. The console's
 type-check, Vitest suite, and Vite build run in that required workflow, because the console is a
-required product surface and its build is what the Control Plane image serves, and they also run in
-the focused [.github/workflows/console.yml](.github/workflows/console.yml) when the console changes.
+required product surface and its build is what the Control Plane image serves.
 
 **`ci.yml` must never gain a `paths` filter.** Its job, "Build, test, format", is the required
 status check in the `main` ruleset. A filtered workflow reports no status on an unmatched change,
@@ -172,8 +171,7 @@ so a required check would sit pending forever and block the merge. Expensive wor
 matters for some changes goes in its own workflow with its own filter — the multi-arch image check
 is [.github/workflows/images.yml](.github/workflows/images.yml), the egress chart check is
 [.github/workflows/egress-chart.yml](.github/workflows/egress-chart.yml), the gateway chart check is
-[.github/workflows/gateway-chart.yml](.github/workflows/gateway-chart.yml), and the focused console
-check is [.github/workflows/console.yml](.github/workflows/console.yml). A
+[.github/workflows/gateway-chart.yml](.github/workflows/gateway-chart.yml). A
 new filtered workflow must not be added to the ruleset's required checks unless it also runs on
 every change.
 
