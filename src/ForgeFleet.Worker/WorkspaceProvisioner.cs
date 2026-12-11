@@ -33,7 +33,7 @@ public sealed class WorkspaceProvisioner(
                 return new WorkspaceProvisionOutcome.Fenced();
             }
 
-            var desired = template.Render(runId, attemptId);
+            var desired = template.Render(runId, attemptId, leaseEpoch);
             await cluster.ApplyAsync(desired, fence, cancellationToken);
 
             if (!await fence(cancellationToken))

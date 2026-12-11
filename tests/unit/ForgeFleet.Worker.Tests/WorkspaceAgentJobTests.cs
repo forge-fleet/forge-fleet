@@ -39,9 +39,19 @@ public sealed class WorkspaceAgentJobTests
     }
 
     [Fact]
-    public void TheJobIsNamedFromTheAttempt_SoARetryConverges()
+    public void TheJobIsNamedFromTheAttemptAndEpoch_SoARequeueIsANewJob()
     {
-        Assert.Equal(AttemptWorkspaceNames.AgentJob("attempt-agent"), WorkspaceObjectRenderer.AgentJob(Desired()).Metadata.Name);
+        // Within one epoch the name is the same, so a reconcile pass reads the Job it created. A higher epoch is a new
+        // attempt at the same work and must start a new Job, not read the dead one (SPEC §11.3).
+        var first = WorkspaceObjectRenderer.AgentJob(Desired());
+        var again = WorkspaceObjectRenderer.AgentJob(Desired());
+        var requeued = WorkspaceObjectRenderer.AgentJob(
+            new WorkspaceTemplate(Workspace(), AgentEnabled()).Render(7, "attempt-agent", leaseEpoch: 2));
+
+        Assert.Equal(AttemptWorkspaceNames.AgentJob("attempt-agent", 1), first.Metadata.Name);
+        Assert.Equal(first.Metadata.Name, again.Metadata.Name);
+        Assert.NotEqual(first.Metadata.Name, requeued.Metadata.Name);
+        Assert.Equal("2", requeued.Metadata.Labels["forgefleet.io/lease-epoch"]);
     }
 
     [Fact]

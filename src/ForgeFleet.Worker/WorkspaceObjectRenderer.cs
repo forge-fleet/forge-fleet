@@ -267,7 +267,7 @@ public static class WorkspaceObjectRenderer
             {
                 Name = agent.Name,
                 NamespaceProperty = desired.Namespace,
-                Labels = LabelsWithComponent(desired, "agent"),
+                Labels = LabelsWith(desired, "agent", agent.LeaseEpoch),
             },
             Spec = new V1JobSpec
             {
@@ -276,7 +276,7 @@ public static class WorkspaceObjectRenderer
                 {
                     Metadata = new V1ObjectMeta
                     {
-                        Labels = LabelsWithComponent(desired, "agent"),
+                        Labels = LabelsWith(desired, "agent", agent.LeaseEpoch),
                     },
                     Spec = new V1PodSpec
                     {
@@ -307,6 +307,17 @@ public static class WorkspaceObjectRenderer
                 },
             },
         };
+    }
+
+    /// <summary>
+    /// The base labels, a component, and the lease epoch the object belongs to. The epoch is a label so a reader can tell
+    /// two attempts at the same work apart without parsing the name (SPEC §11.3).
+    /// </summary>
+    private static Dictionary<string, string> LabelsWith(WorkspaceDesiredState desired, string component, long leaseEpoch)
+    {
+        var labels = LabelsWithComponent(desired, component);
+        labels["forgefleet.io/lease-epoch"] = leaseEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return labels;
     }
 
     /// <summary>The base labels plus a component, so a query can tell the PVC from the quota without a name match.</summary>

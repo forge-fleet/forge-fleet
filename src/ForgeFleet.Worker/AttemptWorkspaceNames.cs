@@ -38,8 +38,12 @@ public static partial class AttemptWorkspaceNames
     /// <summary>The namespace for an attempt: <c>ws-</c> plus the attempt's label, which carries a digest.</summary>
     public static string Namespace(string attemptId) => NamespacePrefix + Sanitize(attemptId);
 
-    /// <summary>The agent Job's name. One per attempt, so a retry converges on the same Job.</summary>
-    public static string AgentJob(string attemptId) => Sanitize(attemptId) + AgentJobSuffix;
+    /// <summary>
+    /// The agent Job's name. One per attempt per lease epoch: a re-claim at a higher epoch is a new attempt at the same
+    /// work and gets a new Job, while a pass within one epoch renders the same name so convergence is a read.
+    /// </summary>
+    public static string AgentJob(string attemptId, long leaseEpoch) =>
+        $"{Sanitize(attemptId)}{AgentJobSuffix}-e{leaseEpoch.ToString(CultureInfo.InvariantCulture)}";
 
     /// <summary>The workspace PVC's name. It is never owned by a Job, so it outlives one (SPEC §16.8).</summary>
     public static string WorkspacePvc(string attemptId) => Sanitize(attemptId) + WorkspacePvcSuffix;

@@ -131,15 +131,24 @@ build_worker_image() {
   [ "$worker_image_built" = "1" ] && return 0
 
   require docker
+  # The token file's directory is where the temporary tarball goes, and `ensure_worker_token` has not run yet.
+  mkdir -p "$dev_dir"
   docker buildx build --build-context repo="$repo_root" \
     --tag "$worker_image" --load "$repo_root/images/worker" >/dev/null \
     || fail "the Worker image did not build"
-  # A kind node has its own image store; importing is what makes the tag resolvable inside the cluster. Skipped when the
-  # node is not a Docker container (a real cluster pulls from a registry the operator configured).
-  if docker exec -n desktop-control-plane true >/dev/null 2>&1; then
-    docker save "$worker_image" -o "$dev_dir/worker-image.tar" \
-      && docker exec -i desktop-control-plane ctr -n k8s.io images import - <"$dev_dir/worker-image.tar" >/dev/null \
-      && rm -f "$dev_dir/worker-image.tar"
+  # Docker Desktop cannot see the host image store, so the image is imported into the node's containerd. The node is the
+  # container the kubelet runs in, which the caller may name; on a cluster whose nodes are not Docker containers the image
+  # must come from a registry, and that is what WORKER_IMAGE (a digest) is for.
+  local node="${KIND_NODE:-desktop-control-plane}"
+  if docker inspect --type container "$node" >/dev/null 2>&1; then
+    local tarball
+    tarball=$(mktemp "${TMPDIR:-/tmp}/worker-image.XXXXXX.tar")
+    docker save "$worker_image" -o "$tarball" \
+      && docker exec -i "$node" ctr -n k8s.io images import - <"$tarball" >/dev/null \
+      || fail "the Worker image could not be imported into $node"
+    rm -f "$tarball"
+  else
+    log "no local node container '$node' to import into; the Worker image must be pullable (set WORKER_IMAGE to a registry digest)"
   fi
   worker_image_built=1
   log "worker image built: $worker_image"
