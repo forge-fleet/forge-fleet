@@ -136,6 +136,18 @@ public sealed class WorkspaceAgentJobTests
     }
 
     [Fact]
+    public void ALimitRangeDefaultAboveTheQuotaIsRefusedAtStartup()
+    {
+        // The Job takes its resources from the LimitRange, so a default larger than the quota is a Job admission refuses
+        // after the authority probe passed. The startup predicate catches it instead.
+        var options = Workspace();
+        options.LimitRange.DefaultMemory = "16Gi";
+        options.Quota.LimitsMemory = "8Gi";
+
+        Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
+    }
+
+    [Fact]
     public void AnInvalidAgentSpecIsRefusedBeforeItReachesTheApiServer()
     {
         // A RunAsUser of 0, a relative workspace path or a negative backoff is rejected by the API server at apply, which

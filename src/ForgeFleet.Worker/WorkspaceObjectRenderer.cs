@@ -232,9 +232,9 @@ public static class WorkspaceObjectRenderer
                 ReadOnlyRootFilesystem = false,
                 Capabilities = new V1Capabilities { Drop = ["ALL"] },
             },
-            // The same shape the namespace's quota is sized for. A constant here was a value the quota did not know about:
-            // lowering workspace.quota.limitsMemory below the constant made admission refuse the Job with a 403 the Worker
-            // read as an authority denial and stopped claiming work (SPEC §16.8).
+            // The LimitRange's per-container defaults, which the workspace's startup validation has already checked fit
+            // inside the quota. A constant here was a value the operator could not see, and a Job asking for more than the
+            // namespace allows is refused by admission rather than scheduled (SPEC §16.8).
             Resources = new V1ResourceRequirements
             {
                 Requests = new Dictionary<string, ResourceQuantity>

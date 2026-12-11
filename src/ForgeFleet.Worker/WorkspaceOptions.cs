@@ -76,7 +76,8 @@ public sealed class WorkspaceOptions
             && IsUsablePeer(workspace.Gateway.Namespace, workspace.Gateway.Port)
             && IsUsablePeer(workspace.Dns.Namespace, workspace.Dns.Port)
             && workspace.ReconcileInterval > TimeSpan.Zero
-            && workspace.MaxCleanupPerPass > 0);
+            && workspace.MaxCleanupPerPass > 0
+            && LimitRangeFitsQuota(workspace));
 
     /// <summary>
     /// A peer is usable when it names a namespace the renderer can select and a port a NetworkPolicy can
@@ -85,6 +86,60 @@ public sealed class WorkspaceOptions
     /// </summary>
     private static bool IsUsablePeer(string? peerNamespace, int port) =>
         WorkspacePeerNamespace.IsValid(peerNamespace) && port is > 0 and <= 65535;
+
+    /// <summary>
+    /// Whether one container's LimitRange defaults fit inside the namespace quota. The agent Job takes its resources from
+    /// the LimitRange, so a default above the quota is a Job that admission refuses — and the refusal arrives after the
+    /// Worker has passed its authority probe, which makes it a provisioning failure rather than a startup one. The
+    /// comparison is textual because the values are Kubernetes quantities; a value this cannot compare is treated as
+    /// fitting, so the check never refuses a configuration it does not understand (SPEC §16.8).
+    /// </summary>
+    private static bool LimitRangeFitsQuota(WorkspaceOptions workspace)
+    {
+        static bool Fits(string? perContainer, string? total) =>
+            !TryParseQuantity(perContainer, out var small)
+            || !TryParseQuantity(total, out var large)
+            || small <= large;
+
+        return Fits(workspace.LimitRange.DefaultCpu, workspace.Quota.LimitsCpu)
+            && Fits(workspace.LimitRange.DefaultMemory, workspace.Quota.LimitsMemory);
+    }
+
+    /// <summary>
+    /// A Kubernetes quantity as a comparable number, in the unit the value is expressed in. Only the forms the template
+    /// documents are understood — a plain number, `m`, `Mi`, `Gi` — and anything else returns <see langword="false"/> so the
+    /// caller can decline to judge it.
+    /// </summary>
+    private static bool TryParseQuantity(string? value, out double quantity)
+    {
+        quantity = 0;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        var text = value.Trim();
+        var multiplier = 1d;
+        foreach (var (suffix, factor) in (ReadOnlySpan<(string, double)>)[("Gi", 1024d * 1024 * 1024), ("Mi", 1024d * 1024), ("m", 0.001d)])
+        {
+            if (!text.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            multiplier = factor;
+            text = text[..^suffix.Length];
+            break;
+        }
+
+        if (!double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+        {
+            return false;
+        }
+
+        quantity = parsed * multiplier;
+        return quantity >= 0;
+    }
 
     /// <summary>The operator-facing refusal used by startup validation.</summary>
     public const string EnabledRequirementsMessage =

@@ -529,8 +529,9 @@ An install with login enabled but no credential or no single signing key fails s
 rather than accepting every caller. The SPA holds the minted token in memory only. A production
 identity issuer remains a later decision and will change this value and the credential shape.
 
-Services an attempt's tests need are rendered by the Worker into its namespace rather than started by the
-agent; the reasoning and the rejected alternative (giving the agent Pods and Roles) are in
+An attempt's tests that need a database or a cache are intended to get one rendered into their namespace by the Worker
+rather than started by the agent. That shape is a **proposal** today — the Worker renders the Job, PVC, quota, LimitRange
+and policies only — and the reasoning, the alternatives and the rejected option are in
 [agent container runtimes](../security/agent-container-runtime.md).
 
 ## 10. Worker reconciler design (.NET)
@@ -545,17 +546,17 @@ registration contract `WorkerRegistration` will write into exists ([§12.3](../.
 the reconciler that *drives* activation from observed state does not. No Job or Supervisor runs in the
 namespace yet.
 
-| Reconciler             | Responsibilities                              |
-| ---------------------- | --------------------------------------------- |
+| Reconciler             | Responsibilities                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | WorkerRegistration     | Identity, heartbeat, capabilities, activation — the **contract** exists (`/v1/workers/{id}`), the reconciler does not ([ADR-0025](../adr/0025-worker-registration-and-readiness.md)) |
-| WorkspaceReconciler    | Namespace/PVC/quota lifecycle — **implemented** for create/converge/delete, fenced by the lease ([ADR-0028](../adr/0028-worker-workspace-reconciler.md)) |
-| AgentRunReconciler     | Jobs, supervision, finalization, cancellation |
-| EgressPolicyReconciler | Desired vs applied ACL and probes             |
-| BuildReconciler        | Build jobs, result digest, deadline           |
-| DeploymentReconciler   | Preview and dependency resources              |
-| CleanupReconciler      | TTL, orphans, preservation and deletion       |
-| RegistryMaintenance    | Retention and safe garbage collection         |
-| SecurityValidation     | Continuous checks and fail-closed activation  |
+| WorkspaceReconciler    | Namespace/PVC/quota lifecycle — **implemented** for create/converge/delete, fenced by the lease ([ADR-0028](../adr/0028-worker-workspace-reconciler.md))                             |
+| AgentRunReconciler     | Jobs, supervision, finalization, cancellation                                                                                                                                        |
+| EgressPolicyReconciler | Desired vs applied ACL and probes                                                                                                                                                    |
+| BuildReconciler        | Build jobs, result digest, deadline                                                                                                                                                  |
+| DeploymentReconciler   | Preview and dependency resources                                                                                                                                                     |
+| CleanupReconciler      | TTL, orphans, preservation and deletion                                                                                                                                              |
+| RegistryMaintenance    | Retention and safe garbage collection                                                                                                                                                |
+| SecurityValidation     | Continuous checks and fail-closed activation                                                                                                                                         |
 
 Use deterministic names, owner metadata, idempotency keys, retry backoff, leases/fencing tokens,
 observed generations, and periodic resync in addition to watches
