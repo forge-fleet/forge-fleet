@@ -152,7 +152,12 @@ build_worker_image() {
       || fail "the Worker image could not be imported into $node"
     rm -f "$tarball"
   else
-    log "no local node container '$node' to import into; the Worker image must be pullable (set WORKER_IMAGE to a registry digest)"
+    # The default local tag exists only on this machine. A cluster whose nodes are not Docker containers cannot pull it,
+    # so the install would report success while the Worker sits in ImagePullBackOff. Fail and say what to do.
+    if [ "$worker_image" = "forgefleet/worker:local" ]; then
+      fail "no local node container '$node' to import '$worker_image' into, and that tag exists only on this machine. Set WORKER_IMAGE to a published digest (for example ghcr.io/forge-fleet/forge-fleet/worker@sha256:...), or KIND_NODE to the node container name."
+    fi
+    log "no local node container '$node'; '$worker_image' must be pullable from the cluster"
   fi
   worker_image_built=1
   log "worker image built: $worker_image"

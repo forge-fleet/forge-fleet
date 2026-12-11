@@ -72,6 +72,7 @@
     "hostnames",
     "httponly",
     "incluster",
+    "injective",
     "inlines",
     "isready",
     "issuecomment",

@@ -543,7 +543,7 @@ attempt namespace from a fixed template ([ADR-0021](../adr/0021-lease-lifecycle-
 [ADR-0025](../adr/0025-worker-registration-and-readiness.md),
 [ADR-0028](../adr/0028-worker-workspace-reconciler.md), [AGENTS.md](../../AGENTS.md)). The
 registration contract `WorkerRegistration` will write into exists ([§12.3](../../SPEC.md#123-control-plane-api--agent-runs));
-the reconciler that *drives* activation from observed state does not. No Job or Supervisor runs in the
+the reconciler that *drives* activation from observed state does not. No Supervisor runs in the
 namespace yet.
 
 | Reconciler             | Responsibilities                                                                                                                                                                     |

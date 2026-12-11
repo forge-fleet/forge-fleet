@@ -33,8 +33,8 @@ public static class MigrateCommand
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // A hook Job's only job is to fail loudly: a database that is down, or a role whose password does not match,
-            // must be one line and a non-zero exit, not a stack trace from a pod that then looks like a crash loop.
+            // An ordered step's only job is to fail loudly: a database that is down, or a role whose password does not
+            // match, must be one line and a non-zero exit, not a stack trace from a pod that then looks like a crash loop.
             Console.Error.WriteLine($"error: migration failed: {exception.Message}");
             return 1;
         }

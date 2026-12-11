@@ -123,13 +123,13 @@ clusterRole:
     - apiGroups: ["storage.k8s.io"]
       resources: ["storageclasses"]
       verbs: ["get"]
-    # Batch Jobs are the attempt runtime. The Worker creates one per attempt and deletes a Failed one so a requeued run can
-    # start again, and the startup probe asks for all three verbs. `scripts/worker/verify-worker-rbac.sh` asserts both
-    # directions — every verb the Worker asks for is present, and these three are present — so removing one fails the gate
-    # before a cluster sees it.
+    # Batch Jobs are the attempt runtime. The Worker creates one per attempt per lease epoch and reads it to converge; it
+    # never deletes one, because a requeue at a higher epoch gets a new name. `scripts/worker/verify-worker-rbac.sh`
+    # asserts both directions — every verb the Worker asks for is present, and these two are present — so removing one fails
+    # the gate before a cluster sees it.
     - apiGroups: ["batch"]
       resources: ["jobs"]
-      verbs: ["create", "get", "delete"]
+      verbs: ["create", "get"]
 
 resources:
   requests:

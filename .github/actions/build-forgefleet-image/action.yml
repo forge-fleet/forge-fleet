@@ -54,7 +54,7 @@ runs:
           exit 1
         fi
         if grep -qE 'COPY[[:space:]]+--from=repo' "$dockerfile"; then
-          echo "::${{ inputs.image }} copies from the named repo context; supplying it."
+          echo "::notice::${{ inputs.image }} copies from the named repo context; supplying it."
         fi
 
     - name: Build ${{ inputs.image }}
