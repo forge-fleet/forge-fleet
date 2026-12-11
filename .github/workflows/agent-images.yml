@@ -186,13 +186,17 @@ jobs:
       - name: Verify the Supervisor image
         run: ./scripts/m0/verify-supervisor-image.sh
 
-      # The Worker and egress images are new in #76. They have no verify script of their own yet, so the gate is that
-      # they build, and the build context is the repository the Worker's Dockerfile copies from.
+      # The Worker image is new in #76. It has no verify script of its own yet, so the gate is that it builds. Its
+      # Dockerfile names the repository as a *second* context (`COPY --from=repo`), so the default context is the image
+      # directory and `build-contexts` supplies the tree — passing only `context: .` leaves `repo` unresolved, which is
+      # the failure this step had on run 48677520528.
       - name: Build the Worker image
         uses: docker/build-push-action@v7.4.0
         with:
-          context: .
+          context: images/worker
           file: images/worker/Dockerfile
+          build-contexts: |
+            repo=${{ github.workspace }}
           platforms: linux/amd64,linux/arm64
           push: false
 
@@ -327,15 +331,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The repository is the build context: the Worker's Dockerfile copies its projects from it, and the default context
-      # is the image directory. `context: .` with a `file:` is what makes that work in one context rather than a named one.
+      # Two contexts: the image directory is the default one, and the repository is the named `repo` the Dockerfile copies
+      # its projects from. `build-contexts` is the action's input for that; passing only `context` leaves `repo` unresolved
+      # and buildx tries to pull it from Docker Hub.
       - name: Build and push the Worker
         if: needs.changes.outputs.worker == 'true'
         id: build
         uses: docker/build-push-action@v7.4.0
         with:
-          context: .
+          context: images/worker
           file: images/worker/Dockerfile
+          build-contexts: |
+            repo=${{ github.workspace }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
