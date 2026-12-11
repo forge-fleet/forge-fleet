@@ -12,8 +12,14 @@ namespace ForgeFleet.Worker;
 /// </remarks>
 public sealed record WorkspaceAgentSpec
 {
-    /// <summary>The Job's name, derived deterministically from the attempt id so a retry converges.</summary>
+    /// <summary>The Job's name, derived from the attempt id and lease epoch so a requeue is a different Job.</summary>
     public required string Name { get; init; }
+
+    /// <summary>
+    /// The lease epoch this Job belongs to. It is the label the reconcile path compares with the live Job, so a Failed Job
+    /// from an older epoch is replaced and a Failed Job from the current epoch is left for the Control Plane to fail.
+    /// </summary>
+    public required long LeaseEpoch { get; init; }
 
     /// <summary>The agent image, digest-pinned by the operator. A tag alone is refused by the chart's own check.</summary>
     public required string Image { get; init; }

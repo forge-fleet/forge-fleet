@@ -156,11 +156,11 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
     }
 
     /// <summary>
-    /// Create-the-Job-if-there-is-a-live-one-and-no-dead-one. A Job's pod template is immutable, so a converge pass never
-    /// replaces it: a running or succeeded Job is left exactly as it is. A <c>Failed</c> Job is deleted and recreated,
-    /// because the alternative is a run that can never start — a lease that expired and requeued the run at a higher epoch
-    /// would read the dead Job, treat it as convergence, and start no agent at all. The name is deterministic from the
-    /// attempt, so the replacement is the same Job, not a second one (SPEC §16.7, §11.3, ADR-0028).
+    /// Ensure this epoch's Job exists. The name carries the lease epoch, so a requeued run at a higher epoch addresses a
+    /// different Job and starts a fresh attempt, while a pass within the same epoch reads the Job it created and creates
+    /// nothing. A <c>Failed</c> Job at the current epoch is left alone: its attempt is over and the Control Plane decides
+    /// what the run does next. Recreating it here restarted a failing agent on every reconcile pass (SPEC §16.7, §11.3,
+    /// ADR-0028).
     /// </summary>
     private async Task EnsureAgentJobAsync(
         WorkspaceDesiredState desired,
@@ -170,39 +170,16 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
     {
         try
         {
-            var live = await client.BatchV1.ReadNamespacedJobAsync(agent.Name, ns, pretty: null, cancellationToken);
-            if (live.Status?.Failed is not > 0)
-            {
-                return;
-            }
-
-            if (logger.IsEnabled(LogLevel.Information))
-            {
-                logger.LogInformation(
-                    "The attempt Job {JobName} for run is Failed; deleting it so the attempt can start again.",
-                    agent.Name);
-            }
-
-            // Foreground so the old pods are gone before the same name is created again; a background delete would leave
-            // the create racing a terminating Job.
-            await client.BatchV1.DeleteNamespacedJobAsync(
-                agent.Name,
-                ns,
-                pretty: null,
-                dryRun: null,
-                gracePeriodSeconds: null,
-                orphanDependents: null,
-                propagationPolicy: "Foreground",
-                body: null,
-                cancellationToken: cancellationToken);
+            await client.BatchV1.ReadNamespacedJobAsync(agent.Name, ns, pretty: null, cancellationToken);
+            return;
         }
         catch (HttpOperationException ex) when (ex.Response?.StatusCode is HttpStatusCode.NotFound)
         {
-            // No Job yet: create one below.
+            // Create it below.
         }
         catch (HttpOperationException ex) when (IsDenied(ex))
         {
-            throw Denied($"read or delete the attempt Job '{agent.Name}'", ex);
+            throw Denied($"read the attempt Job '{agent.Name}'", ex);
         }
 
         try
@@ -562,46 +539,7 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
         }
     }
 
-    /// <summary>
-    /// Whether the API server refused because this identity may not perform the call — as opposed to a quota or admission
-    /// policy refusing an object it was already authorized to create.
-    /// </summary>
-    /// <remarks>
-    /// Kubernetes answers <c>403</c> for both. The distinction is the <c>reason</c>: a <c>Forbidden</c> (or missing)
-    /// reason with no resource-specific status is an RBAC refusal, while a <c>ResourceQuota</c> or <c>LimitRange</c>
-    /// denial carries its own reason and a <c>details</c> entry. Treating the second as an authority denial made a lowered
-    /// quota stop the Worker from taking any work, which is the opposite of what an operator lowering a quota intends
-    /// (SPEC §19, §16.8).
-    /// </remarks>
-    private static bool IsDenied(HttpOperationException exception)
-    {
-        if (exception.Response?.StatusCode is not (HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized))
-        {
-            return false;
-        }
-
-        var status = exception.Response.Content is { Length: > 0 } body ? ReadStatus(body) : null;
-        return status?.Reason switch
-        {
-            "Forbidden" or null => true,
-            // An admission refusal of a specific object, not a refusal of the caller's authority.
-            "ResourceQuota" or "LimitRanger" => false,
-            _ => true,
-        };
-    }
-
-    /// <summary>The <c>Status</c> reason from an error body, or <see langword="null"/> when the body is not one.</summary>
-    private static V1Status? ReadStatus(string body)
-    {
-        try
-        {
-            return System.Text.Json.JsonSerializer.Deserialize<V1Status>(body);
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return null;
-        }
-    }
+    private static bool IsDenied(HttpOperationException exception) => KubernetesRefusal.IsAuthorityDenied(exception);
 
     private static WorkspaceAuthorityDeniedException Denied(string operation, HttpOperationException inner) =>
         new(

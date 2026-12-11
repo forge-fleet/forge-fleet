@@ -16,9 +16,10 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options, WorkspaceAgentOp
     /// The desired state for <paramref name="attemptId"/> on <paramref name="runId"/>, validated before it is
     /// returned so a model that fails a negative control is never rendered or applied.
     /// </summary>
-    public WorkspaceDesiredState Render(long runId, string attemptId)
+    public WorkspaceDesiredState Render(long runId, string attemptId, long leaseEpoch = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(runId);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(leaseEpoch);
         ArgumentException.ThrowIfNullOrWhiteSpace(attemptId);
 
         var labels = WorkspaceLabels.For(runId, attemptId);
@@ -93,7 +94,10 @@ public sealed class WorkspaceTemplate(WorkspaceOptions options, WorkspaceAgentOp
             {
                 Agent = new WorkspaceAgentSpec
                 {
-                    Name = AttemptWorkspaceNames.AgentJob(attemptId),
+                    // The epoch is part of the name, so a run requeued at a higher epoch starts a new Job rather than
+                    // reading the dead one. A same-epoch pass renders the same name, so convergence is a read.
+                    Name = AttemptWorkspaceNames.AgentJob(attemptId, leaseEpoch),
+                    LeaseEpoch = leaseEpoch,
                     Image = Required(agent.Image, "Agent:Image"),
                     Command = agent.Command,
                     BackoffLimit = agent.BackoffLimit,

@@ -123,6 +123,7 @@
     "plpgsql",
     "Procfile",
     "psql",
+    "pullable",
     "pypi",
     "pytest",
     "pythonhosted",
