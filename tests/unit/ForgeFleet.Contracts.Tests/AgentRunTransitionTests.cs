@@ -45,6 +45,7 @@ public sealed class AgentRunTransitionTests
     [InlineData(AgentRunState.Paused, AgentRunState.Running)]
     [InlineData(AgentRunState.Paused, AgentRunState.Finalizing)]
     [InlineData(AgentRunState.Finalizing, AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Finalizing, AgentRunState.Finished)]
     [InlineData(AgentRunState.Terminating, AgentRunState.Checkpointing)]
     [InlineData(AgentRunState.Terminating, AgentRunState.Finished)]
     [InlineData(AgentRunState.Checkpointing, AgentRunState.Finished)]
@@ -89,6 +90,51 @@ public sealed class AgentRunTransitionTests
 
         Assert.Equal(2, run.Version);
         Assert.Equal(Now, run.StartedAt);
+    }
+
+    [Fact]
+    public void TryComplete_MovesRunningThroughFinalizingToFinished_WithTheReportedOutcome()
+    {
+        var run = CreateRun();
+        run.TryTransition(AgentRunState.Starting, Now);
+        run.TryTransition(AgentRunState.Running, Now);
+        var version = run.Version;
+
+        Assert.True(run.TryComplete(AgentRunOutcome.Completed, Now.AddMinutes(5)));
+
+        Assert.Equal(AgentRunState.Finished, run.State);
+        Assert.Equal(AgentRunOutcome.Completed, run.Outcome);
+        Assert.Equal(Now.AddMinutes(5), run.FinishedAt);
+        Assert.Equal(version + 2, run.Version);
+    }
+
+    [Fact]
+    public void TryComplete_FromFinalizing_FinishesWithTheReportedOutcome()
+    {
+        var run = CreateRunIn(AgentRunState.Finalizing);
+        var version = run.Version;
+
+        Assert.True(run.TryComplete(AgentRunOutcome.Failed, Now.AddMinutes(5)));
+
+        Assert.Equal(AgentRunState.Finished, run.State);
+        Assert.Equal(AgentRunOutcome.Failed, run.Outcome);
+        Assert.Equal(version + 1, run.Version);
+    }
+
+    [Theory]
+    [InlineData(AgentRunState.Pending)]
+    [InlineData(AgentRunState.Starting)]
+    [InlineData(AgentRunState.Terminating)]
+    [InlineData(AgentRunState.Finished)]
+    public void TryComplete_IsRefusedFromAStateThePlatformAlreadyDecided(AgentRunState state)
+    {
+        var run = CreateRunIn(state);
+        var version = run.Version;
+
+        Assert.False(run.TryComplete(AgentRunOutcome.Completed, Now.AddMinutes(5)));
+        Assert.Equal(state, run.State);
+        Assert.Equal(version, run.Version);
+        Assert.Null(run.Outcome);
     }
 
     [Fact]
@@ -159,6 +205,42 @@ public sealed class AgentRunTransitionTests
         var epoch = run.AdvanceLeaseEpoch();
         Assert.Equal(1, epoch);
         Assert.Equal(1, run.LeaseEpoch);
+    }
+
+    private static AgentRun CreateRunIn(AgentRunState state)
+    {
+        var run = CreateRun();
+        if (state is AgentRunState.Pending)
+        {
+            return run;
+        }
+
+        Assert.True(run.TryTransition(AgentRunState.Starting, Now));
+        if (state is AgentRunState.Starting)
+        {
+            return run;
+        }
+
+        Assert.True(run.TryTransition(AgentRunState.Running, Now));
+        if (state is AgentRunState.Running)
+        {
+            return run;
+        }
+
+        if (state is AgentRunState.Finalizing)
+        {
+            Assert.True(run.TryTransition(AgentRunState.Finalizing, Now));
+            return run;
+        }
+
+        Assert.True(run.TryTransition(AgentRunState.Terminating, Now));
+        if (state is AgentRunState.Terminating)
+        {
+            return run;
+        }
+
+        Assert.True(run.TryTransition(AgentRunState.Finished, Now));
+        return run;
     }
 
     [Fact]

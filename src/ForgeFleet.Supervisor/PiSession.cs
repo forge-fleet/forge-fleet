@@ -30,8 +30,12 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
     /// </summary>
     public const int MaxRetainedEventChars = 2 * 1024 * 1024;
 
+    private const int NoExitCode = int.MinValue;
+
     private readonly Lock _cleanupGate = new();
     private readonly Lock _tailGate = new();
+    private readonly TaskCompletionSource<RuntimeSessionExit> _exit =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Queue<RuntimeEvent> _tail = new();
     private Task _stdoutPump = Task.CompletedTask;
     private Task _stderrPump = Task.CompletedTask;
@@ -39,6 +43,8 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
     private PiTransport? _transport;
     private int _finished;
     private int _exitHandled;
+    private int _exitObserved;
+    private int _exitCode = NoExitCode;
     private int _droppedEvents;
     private int _malformedRecords;
     private int _tailChars;
@@ -87,6 +93,52 @@ internal sealed class PiSession(string id, string agentDirectory, PiSteerChannel
     }
 
     public void MarkFinished() => Interlocked.Exchange(ref _finished, 1);
+
+    /// <summary>
+    /// The adapter's terminal result task. It completes once, when the process exits, the stdout pump fails, or a stop
+    /// ends the session, so a Supervisor waiting on it cannot miss an exit that happened before it subscribed.
+    /// SPEC §11.2, §11.4.
+    /// </summary>
+    public Task<RuntimeSessionExit> ExitTask => _exit.Task;
+
+    /// <summary>The exit code the transport or the bridge reported, or <see langword="null"/> when none was observed.</summary>
+    public int? ExitCode
+    {
+        get
+        {
+            var code = Volatile.Read(ref _exitCode);
+            return code == NoExitCode ? null : code;
+        }
+    }
+
+    /// <summary>
+    /// Records an exit code without completing the session, because a bridge reports it just before the stream closes
+    /// and the reaper is what publishes the terminal result. A later record wins, so a record the agent forges before
+    /// its own exit cannot outlast the bridge's real result. SPEC §11.4.
+    /// </summary>
+    public void RecordExitCode(int? exitCode)
+    {
+        if (exitCode is not { } code)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _exitCode, code);
+    }
+
+    /// <summary>
+    /// Publishes the session's one terminal result. The first caller wins, so a natural exit, a failed pump, and an
+    /// explicit stop cannot report three different results for one session. SPEC §11.2, §11.4.
+    /// </summary>
+    public void MarkExited(int? exitCode, string? detail)
+    {
+        RecordExitCode(exitCode);
+
+        if (Interlocked.Exchange(ref _exitObserved, 1) == 0)
+        {
+            _exit.TrySetResult(new RuntimeSessionExit(ExitCode, detail));
+        }
+    }
 
     public bool TryBeginExit() => Interlocked.Exchange(ref _exitHandled, 1) == 0;
 

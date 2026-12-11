@@ -35,6 +35,14 @@ public interface IAgentRuntime
     IAsyncEnumerable<RuntimeEvent> EventsAsync(string sessionId, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Waits for the adapter's session to end and reports how it ended. A session that finished before this call
+    /// still returns its recorded result, so a late observer does not mistake a completed run for a live one.
+    /// The Supervisor uses this to report the run finished instead of waiting for the run's deadline.
+    /// SPEC §11.2, §11.4, §16.7.
+    /// </summary>
+    Task<RuntimeSessionExit> WaitForExitAsync(string sessionId, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Ends the session: stops the turn and releases the adapter's resources for it. Called when the Supervisor is
     /// closing a run it will no longer hold — a refused start report, a lost lease, or shutdown — so no orphan session
     /// outlives the run. It is not a checkpoint and does not promise the provider stopped billing. SPEC §16.7, LLM-04.

@@ -22,6 +22,7 @@ public sealed class FakeAgentRuntime : IAgentRuntime
     private readonly List<AgentInstruction> _queue = [];
     private readonly Dictionary<string, AgentRunState> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Channel<RuntimeEvent>> _events = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource<RuntimeSessionExit>> _exits = new(StringComparer.Ordinal);
     private int _nextSession;
 
     /// <summary>
@@ -68,6 +69,8 @@ public sealed class FakeAgentRuntime : IAgentRuntime
             var sessionId = $"fake-session-{++_nextSession}";
             _sessions[sessionId] = AgentRunState.Running;
             _events[sessionId] = Channel.CreateUnbounded<RuntimeEvent>();
+            _exits[sessionId] = new TaskCompletionSource<RuntimeSessionExit>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
 
             // A session event is the Supervisor's observation of its own action, not the agent's claim.
             _events[sessionId].Writer.TryWrite(new RuntimeEvent(
@@ -138,6 +141,45 @@ public sealed class FakeAgentRuntime : IAgentRuntime
         }
     }
 
+    /// <summary>
+    /// A session that has not ended waits; a session that was stopped or expired completes with its recorded result.
+    /// The fake never invents a successful exit: a test that wants <c>Completed</c> calls <see cref="EndSession"/>
+    /// with exit code zero. SPEC §11.2, §11.4.
+    /// </summary>
+    public async Task<RuntimeSessionExit> WaitForExitAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        TaskCompletionSource<RuntimeSessionExit>? exit;
+        lock (_gate)
+        {
+            _exits.TryGetValue(sessionId, out exit);
+        }
+
+        return exit is null
+            ? new RuntimeSessionExit(null, $"No session '{sessionId}' is running.")
+            : await exit.Task.WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Ends a session as the adapter would when its process exits, with the code the Supervisor must map. A zero
+    /// exit is <c>Completed</c>; anything else, or <see langword="null"/> for an unknown result, is <c>Failed</c>.
+    /// SPEC §11.2, §11.4.
+    /// </summary>
+    public void EndSession(string sessionId, int? exitCode = 0, string? detail = null)
+    {
+        lock (_gate)
+        {
+            if (_sessions.ContainsKey(sessionId))
+            {
+                _sessions[sessionId] = AgentRunState.Finished;
+            }
+
+            if (_exits.TryGetValue(sessionId, out var exit))
+            {
+                exit.TrySetResult(new RuntimeSessionExit(exitCode, detail ?? "The fake session ended."));
+            }
+        }
+    }
+
     public async IAsyncEnumerable<RuntimeEvent> EventsAsync(
         string sessionId,
         [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -189,6 +231,13 @@ public sealed class FakeAgentRuntime : IAgentRuntime
             {
                 channel.Writer.TryComplete();
             }
+
+            if (_exits.Remove(sessionId, out var exit))
+            {
+                // An explicit stop is not a successful adapter result. Completing the waiter keeps a test from
+                // hanging if it asks for the exit after stopping, while the null code maps to Failed.
+                exit.TrySetResult(new RuntimeSessionExit(null, "The fake session was stopped."));
+            }
         }
 
         return Task.CompletedTask;
@@ -203,6 +252,12 @@ public sealed class FakeAgentRuntime : IAgentRuntime
         lock (_gate)
         {
             _sessions.Remove(sessionId);
+            if (_exits.TryGetValue(sessionId, out var exit))
+            {
+                // The adapter no longer knows the session, so it cannot prove a successful exit. A loop observing
+                // this reports Failed rather than waiting forever for a result that will never arrive.
+                exit.TrySetResult(new RuntimeSessionExit(null, $"The adapter no longer knows session '{sessionId}'."));
+            }
         }
     }
 

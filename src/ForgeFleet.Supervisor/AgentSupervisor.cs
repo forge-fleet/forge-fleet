@@ -58,9 +58,13 @@ public sealed class AgentSupervisor(
             return RunStartReport.Refused(errorCode, ex.Message);
         }
 
+        // The adapter's own exit task is the observation that ends the run. Mapping its process result here keeps
+        // the loop's job to "report what the host observed", not to interpret an adapter-specific exit code.
+        var completion = CompletionFromAsync(runtime.WaitForExitAsync(session.SessionId, CancellationToken.None));
+
         lock (_gate)
         {
-            _sessions[assignment.RunId] = new SessionHandle(session.SessionId, assignment.SteerKey);
+            _sessions[assignment.RunId] = new SessionHandle(session.SessionId, assignment.SteerKey, completion);
         }
 
         if (logger.IsEnabled(LogLevel.Information))
@@ -116,6 +120,19 @@ public sealed class AgentSupervisor(
                 RuntimeErrorCodes.UnsupportedCommand,
                 $"The Supervisor does not apply '{command.Type}'."),
         };
+    }
+
+    /// <summary>
+    /// The adapter's terminal result for a started run, or <see langword="null"/> when this host holds no session for
+    /// it. The returned task does not fault: a session that could not report an exit code is <c>Failed</c>, never a
+    /// silent success. SPEC §11.2, §11.4, §16.7.
+    /// </summary>
+    public Task<AgentRunCompletion>? CompletionFor(long runId)
+    {
+        lock (_gate)
+        {
+            return _sessions.TryGetValue(runId, out var session) ? session.Completion : null;
+        }
     }
 
     public async Task StopAsync(long runId, CancellationToken cancellationToken)
@@ -197,6 +214,18 @@ public sealed class AgentSupervisor(
             : CommandApplication.Refused(RuntimeErrorCodes.AdapterUnavailable, abort.Detail);
     }
 
+    /// <summary>
+    /// Maps the adapter's process result to the platform's outcome vocabulary. Only a zero exit is a successful
+    /// completion; a non-zero exit, a signal, or an exit code the transport could not observe is <c>Failed</c>, never
+    /// <c>Completed</c>. SPEC §11.2, §11.4.
+    /// </summary>
+    private static async Task<AgentRunCompletion> CompletionFromAsync(Task<RuntimeSessionExit> exit)
+    {
+        var result = await exit.ConfigureAwait(false);
+        var outcome = result.ExitCode == 0 ? AgentRunOutcome.Completed : AgentRunOutcome.Failed;
+        return new AgentRunCompletion(outcome, result.Detail);
+    }
+
     private static CommandApplication NotYetSupported(RuntimeCommand command) =>
         // A deliberate, explicit refusal: the Supervisor advertises no capability for these yet, and pretending to
         // apply them would be the silent substitution SPEC §16.3 forbids.
@@ -204,8 +233,11 @@ public sealed class AgentSupervisor(
             RuntimeErrorCodes.UnsupportedCommand,
             $"The Supervisor does not apply '{command.Type}' yet.");
 
-    /// <summary>The live session plus the attempt key the lease carried, so a delivery can present it unchanged.</summary>
-    private sealed record SessionHandle(string SessionId, string? SteerKey)
+    /// <summary>
+    /// The live session, the attempt key the lease carried so a delivery can present it unchanged, and the adapter's
+    /// terminal-result task so the loop can report a finished run rather than wait for its deadline.
+    /// </summary>
+    private sealed record SessionHandle(string SessionId, string? SteerKey, Task<AgentRunCompletion> Completion)
     {
         /// <summary>Never renders the attempt credential. SPEC §16.3, ADR-0043.</summary>
         public override string ToString() =>

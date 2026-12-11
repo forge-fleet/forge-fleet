@@ -54,6 +54,7 @@ internal sealed class PiSessionReaper(
         }
 
         session.MarkFinished();
+        session.MarkExited(session.Transport?.ExitCode, "The Pi process exited.");
         _ = ReapExitedAsync(session, "The Pi process exited.");
     }
 
@@ -65,15 +66,26 @@ internal sealed class PiSessionReaper(
         }
 
         session.MarkFinished();
+        var reason = failure is null
+            ? "The Pi RPC output stream ended."
+            : $"The Pi RPC output stream failed: {failure.Message}";
+
         if (session.Transport is { } transport)
         {
             // Nothing drains the transport any more, so leaving the session alive only strands its process tree.
             transport.Kill();
+
+            // Killing is what ends a process the pump can no longer hear. Waiting for it is what makes the result
+            // observable, so a Pi that exited with a code is not reported as an unknown failure by the cleanup path.
+            // A transport that cannot report a code still yields null, which the Supervisor maps to Failed.
+            await transport.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            session.MarkExited(session.ExitCode ?? transport.ExitCode, reason);
+        }
+        else
+        {
+            session.MarkExited(null, reason);
         }
 
-        var reason = failure is null
-            ? "The Pi RPC output stream ended."
-            : $"The Pi RPC output stream failed: {failure.Message}";
         await ReapExitedAsync(session, reason).ConfigureAwait(false);
     }
 
@@ -102,7 +114,7 @@ internal sealed class PiSessionReaper(
             // child exits during the handshake) must not consume a finished-history slot for an id no caller saw.
             if (published)
             {
-                registry.RememberFinished(session.Id, cleanup, session.SnapshotRetainedEvents());
+                registry.RememberFinished(session.Id, cleanup, session.SnapshotRetainedEvents(), session.ExitTask);
             }
         }
     }
@@ -110,6 +122,10 @@ internal sealed class PiSessionReaper(
     private async Task CleanupAsync(PiSession session, string reason)
     {
         session.MarkFinished();
+
+        // A stop that reached here has reaped the process and can still read its exit code, so the waiting Supervisor
+        // learns whether the adapter really completed. A natural exit already published its result; this is idempotent.
+        session.MarkExited(session.Transport?.ExitCode, reason);
         await session.Lifetime.CancelAsync().ConfigureAwait(false);
         session.FailPending(reason);
         session.Events.Writer.TryComplete();

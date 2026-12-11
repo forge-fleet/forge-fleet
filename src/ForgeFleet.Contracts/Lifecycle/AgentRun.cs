@@ -334,6 +334,31 @@ public sealed class AgentRun
     }
 
     /// <summary>
+    /// Completes a run whose adapter reported its result: <c>Running → Finalizing → Finished</c>, or
+    /// <c>Finalizing → Finished</c> when a <c>Finalize</c> command already began the graceful path. The reported
+    /// outcome is recorded, and <see cref="FinishedAt"/> is stamped by the terminal transition. Any other state is
+    /// refused, because the platform already decided it and a late or early report must not rewrite that decision.
+    /// SPEC §11.2, §11.4.
+    /// </summary>
+    public bool TryComplete(AgentRunOutcome outcome, DateTimeOffset now)
+    {
+        if (State is AgentRunState.Running)
+        {
+            if (!TryTransition(AgentRunState.Finalizing, now))
+            {
+                return false;
+            }
+        }
+        else if (State is not AgentRunState.Finalizing)
+        {
+            return false;
+        }
+
+        SetOutcome(outcome);
+        return TryTransition(AgentRunState.Finished, now);
+    }
+
+    /// <summary>
     /// Moves <c>Terminating → Finished</c> and settles the outcome. An outcome an operator command set —
     /// <c>Killed</c> from <c>Kill</c>, <c>Cancelled</c> from <c>Cancel</c> — is final. A run the platform
     /// stopped for a recorded reason takes that reason's outcome even when a command had pre-set a

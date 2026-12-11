@@ -195,13 +195,24 @@ internal sealed class PiRpcConnection(
                 throw new JsonException("A Pi RPC record must be a JSON object.");
             }
 
-            if (PiRpcJson.ReadString(root, "type") == "response")
+            var recordType = PiRpcJson.ReadString(root, "type");
+            if (recordType == "response")
             {
                 CompleteResponse(session, root);
                 return;
             }
 
-            var eventType = PiRpcJson.ReadString(root, "type") ?? "event";
+            if (recordType == PiBridgeTransport.ExitRecordType)
+            {
+                // The bridge is the only party that can observe Pi's process code. This is a transport control record,
+                // not an agent event, so it updates the session result and is not relayed as something the agent said.
+                // The bridge writes it after Pi's stdout ends, so a later record supersedes any earlier claim.
+                // SPEC §11.4.
+                session.RecordExitCode(PiRpcJson.ReadInteger(root, "exitCode"));
+                return;
+            }
+
+            var eventType = recordType ?? "event";
             if (session.Events.Reader.Count >= PiSession.MaxBufferedEvents)
             {
                 var dropped = session.RecordDroppedEvent();

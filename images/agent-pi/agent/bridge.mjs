@@ -162,6 +162,53 @@ export function serveSession(socket, { graceMs, startFrameMs, log, listenAddress
 
     child = spawned;
 
+    // The terminal record rides on the same rule as before: stdout ending is the session ending. `exit` normally
+    // fires before the pipe flushes, so its code is already known here; if the child closed stdout while still alive,
+    // the null code tells the Supervisor there is no successful result rather than inventing one. The record is a
+    // transport control line, not an agent event, and the Supervisor consumes it instead of relaying it as something
+    // the agent said. SPEC §11.4.
+    let stdoutEnded = false;
+    let exitSeen = false;
+    let exitCode = null;
+    let exitSignal = null;
+    let finishTimer = null;
+    const finish = (settled = false) => {
+      if (!stdoutEnded || socket.destroyed) {
+        return;
+      }
+
+      // Node can emit a child's stdout `end` before its `exit` event. Give the exit a brief turn of the loop so a
+      // normal process reports its real code; a child that closed stdout and stayed alive still ends the session after
+      // that short wait, with a null code the Supervisor maps to Failed. SPEC §11.4.
+      if (!settled && !exitSeen) {
+        if (finishTimer === null) {
+          finishTimer = setTimeout(() => {
+            finishTimer = null;
+            finish(true);
+          }, 50);
+          finishTimer.unref?.();
+        }
+
+        return;
+      }
+
+      if (finishTimer !== null) {
+        clearTimeout(finishTimer);
+        finishTimer = null;
+      }
+
+      const record = {
+        type: 'bridge_exit',
+        exitCode: Number.isInteger(exitCode) ? exitCode : null,
+        signal: exitSignal ?? null,
+      };
+      socket.write(`${JSON.stringify(record)}\n`, () => {
+        if (!socket.destroyed) {
+          socket.end();
+        }
+      });
+    };
+
     child.once('spawn', () => {
       state = RELAY;
       reply({
@@ -182,9 +229,8 @@ export function serveSession(socket, { graceMs, startFrameMs, log, listenAddress
       // which every record has been handed to the socket. ADR-0045.
       child.stdout.pipe(socket, { end: false });
       child.stdout.on('end', () => {
-        if (!socket.destroyed) {
-          socket.end();
-        }
+        stdoutEnded = true;
+        finish();
       });
 
       child.stdin.on('error', () => {
@@ -198,6 +244,10 @@ export function serveSession(socket, { graceMs, startFrameMs, log, listenAddress
 
       child.once('exit', (code, signal) => {
         log(`Pi exited (code=${code ?? 'none'}, signal=${signal ?? 'none'})`);
+        exitSeen = true;
+        exitCode = code;
+        exitSignal = signal;
+
         if (graceTimer !== null) {
           clearTimeout(graceTimer);
           graceTimer = null;
@@ -207,8 +257,10 @@ export function serveSession(socket, { graceMs, startFrameMs, log, listenAddress
         killProcessGroup(child.pid);
         release();
 
-        // Do not end the socket here: stdout may still hold the records Pi wrote before exiting, and the `end` handler
-        // above closes the socket once they are flushed. If the pipe is already gone, that handler has run.
+        // Do not end the socket here: stdout may still hold the records Pi wrote before exiting. `finish` sends the
+        // terminal record on the pipe's own `end`, so it cannot overtake them. If the pipe already ended, this call
+        // carries the code that arrived after it.
+        finish();
       });
 
       child.once('error', (error) => {

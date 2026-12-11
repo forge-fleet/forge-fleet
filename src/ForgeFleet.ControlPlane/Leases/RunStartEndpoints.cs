@@ -42,17 +42,23 @@ public static class RunStartEndpoints
 
         if (request?.UnknownFields is { Count: > 0 } unknown)
         {
-            return Invalid($"Unsupported start report field(s): {string.Join(", ", unknown.Keys)}.");
+            return RunReportResponses.Invalid(
+                "Invalid start report",
+                $"Unsupported start report field(s): {string.Join(", ", unknown.Keys)}.");
         }
 
         if (request?.LeaseId is null or <= 0)
         {
-            return Invalid("A start report must present the numeric 'leaseId' the run is held under.");
+            return RunReportResponses.Invalid(
+                "Invalid start report",
+                "A start report must present the numeric 'leaseId' the run is held under.");
         }
 
         if (request.LeaseEpoch is not { } leaseEpoch)
         {
-            return Invalid("A start report must present the 'leaseEpoch' as a number.");
+            return RunReportResponses.Invalid(
+                "Invalid start report",
+                "A start report must present the 'leaseEpoch' as a number.");
         }
 
         var result = await store.ReportRunningAsync(
@@ -66,46 +72,18 @@ public static class RunStartEndpoints
         return result switch
         {
             RunStartResult.Recorded recorded => Results.Ok(new { runId, state = recorded.State.ToString() }),
-            RunStartResult.Refused refused => Refused(refused.Fence),
+            RunStartResult.Refused refused => RunReportResponses.Refused(refused.Fence),
             RunStartResult.RunNotFound => Results.Problem(
                 title: "Run not found",
                 detail: $"No agent run '{runId}' exists.",
                 statusCode: StatusCodes.Status404NotFound,
-                extensions: Reason("RunNotFound")),
+                extensions: RunReportResponses.Reason("RunNotFound")),
             RunStartResult.NotStartable notStartable => Results.Problem(
                 title: "Run not startable",
                 detail: $"Run '{runId}' is '{notStartable.State}' and a start report cannot apply to it.",
                 statusCode: StatusCodes.Status409Conflict,
-                extensions: Reason("RunNotStartable", notStartable.State.ToString())),
+                extensions: RunReportResponses.Reason("RunNotStartable", notStartable.State.ToString())),
             var other => throw new InvalidOperationException($"Unhandled run start result {other.GetType().Name}."),
         };
-    }
-
-    private static IResult Refused(LeaseFence fence) =>
-        Results.Problem(
-            title: "Lease refused",
-            detail: fence switch
-            {
-                LeaseFence.WrongWorker => "The lease is held by another worker, so the start report is not this caller's to make.",
-                LeaseFence.StaleEpoch => "The presented epoch is not the run's current fencing epoch; a later holder has superseded this worker.",
-                LeaseFence.Lapsed => "The lease has lapsed or ended, so it cannot carry a start report.",
-                _ => throw new InvalidOperationException($"Unhandled fence {fence}."),
-            },
-            statusCode: StatusCodes.Status409Conflict,
-            extensions: Reason("LeaseRefused", fence.ToString(), "fence"));
-
-    private static IResult Invalid(string detail) =>
-        Results.Problem(title: "Invalid start report", detail: detail, statusCode: StatusCodes.Status400BadRequest);
-
-    private static Dictionary<string, object?> Reason(string reason, string? extraValue = null, string extraName = "state")
-    {
-        var extensions = new Dictionary<string, object?> { ["reason"] = reason };
-
-        if (extraValue is not null)
-        {
-            extensions[extraName] = extraValue;
-        }
-
-        return extensions;
     }
 }

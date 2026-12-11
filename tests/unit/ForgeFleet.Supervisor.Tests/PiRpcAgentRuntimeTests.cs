@@ -753,6 +753,36 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task WaitForExit_ReportsTheProcessResult_SoTheSupervisorCanMapZeroToCompleted()
+    {
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ExitAfterGetState = true, ExitCode = 0 });
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        // The scripted Pi exits after its second get_state; the start handshake already made the first call.
+        await runtime.GetStatusAsync(session.SessionId, CancellationToken.None);
+        var exit = await runtime.WaitForExitAsync(session.SessionId, CancellationToken.None);
+
+        Assert.Equal(0, exit.ExitCode);
+    }
+
+    [Fact]
+    public async Task WaitForExit_PreservesANonZeroExit_SoTheSupervisorReportsFailed()
+    {
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ExitAfterGetState = true, ExitCode = 7 });
+        var runtime = CreateRuntime(Options(pi));
+        var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
+
+        // The scripted Pi exits after its second get_state; the start handshake already made the first call.
+        await runtime.GetStatusAsync(session.SessionId, CancellationToken.None);
+        var exit = await runtime.WaitForExitAsync(session.SessionId, CancellationToken.None);
+
+        // A non-zero result must reach the Supervisor intact; mapping it to Completed would make a crashed adapter
+        // look like finished work. SPEC §11.2, §11.4.
+        Assert.Equal(7, exit.ExitCode);
+    }
+
+    [Fact]
     public async Task GetStatus_DistinguishesAnUnknownSessionFromAFinishedOne()
     {
         using var pi = new FakePiExecutable();

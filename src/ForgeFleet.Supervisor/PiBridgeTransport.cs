@@ -19,6 +19,13 @@ namespace ForgeFleet.Supervisor;
 /// </remarks>
 internal sealed class PiBridgeTransport : PiTransport
 {
+    /// <summary>
+    /// The one transport-control record the bridge writes after Pi's stdout ends, carrying the child's exit code. It
+    /// is not relayed as an agent event: the code is an observation by the bridge, not a claim by the agent.
+    /// SPEC §11.4.
+    /// </summary>
+    public const string ExitRecordType = "bridge_exit";
+
     private readonly Socket _socket;
     private readonly NetworkStream _network;
     private readonly Stream _output;
@@ -221,8 +228,11 @@ internal sealed class PiBridgeTransport : PiTransport
     public override void Kill()
     {
         // Closing the connection is what makes the bridge end the process group it leads. This transport owns no child
-        // of its own; the pump observes end of stream and marks the session finished. ADR-0045.
+        // of its own; the pump observes end of stream and marks the session finished. Completing the wait here too is
+        // what lets a caller that killed after a failed pump return: that pump will never read another end of stream.
+        // ADR-0045.
         CloseConnection();
+        _ended.TrySetResult();
     }
 
     public override async Task WaitForExitAsync(CancellationToken cancellationToken) =>

@@ -40,6 +40,22 @@ internal sealed class PiProcessTransport : PiTransport
         }
     }
 
+    public override int? ExitCode
+    {
+        get
+        {
+            try
+            {
+                return _process.HasExited ? _process.ExitCode : null;
+            }
+            catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
+            {
+                // A released handle means this adapter can no longer observe the result.
+                return null;
+            }
+        }
+    }
+
     public override void CloseInput()
     {
         try

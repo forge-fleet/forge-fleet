@@ -3,8 +3,10 @@ using ForgeFleet.Contracts.Runtime;
 
 namespace ForgeFleet.Supervisor;
 
-/// <summary>A completed session kept only long enough for a late status, stop, or event subscription to observe it.</summary>
-internal sealed record FinishedPiSession(Task Cleanup, IReadOnlyList<RuntimeEvent> Events);
+/// <summary>
+/// A completed session kept only long enough for a late status, stop, event subscription, or exit wait to observe it.
+/// </summary>
+internal sealed record FinishedPiSession(Task Cleanup, IReadOnlyList<RuntimeEvent> Events, Task<RuntimeSessionExit> Exit);
 
 /// <summary>
 /// The event source for one id: a live session's channel or the copied tail retained after the session finished.
@@ -69,6 +71,24 @@ internal sealed class PiSessionRegistry
         }
     }
 
+    /// <summary>
+    /// The session's terminal-result task, live or finished. A caller that subscribed while the session was live has
+    /// the task already; this lets a later observer reach the same result instead of treating a known finished id as
+    /// unknown. SPEC §16.7.
+    /// </summary>
+    public Task<RuntimeSessionExit>? FindExit(string sessionId)
+    {
+        lock (_gate)
+        {
+            if (_sessions.TryGetValue(sessionId, out var session))
+            {
+                return session.ExitTask;
+            }
+
+            return _finishedSessions.TryGetValue(sessionId, out var finished) ? finished.Exit : null;
+        }
+    }
+
     public bool IsFinished(string sessionId)
     {
         lock (_gate)
@@ -104,22 +124,30 @@ internal sealed class PiSessionRegistry
             }
 
             _sessions.Remove(session.Id);
-            RememberFinishedLocked(session.Id, cleanup, session.SnapshotRetainedEvents());
+            RememberFinishedLocked(session.Id, cleanup, session.SnapshotRetainedEvents(), session.ExitTask);
             return true;
         }
     }
 
-    public void RememberFinished(string sessionId, Task cleanup, IReadOnlyList<RuntimeEvent> events)
+    public void RememberFinished(
+        string sessionId,
+        Task cleanup,
+        IReadOnlyList<RuntimeEvent> events,
+        Task<RuntimeSessionExit> exit)
     {
         lock (_gate)
         {
-            RememberFinishedLocked(sessionId, cleanup, events);
+            RememberFinishedLocked(sessionId, cleanup, events, exit);
         }
     }
 
-    private void RememberFinishedLocked(string sessionId, Task cleanup, IReadOnlyList<RuntimeEvent> events)
+    private void RememberFinishedLocked(
+        string sessionId,
+        Task cleanup,
+        IReadOnlyList<RuntimeEvent> events,
+        Task<RuntimeSessionExit> exit)
     {
-        _finishedSessions[sessionId] = new FinishedPiSession(cleanup, events);
+        _finishedSessions[sessionId] = new FinishedPiSession(cleanup, events, exit);
         while (_finishedSessions.Count > MaxFinishedSessions)
         {
             // The dictionary is the only history structure, so there is no parallel queue to leak. With at most 65

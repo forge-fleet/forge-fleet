@@ -26,6 +26,13 @@ internal abstract class PiTransport : IDisposable
     /// <summary>Whether the session's process is known to have ended.</summary>
     public abstract bool HasExited { get; }
 
+    /// <summary>
+    /// The process exit code once <see cref="HasExited"/> is true, or <see langword="null"/> when the transport cannot
+    /// observe one. A bridge reports it through the session's record because its own process outlives Pi.
+    /// SPEC §11.2, §11.4.
+    /// </summary>
+    public virtual int? ExitCode => null;
+
     /// <summary>Raised once when the session's process ends on its own.</summary>
     public event EventHandler? Exited;
 

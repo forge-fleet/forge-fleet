@@ -40,7 +40,7 @@ internal sealed class FakePiExecutable : IDisposable
             : > "$OBS/started.txt"
 
             if [ "{{(options.ExitWithoutAnswering ? "1" : "0")}}" = "1" ]; then
-              exit 0
+              exit {{options.ExitCode}}
             fi
 
             if [ "{{(options.SpawnGrandchild ? "1" : "0")}}" = "1" ]; then
@@ -76,7 +76,7 @@ internal sealed class FakePiExecutable : IDisposable
                     respond '{"sessionId":"fake-pi","isStreaming":true}'
                   fi
                   if [ "{{(options.ExitAfterGetState ? "1" : "0")}}" = "1" ] && [ "$state_calls" -ge 2 ]; then
-                    exit 0
+                    exit {{options.ExitCode}}
                   fi
                   ;;
                 prompt)
@@ -120,7 +120,7 @@ internal sealed class FakePiExecutable : IDisposable
 
             wait
             printf 'graceful\n' > "$OBS/graceful.txt"
-            exit 0
+            exit {{options.ExitCode}}
             """;
 
         File.WriteAllText(ExecutablePath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
