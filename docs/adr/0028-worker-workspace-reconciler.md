@@ -104,8 +104,8 @@ sanitizing alone is lossy (`attempt_1` and `attempt-1` both collapse to `attempt
 adopted only when its `forgefleet.io/attempt-id` label is this attempt's — the second line of defense against a
 collision becoming a takeover.
 
-A claimed run now has a namespace, a PVC, a quota, limits, and default-deny network policies — the place a Job
-will run, created from a fixed template and deleted with a recorded cleanup. The Worker is the party with the
+A claimed run now has a namespace, a PVC, a quota, limits, and default-deny network policies — the place its Job
+runs, created from a fixed template and deleted with a recorded cleanup. The Worker is the party with the
 cluster authority, so its RBAC must include `get`/`create`/`update`/`delete` on namespaces, `get`/`create`/`update`
 on the namespaced objects, and `get` on the configured StorageClass; the chart that carries them is
 `charts/forgefleet-worker`, and `scripts/worker/verify-worker-rbac.sh` compares it with the Worker's own list. Namespace deletion does not delete registry blobs, so
@@ -115,10 +115,9 @@ reclaim policy is out of scope.
 The Worker's startup now depends on a resolvable Kubernetes configuration and a cluster that grants the
 permissions above when `Worker:Workspace:Enabled` is true; it is off by default so a Worker pointed only at a
 Control Plane still runs. The reconciler is not a generic controller: it applies no object a request supplies,
-and the "correct an existing namespace" branch is limited to the template's own labels. Nothing executes in the
-namespace yet — the Supervisor is the next issue — though the Worker now creates the attempt Job from the same
-template when `Worker:Workspace:Agent:Enabled` is true, so the place is no longer empty by default but no Supervisor
-runs in it.
+and the "correct an existing namespace" branch is limited to the template's own labels. No Supervisor executes in the
+namespace yet — that is the next issue — though the Worker creates the attempt Job from the same template when
+`Worker:Workspace:Agent:Enabled` is true, and then the place is no longer empty.
 
 ## Verification
 
