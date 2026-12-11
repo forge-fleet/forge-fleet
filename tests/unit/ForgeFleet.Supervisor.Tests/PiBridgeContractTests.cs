@@ -142,7 +142,7 @@ public sealed class PiBridgeContractTests(BridgeFixture bridge) : IClassFixture<
         Assert.False(File.Exists(shippedPath));
 
         var key = SteerKey.Create();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var shared = SharedTemp();
         var options = new SupervisorRuntimeOptions
         {

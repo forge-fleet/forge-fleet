@@ -16,19 +16,9 @@ internal sealed class FakePiExecutable : IDisposable
     private readonly string _root;
     private readonly string _observationDirectory;
 
-    public FakePiExecutable(
-        bool spawnGrandchild = false,
-        bool hangGetState = false,
-        bool exitAfterGetState = false,
-        bool exitWithoutAnswering = false,
-        bool wrongGetStateId = false,
-        bool getStateWithoutState = false,
-        bool malformedOnSteer = false,
-        bool oversizedOnSteer = false,
-        bool closeStdoutOnPrompt = false,
-        int eventBurstOnPrompt = 0,
-        bool consumeSteerKeyFile = false)
+    public FakePiExecutable(FakePiBehaviour? behaviour = null)
     {
+        var options = behaviour ?? FakePiBehaviour.Default;
         _root = Path.Combine(Path.GetTempPath(), $"forge-fleet-fake-pi-{Guid.NewGuid():N}");
         _observationDirectory = Path.Combine(_root, "observation");
         Workspace = Path.Combine(_root, "workspace");
@@ -44,16 +34,16 @@ internal sealed class FakePiExecutable : IDisposable
             printf '%s\n' "${PI_CODING_AGENT_DIR:-}" > "$OBS/agent-dir.txt"
             env > "$OBS/env.txt"
             cp "$PI_CODING_AGENT_DIR/models.json" "$OBS/models.json"
-            if [ "{{(consumeSteerKeyFile ? "1" : "0")}}" = "1" ] && [ -n "${FORGEFLEET_STEER_KEY_FILE:-}" ]; then
+            if [ "{{(options.ConsumeSteerKeyFile ? "1" : "0")}}" = "1" ] && [ -n "${FORGEFLEET_STEER_KEY_FILE:-}" ]; then
               rm -f "$FORGEFLEET_STEER_KEY_FILE"
             fi
             : > "$OBS/started.txt"
 
-            if [ "{{(exitWithoutAnswering ? "1" : "0")}}" = "1" ]; then
+            if [ "{{(options.ExitWithoutAnswering ? "1" : "0")}}" = "1" ]; then
               exit 0
             fi
 
-            if [ "{{(spawnGrandchild ? "1" : "0")}}" = "1" ]; then
+            if [ "{{(options.SpawnGrandchild ? "1" : "0")}}" = "1" ]; then
               # Keep the grandchild off the RPC pipes: otherwise it would hold stdout open after the shell closes
               # it, and the pump-failure test could not produce EOF without also killing the grandchild first.
               sleep 300 >/dev/null 2>&1 &
@@ -74,18 +64,18 @@ internal sealed class FakePiExecutable : IDisposable
               case "$type" in
                 get_state)
                   state_calls=$((state_calls + 1))
-                  if [ "{{(hangGetState ? "1" : "0")}}" = "1" ]; then
+                  if [ "{{(options.HangGetState ? "1" : "0")}}" = "1" ]; then
                     sleep 300
                   fi
-                  if [ "{{(wrongGetStateId ? "1" : "0")}}" = "1" ]; then
+                  if [ "{{(options.WrongGetStateId ? "1" : "0")}}" = "1" ]; then
                     id="not-$id"
                   fi
-                  if [ "{{(getStateWithoutState ? "1" : "0")}}" = "1" ]; then
+                  if [ "{{(options.GetStateWithoutState ? "1" : "0")}}" = "1" ]; then
                     respond '{"sessionId":"fake-pi"}'
                   else
                     respond '{"sessionId":"fake-pi","isStreaming":true}'
                   fi
-                  if [ "{{(exitAfterGetState ? "1" : "0")}}" = "1" ] && [ "$state_calls" -ge 2 ]; then
+                  if [ "{{(options.ExitAfterGetState ? "1" : "0")}}" = "1" ] && [ "$state_calls" -ge 2 ]; then
                     exit 0
                   fi
                   ;;
@@ -93,11 +83,11 @@ internal sealed class FakePiExecutable : IDisposable
                   respond '{"disposition":"started"}'
                   printf '{"type":"agent_start"}\n'
                   i=0
-                  while [ "$i" -lt "{{eventBurstOnPrompt}}" ]; do
+                  while [ "$i" -lt "{{options.EventBurstOnPrompt}}" ]; do
                     printf '{"type":"agent_start"}\n'
                     i=$((i + 1))
                   done
-                  if [ "{{(closeStdoutOnPrompt ? "1" : "0")}}" = "1" ]; then
+                  if [ "{{(options.CloseStdoutOnPrompt ? "1" : "0")}}" = "1" ]; then
                     # Let StartAsync publish the session, then close only stdout: the child stays alive but the
                     # adapter has no ear. The pump must reap this as a finished session rather than a live one.
                     sleep 1
@@ -106,9 +96,9 @@ internal sealed class FakePiExecutable : IDisposable
                   fi
                   ;;
                 steer)
-                  if [ "{{(malformedOnSteer ? "1" : "0")}}" = "1" ]; then
+                  if [ "{{(options.MalformedOnSteer ? "1" : "0")}}" = "1" ]; then
                     printf 'this is not RPC JSON\n'
-                  elif [ "{{(oversizedOnSteer ? "1" : "0")}}" = "1" ]; then
+                  elif [ "{{(options.OversizedOnSteer ? "1" : "0")}}" = "1" ]; then
                     printf '%s\n' "{{new string('a', 4096)}}"
                     respond '{"disposition":"queued"}'
                   else

@@ -110,7 +110,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Start_WhenTheHandshakeAnswerHasAnotherId_IsRefusedRatherThanAcceptedByArrival()
     {
-        using var pi = new FakePiExecutable(wrongGetStateId: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { WrongGetStateId = true });
         var options = Options(pi);
         options.StartTimeout = TimeSpan.FromMilliseconds(250);
         var runtime = CreateRuntime(options);
@@ -126,7 +126,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Start_WhenPiExitsBeforeTheHandshake_IsRefusedAndLeavesNoAgentDirectoryBehind()
     {
-        using var pi = new FakePiExecutable(exitWithoutAnswering: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ExitWithoutAnswering = true });
         var runtime = CreateRuntime(Options(pi));
 
         var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
@@ -140,7 +140,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Start_WhenTheHandshakeHasNoStateFields_IsRefusedRatherThanPublishedAsHealthy()
     {
-        using var pi = new FakePiExecutable(getStateWithoutState: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { GetStateWithoutState = true });
         var runtime = CreateRuntime(Options(pi));
 
         var exception = await Assert.ThrowsAsync<PiRpcStartException>(() =>
@@ -306,7 +306,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -353,7 +353,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key, keyHeader: header);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -389,7 +389,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     {
         var key = SteerKey.Create();
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = $"http://127.0.0.1:{FakeSteerExtension.FreePort()}";
@@ -427,7 +427,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key, steerStatus: 500);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -460,7 +460,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var taskKey = SteerKey.Create();
         using var extension = new FakeSteerExtension(extensionKey);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -508,7 +508,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
 
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key);
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -587,7 +587,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -623,7 +623,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -659,7 +659,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
         var key = SteerKey.Create();
         using var extension = new FakeSteerExtension(key);
         using var package = new FakeExtensionPackage();
-        using var pi = new FakePiExecutable(consumeSteerKeyFile: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ConsumeSteerKeyFile = true });
         var options = Options(pi);
         options.Steering.Enabled = true;
         options.Steering.Endpoint = extension.BaseUri.ToString();
@@ -710,7 +710,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Stop_RemovesTheTokenBearingDirectory_AndKillsTheProcessTree()
     {
-        using var pi = new FakePiExecutable(spawnGrandchild: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { SpawnGrandchild = true });
         var runtime = CreateRuntime(Options(pi));
         var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace), CancellationToken.None);
         var agentDirectory = pi.AgentDirectory();
@@ -728,7 +728,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task GetStatus_ReportsFinishedInsteadOfThrowing_AfterPiExits()
     {
-        using var pi = new FakePiExecutable(exitAfterGetState: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ExitAfterGetState = true });
         var runtime = CreateRuntime(Options(pi));
         var session = await runtime.StartAsync(AgentTaskFor(pi.Workspace, instruction: string.Empty), CancellationToken.None);
 
@@ -786,7 +786,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task ARecordOverTheConfiguredBound_IsDropped_AndTheSessionStaysLive()
     {
-        using var pi = new FakePiExecutable(oversizedOnSteer: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { OversizedOnSteer = true });
         var options = Options(pi);
         options.MaxRecordBytes = 1024;
         var runtime = CreateRuntime(options);
@@ -813,7 +813,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task ADeadStdoutPump_EndsTheSessionAsFinished_AndKillsTheProcessTree()
     {
-        using var pi = new FakePiExecutable(spawnGrandchild: true, closeStdoutOnPrompt: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { SpawnGrandchild = true, CloseStdoutOnPrompt = true });
         var options = Options(pi);
         // The child stops reading stdin before it closes stdout, so a status probe can race the pump failure. A short
         // command timeout keeps that probe from waiting for the whole default budget while the reap is in progress.
@@ -837,7 +837,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task AMalformedRecord_IsDropped_AndTheSessionStaysLive()
     {
-        using var pi = new FakePiExecutable(spawnGrandchild: true, malformedOnSteer: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { SpawnGrandchild = true, MalformedOnSteer = true });
         var options = Options(pi);
         options.CommandTimeout = TimeSpan.FromMilliseconds(250);
         var runtime = CreateRuntime(options);
@@ -877,7 +877,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Events_AfterTheSessionExits_ReturnTheBufferedTail()
     {
-        using var pi = new FakePiExecutable(exitAfterGetState: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { ExitAfterGetState = true });
         var runtime = CreateRuntime(Options(pi));
         var session = await runtime.StartAsync(
             AgentTaskFor(pi.Workspace, instruction: "do the work"),
@@ -898,7 +898,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task Events_AfterAnExplicitStop_KeepOnlyTheBoundedRetainedTail()
     {
-        using var pi = new FakePiExecutable(eventBurstOnPrompt: 300);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { EventBurstOnPrompt = 300 });
         var runtime = CreateRuntime(Options(pi));
         var session = await runtime.StartAsync(
             AgentTaskFor(pi.Workspace, instruction: "do the work"),
@@ -981,7 +981,7 @@ public abstract class PiRpcAgentRuntimeTests : IAsyncLifetime
     [Fact]
     public async Task AStartTimeout_LeavesNoProcessOrAgentDirectoryBehind()
     {
-        using var pi = new FakePiExecutable(hangGetState: true);
+        using var pi = new FakePiExecutable(new FakePiBehaviour { HangGetState = true });
         var options = Options(pi);
         options.StartTimeout = TimeSpan.FromMilliseconds(250);
         var runtime = CreateRuntime(options);
