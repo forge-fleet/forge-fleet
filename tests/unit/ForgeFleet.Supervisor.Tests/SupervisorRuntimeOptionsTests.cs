@@ -1,5 +1,4 @@
 using ForgeFleet.Contracts.Runtime;
-using ForgeFleet.Supervisor;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -13,7 +12,7 @@ public sealed class SupervisorRuntimeOptionsTests
 {
     private static IConfiguration Configured(params (string Key, string Value)[] settings) =>
         new ConfigurationBuilder()
-            .AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value)))
+            .AddInMemoryCollection(settings.Select(static s => new KeyValuePair<string, string?>(s.Key, s.Value)))
             .Build();
 
     [Fact]

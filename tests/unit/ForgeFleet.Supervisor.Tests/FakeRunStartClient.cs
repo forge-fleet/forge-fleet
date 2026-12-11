@@ -1,5 +1,3 @@
-using ForgeFleet.ControlPlaneClients;
-
 namespace ForgeFleet.Supervisor.Tests;
 
 /// <summary>A scripted start report, so the loop's order and its reaction to a refusal can be asserted without a Control Plane.</summary>
