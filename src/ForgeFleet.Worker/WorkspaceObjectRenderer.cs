@@ -232,9 +232,9 @@ public static class WorkspaceObjectRenderer
                 ReadOnlyRootFilesystem = false,
                 Capabilities = new V1Capabilities { Drop = ["ALL"] },
             },
-            // The LimitRange's per-container defaults, which the workspace's startup validation has already checked fit
-            // inside the quota. A constant here was a value the operator could not see, and a Job asking for more than the
-            // namespace allows is refused by admission rather than scheduled (SPEC §16.8).
+            // The LimitRange's per-container defaults. Startup validation checks all four of them — requests and limits —
+            // against the quota's matching totals, so a Job cannot be admitted-refused for exceeding it. A constant here
+            // was a value the operator could not see (SPEC §16.8).
             Resources = new V1ResourceRequirements
             {
                 Requests = new Dictionary<string, ResourceQuantity>

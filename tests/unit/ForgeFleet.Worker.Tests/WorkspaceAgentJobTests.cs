@@ -5,7 +5,7 @@ namespace ForgeFleet.Worker.Tests;
 /// <summary>
 /// The attempt Job the Worker creates. The assertions are the security properties the example Pod documents and the
 /// namespace enforces — non-root at the image's uid, no ServiceAccount token, no privilege escalation, the runtime
-/// seccomp profile, the workspace on the attempt's own PVC — plus the one behavioural rule a retry depends on: the Job's
+/// seccomp profile, the workspace on the attempt's own PVC — plus the one behavioral rule a retry depends on: the Job's
 /// name is a pure function of the attempt, so a second pass converges on the same Job rather than starting a second
 /// agent (SPEC §16.7, §17 SEC-02, ADR-0028).
 /// </summary>
@@ -148,13 +148,26 @@ public sealed class WorkspaceAgentJobTests
     }
 
     [Fact]
-    public void ALimitRangeDefaultAboveTheQuotaIsRefusedAtStartup()
+    public void ALimitRangeLimitAboveTheQuotaIsRefusedAtStartup()
     {
         // The Job takes its resources from the LimitRange, so a default larger than the quota is a Job admission refuses
         // after the authority probe passed. The startup predicate catches it instead.
         var options = Workspace();
         options.LimitRange.DefaultMemory = "16Gi";
         options.Quota.LimitsMemory = "8Gi";
+
+        Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
+    }
+
+    [Fact]
+    public void ALimitRangeRequestAboveTheQuotaRequestIsRefusedAtStartup()
+    {
+        // Requests and limits are tracked separately by a quota. The first version of this check compared only the limits,
+        // so a request default above `quota.requestsCpu` passed here and the Job was refused as an exceeded quota — then
+        // retried forever because the refusal is not an authority denial.
+        var options = Workspace();
+        options.LimitRange.DefaultRequestCpu = "2";
+        options.Quota.RequestsCpu = "1";
 
         Assert.False(WorkspaceOptions.SatisfiesEnabledRequirements(options));
     }
