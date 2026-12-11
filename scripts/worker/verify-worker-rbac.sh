@@ -9,7 +9,7 @@
 # Two directions are asserted, and a third is the negative control that proves the comparison can fail:
 #
 #   1. Every permission the Worker asks for is granted by the rendered ClusterRole.
-#   2. The `batch/jobs` grant the install criteria name is present, with create, get, and delete.
+#   2. The `batch/jobs` grant the install criteria name is present, with create and get.
 #   3. Removing one verb from a rendered rule makes the check fail — a check that only printed "looks fine" would pass a
 #      Role with no rules at all.
 #
@@ -95,7 +95,7 @@ check_rules() {
     end
 
     jobs = granted.select { |group, _verb, resource| group == "batch" && resource == "jobs" }.map { |_, verb, _| verb }
-    %w[create get delete].each do |verb|
+    %w[create get].each do |verb|
       missing << "batch|#{verb}|jobs" unless jobs.include?(verb)
     end
 
@@ -108,7 +108,7 @@ check_rules() {
 
 echo "== 2. the rendered ClusterRole grants every permission the Worker proves"
 if check_rules "$workdir/manifest.json" "$workdir/required.txt"; then
-  pass "every required verb is present, and batch/jobs has create, get, and delete"
+  pass "every required verb is present, and batch/jobs has create and get"
 else
   fail "the rendered ClusterRole does not grant every permission the Worker asks for"
 fi

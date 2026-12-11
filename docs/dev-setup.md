@@ -377,7 +377,7 @@ mutual-TLS outbound channel [SPEC §6.1](../SPEC.md#61-what-runs-where) wants
 ### Running the Worker
 
 The Worker claims a lease for a pending run, pulls that run's commands and acknowledges them as
-received, and gives the lease up on shutdown. By default it creates no Job, no namespace, and applies no
+received, and gives the lease up on shutdown. By default it creates no namespace, starts no agent Job, and applies no
 command to a runtime; enabling `Worker:Workspace` (below) adds per-attempt namespace provisioning, and still
 no Job. Give it the Control Plane's URL and a Development token whose subject is the worker id:
 

@@ -95,8 +95,8 @@ real at the Control Plane: a lease is a row with a filtered unique index on the 
 carries the fencing epoch, expiry is the trigger rather than a sweeper (the shape
 [ADR-0012](0012-crash-safe-in-flight-request-accounting.md) chose), and a run whose holder vanished
 before any work began returns to the queue through a narrow, spec-recorded `Starting → Pending` edge
-instead of spending the attempt. The Worker now claims, renews, and releases a lease; it still
-creates no Job, so no run executes yet.
+instead of spending the attempt. The Worker claims, renews, and releases a lease, provisions the attempt
+namespace, and creates the attempt Job; the Supervisor is not yet wired into that Job (#87).
 
 [ADR-0022](0022-command-delivery-pull.md) makes [§16.4](../../SPEC.md#164-delivery-and-reconciliation)
 steps 1–2 real: `CommandDelivery` is persisted one row per command per epoch, the worker pulls the commands

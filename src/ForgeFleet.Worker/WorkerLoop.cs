@@ -6,12 +6,11 @@ namespace ForgeFleet.Worker;
 
 /// <summary>
 /// The Worker Controller's behaviour: hold at most one lease, renew it while holding it, provision the
-/// attempt's namespace from a fixed template when `Worker:Workspace` is enabled, pull the commands for the run it
-/// leases, hand each to the dispatcher, and give the lease up on shutdown. The status it reports is the adapter's
-/// answer — <c>Applied</c> only when the adapter confirmed, <c>Failed</c> with the adapter's code when it refused,
-/// <c>Acknowledged</c> when no adapter is configured — never a constant. It still creates no Job: starting the
-/// runtime is the Supervisor's, and the loop does not report the run started. SPEC §11.3, §12.3, §16.4, §16.7,
-/// §16.8, §19 LC-09, ADR-0028.
+/// attempt's namespace and agent Job from a fixed template when `Worker:Workspace` is enabled, pull the commands for the
+/// run it leases, hand each to the dispatcher, and give the lease up on shutdown. Reporting the run started is the
+/// Supervisor's, not this loop's; the command status it reports is the adapter's answer — <c>Applied</c> only when the
+/// adapter confirmed, <c>Failed</c> with the adapter's code when it refused, <c>Acknowledged</c> when no adapter is
+/// configured — never a constant. SPEC §11.3, §12.3, §16.4, §16.7, §16.8, §19 LC-09, ADR-0028.
 /// </summary>
 /// <remarks>
 /// One lease at a time is the smallest honest shape: claiming several runs this component cannot
@@ -399,7 +398,7 @@ public sealed class WorkerLoop(
                 if (logger.IsEnabled(LogLevel.Information))
                 {
                     logger.LogInformation(
-                        "Claimed run {RunId} at lease epoch {LeaseEpoch}; no Job is created yet.",
+                        "Claimed run {RunId} at lease epoch {LeaseEpoch}.",
                         acquired.Lease.RunId,
                         acquired.Lease.LeaseEpoch);
                 }

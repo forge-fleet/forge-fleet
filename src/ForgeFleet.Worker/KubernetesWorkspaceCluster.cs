@@ -8,8 +8,9 @@ namespace ForgeFleet.Worker;
 /// <summary>
 /// The real <see cref="IWorkspaceCluster"/>: applies the fixed template to a cluster through the Kubernetes
 /// API and deletes an attempt namespace. It creates and corrects a namespace, its token-less default
-/// ServiceAccount, a PVC, a quota, a limit range, and two network policies — and nothing else.
-/// SPEC §16.8, §17 SEC-02, SEC-03, ADR-0028.
+/// ServiceAccount, a PVC, a quota, a limit range, two network policies, and — when the operator enables a runtime —
+/// the attempt Job for the current lease epoch. Nothing else can come from this path, because there is no operation
+/// here that takes an arbitrary object. SPEC §16.7, §16.8, §17 SEC-02, SEC-03, ADR-0028.
 /// </summary>
 /// <remarks>
 /// Two properties this type is responsible for:
@@ -373,11 +374,11 @@ public sealed class KubernetesWorkspaceCluster : IWorkspaceCluster
         new(NetworkingGroup, VerbGet, ResourceNetworkPolicies, Namespaced),
         new(NetworkingGroup, VerbCreate, ResourceNetworkPolicies, Namespaced),
         new(NetworkingGroup, VerbUpdate, ResourceNetworkPolicies, Namespaced),
-        // The attempt Job. Created once and left in place: a Job's pod template is immutable, so the reconcile path
-        // creates it, reads it to converge, and never replaces a live one (SPEC §16.7, ADR-0028).
+        // The attempt Job. Created once per epoch and left in place: a Job's pod template is immutable, so the reconcile
+        // path reads it to converge and never replaces or deletes it. The epoch is in the name, so a requeue is a new Job
+        // rather than a delete (SPEC §16.7, ADR-0028).
         new(BatchGroup, VerbGet, ResourceJobs, Namespaced),
         new(BatchGroup, VerbCreate, ResourceJobs, Namespaced),
-        new(BatchGroup, VerbDelete, ResourceJobs, Namespaced),
     ];
 
     /// <summary>One permission the reconcile path needs, as a SelfSubjectAccessReview asks for it.</summary>

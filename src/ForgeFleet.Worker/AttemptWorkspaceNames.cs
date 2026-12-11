@@ -35,6 +35,12 @@ public static partial class AttemptWorkspaceNames
     /// <summary>The digest suffix length, in hex characters. Eight hex chars is thirty-two bits of the id.</summary>
     private const int DigestLength = 8;
 
+    /// <summary>
+    /// The widest lease epoch the Job name reserves room for. A <c>long</c> epoch could be 19 digits, so the epoch is
+    /// capped in <see cref="AgentJob"/>: a name that overflowed the DNS-1123 limit would be refused by the API server.
+    /// </summary>
+    private const int MaxEpochDigits = 9;
+
     /// <summary>The namespace for an attempt: <c>ws-</c> plus the attempt's label, which carries a digest.</summary>
     public static string Namespace(string attemptId) => NamespacePrefix + Sanitize(attemptId);
 
@@ -42,8 +48,13 @@ public static partial class AttemptWorkspaceNames
     /// The agent Job's name. One per attempt per lease epoch: a re-claim at a higher epoch is a new attempt at the same
     /// work and gets a new Job, while a pass within one epoch renders the same name so convergence is a read.
     /// </summary>
-    public static string AgentJob(string attemptId, long leaseEpoch) =>
-        $"{Sanitize(attemptId)}{AgentJobSuffix}-e{leaseEpoch.ToString(CultureInfo.InvariantCulture)}";
+    public static string AgentJob(string attemptId, long leaseEpoch)
+    {
+        // Capped to the digits the suffix budget reserves, so the name cannot outgrow the limit. An epoch larger than this
+        // is not a value a lease reaches; clamping keeps the name valid rather than making the API server reject it.
+        var epoch = Math.Clamp(leaseEpoch, 0, (long)Math.Pow(10, MaxEpochDigits) - 1);
+        return $"{Sanitize(attemptId)}{AgentJobSuffix}-e{epoch.ToString(CultureInfo.InvariantCulture)}";
+    }
 
     /// <summary>The workspace PVC's name. It is never owned by a Job, so it outlives one (SPEC §16.8).</summary>
     public static string WorkspacePvc(string attemptId) => Sanitize(attemptId) + WorkspacePvcSuffix;
@@ -87,9 +98,12 @@ public static partial class AttemptWorkspaceNames
         // `attempt-1`), and a name without it would then be ambiguous (ADR-0028).
         var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(attemptId)))[..DigestLength];
 
-        // Bounded by the longest name derived from it — the PVC's, which is this label plus its suffix — so
-        // every derived name still fits the DNS-1123 limit.
-        var budget = MaxNameLength - WorkspacePvcSuffix.Length - DigestLength - 1;
+        // Bounded by the longest name derived from it. The PVC's suffix is the longest fixed part, and the agent Job adds
+        // `-agent-e<epoch>`, whose epoch is capped at 9 digits, so the suffix budget is the larger of the two. Sizing only
+        // for the PVC left an epoch of 7+ digits over the limit (SPEC §16.7).
+        // `-agent-e` is AgentJobSuffix plus the literal 'e' and its hyphen, then the digits.
+        var longestSuffix = Math.Max(WorkspacePvcSuffix.Length, AgentJobSuffix.Length + 2 + MaxEpochDigits);
+        var budget = MaxNameLength - longestSuffix - DigestLength - 1;
         var slug = trimmed.Length <= budget ? trimmed : trimmed[..budget].TrimEnd('-');
 
         return string.Create(CultureInfo.InvariantCulture, $"{slug}-{digest}");

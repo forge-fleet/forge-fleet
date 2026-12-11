@@ -136,6 +136,18 @@ public sealed class WorkspaceAgentJobTests
     }
 
     [Fact]
+    public void TheLongestJobNameFitsTheDns1123Limit()
+    {
+        // The epoch is capped at nine digits and Sanitize reserves that width, so even a 200-character attempt id and the
+        // largest epoch produce a name Kubernetes accepts. Before the cap, an epoch of seven digits overflowed.
+        var id = new string('a', 200);
+        var name = AttemptWorkspaceNames.AgentJob(id, long.MaxValue);
+
+        Assert.True(name.Length <= AttemptWorkspaceNames.MaxNameLength, $"name was {name.Length} characters");
+        Assert.EndsWith("-e999999999", name, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ALimitRangeDefaultAboveTheQuotaIsRefusedAtStartup()
     {
         // The Job takes its resources from the LimitRange, so a default larger than the quota is a Job admission refuses
