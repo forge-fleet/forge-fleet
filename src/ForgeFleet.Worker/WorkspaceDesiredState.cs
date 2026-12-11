@@ -35,6 +35,39 @@ public sealed record WorkspaceDesiredState
     /// </summary>
     public WorkspaceAgentSpec? Agent { get; init; }
 
+    /// <summary>
+    /// The attempt Job's fields, in one place so the main check stays readable. Every one of them is copied straight from
+    /// configuration by the template, so a bad value is caught here rather than by the API server at apply (SPEC §16.7).
+    /// </summary>
+    private static void ValidateAgent(WorkspaceAgentSpec? agent)
+    {
+        if (agent is null)
+        {
+            return;
+        }
+
+        if (!WorkspaceAgentOptions.IsDigestPinned(agent.Image))
+        {
+            throw new InvalidOperationException(
+                $"The attempt Job's image '{agent.Image}' is not digest-pinned; SEC-08 requires name@sha256:<64 hex>.");
+        }
+
+        if (agent.RunAsUser <= 0)
+        {
+            throw new InvalidOperationException("The attempt Job's RunAsUser must be positive.");
+        }
+
+        if (string.IsNullOrWhiteSpace(agent.WorkspacePath) || !agent.WorkspacePath.StartsWith('/'))
+        {
+            throw new InvalidOperationException("The attempt Job's WorkspacePath must be an absolute path.");
+        }
+
+        if (agent.BackoffLimit < 0)
+        {
+            throw new InvalidOperationException("The attempt Job's BackoffLimit must not be negative.");
+        }
+    }
+
     private static readonly string[] RequiredPodSecurityLabels =
     [
         "pod-security.kubernetes.io/enforce",
@@ -57,29 +90,7 @@ public sealed record WorkspaceDesiredState
     /// </summary>
     public void Validate()
     {
-        if (Agent is { } agent)
-        {
-            if (!WorkspaceAgentOptions.IsDigestPinned(agent.Image))
-            {
-                throw new InvalidOperationException(
-                    $"The attempt Job's image '{agent.Image}' is not digest-pinned; SEC-08 requires name@sha256:<64 hex>.");
-            }
-
-            if (agent.RunAsUser <= 0)
-            {
-                throw new InvalidOperationException("The attempt Job's RunAsUser must be positive.");
-            }
-
-            if (string.IsNullOrWhiteSpace(agent.WorkspacePath) || !agent.WorkspacePath.StartsWith('/'))
-            {
-                throw new InvalidOperationException("The attempt Job's WorkspacePath must be an absolute path.");
-            }
-
-            if (agent.BackoffLimit < 0)
-            {
-                throw new InvalidOperationException("The attempt Job's BackoffLimit must not be negative.");
-            }
-        }
+        ValidateAgent(Agent);
 
         ArgumentException.ThrowIfNullOrWhiteSpace(Namespace);
 
