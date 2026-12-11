@@ -8,8 +8,9 @@ namespace ForgeFleet.ControlPlane.Leases;
 /// <summary>
 /// Records the runtime's finish report in PostgreSQL. The transaction locks the run then its lease — the order
 /// every lease-scoped write uses — so a report cannot race a claim, heartbeat, command pull, or the deadline
-/// reconciler for the same run. The transition and its <c>RunFinished</c> event commit together. SPEC §11.2,
-/// §11.4, §11.3, ADR-0023.
+/// reconciler for the same run. The transition and its events commit together; the credential revoke precedes the
+/// commit, so a Gateway refusal rolls the transition back instead of leaving a finished run with a live token.
+/// SPEC §11.2, §11.3, §11.4, §15.2, ADR-0023, ADR-0026.
 /// </summary>
 /// <remarks>
 /// A repeat is answered from the row without writing: a report that was already applied must not append a second
@@ -18,6 +19,7 @@ namespace ForgeFleet.ControlPlane.Leases;
 /// </remarks>
 public sealed class PostgresRunFinishStore(
     ControlPlaneDbContext db,
+    ILifecycleGatewayClient gateway,
     ILogger<PostgresRunFinishStore> logger) : IRunFinishStore
 {
     public async Task<RunFinishResult> ReportFinishedAsync(
@@ -99,13 +101,24 @@ public sealed class PostgresRunFinishStore(
         var run = record.ToDomain();
         if (!run.TryComplete(outcome, now))
         {
-            // Pending/Starting have not begun work; Terminating/Checkpointing are already the platform's decision.
-            // An early or late report changes nothing. SPEC §11.2, §11.4.
+            // Pending/Starting have not begun work; Terminating/Checkpointing are already the platform's decision,
+            // and a Finalizing run can carry an operator's Cancelled outcome that this report must not rewrite. An
+            // early or late report changes nothing. SPEC §9.1, §11.2, §11.4, §16.5.
             await transaction.CommitAsync(cancellationToken);
             return new RunFinishResult.NotFinishable(record.State);
         }
 
         Save(record, run);
+
+        // Finished revokes every scope, so the attempt token cannot outlive the run. The call precedes the commit
+        // because a Gateway refusal must roll the transition back; the reconciler's retry is not the primary path.
+        // SPEC §15.2, ADR-0026.
+        var (revoked, revocationFailure) = await RevokeCredentialsAsync(record, cancellationToken);
+        if (revocationFailure is not null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new RunFinishResult.CredentialOperationFailed(revocationFailure);
+        }
 
         var sequence = await AgentEventLog.NextSequenceAsync(db, runId, cancellationToken);
         AgentEventLog.Append(
@@ -125,10 +138,65 @@ public sealed class PostgresRunFinishStore(
                 finishedAt = run.FinishedAt,
             });
 
+        if (revoked)
+        {
+            AgentEventLog.Append(
+                db,
+                runId,
+                sequence + 1,
+                AgentEventNames.CredentialRevoked,
+                AgentEventSource.Observed,
+                now,
+                new
+                {
+                    runId = run.RunId,
+                    attemptId = run.AttemptId,
+                    scope = "all",
+                });
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return new RunFinishResult.Recorded(run.State, outcome);
+    }
+
+    /// <summary>
+    /// Withdraws the attempt's credentials when the run still records one. The Gateway is authoritative: an attempt
+    /// it no longer knows cannot be revoked and is a failure, while a known attempt with nothing live is already in
+    /// the desired state. A successful withdrawal clears the expiry so the reconciler does not try again. The
+    /// installation token is withdrawn by the lease release, not by this transition. SPEC §15.2, ADR-0026.
+    /// </summary>
+    private async Task<(bool Revoked, string? Failure)> RevokeCredentialsAsync(
+        AgentRunRecord record,
+        CancellationToken cancellationToken)
+    {
+        if (gateway is DisabledLifecycleGatewayClient || record.CredentialExpiresAt is null)
+        {
+            return (false, null);
+        }
+
+        RevocationOutcome outcome;
+        try
+        {
+            outcome = await gateway.RevokeAttemptAsync(record.AttemptId, scope: null, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or LifecycleGatewayUnavailableException)
+        {
+            logger.LogWarning(ex, "Gateway unreachable while revoking attempt {AttemptId}.", record.AttemptId);
+            return (false, "The LLM Gateway was unreachable while revoking the attempt credentials.");
+        }
+
+        if (!outcome.AttemptFound)
+        {
+            logger.LogWarning(
+                "The Gateway does not know attempt {AttemptId}; its credential cannot be revoked and the run cannot be finished by this report.",
+                record.AttemptId);
+            return (false, "The LLM Gateway does not know the attempt, so its credentials cannot be revoked.");
+        }
+
+        record.CredentialExpiresAt = null;
+        return (outcome.RevokedCount > 0, null);
     }
 
     /// <summary>

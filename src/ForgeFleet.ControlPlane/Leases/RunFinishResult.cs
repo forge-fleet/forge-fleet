@@ -21,6 +21,12 @@ public abstract record RunFinishResult
     public sealed record RunNotFound : RunFinishResult;
 
     /// <summary>
+    /// The transition was refused because the attempt's credential could not be withdrawn. The transaction rolled
+    /// back, so the run keeps the state it had and the report can be retried. SPEC §15.2, ADR-0026.
+    /// </summary>
+    public sealed record CredentialOperationFailed(string Detail) : RunFinishResult;
+
+    /// <summary>
     /// The run is in a state from which a finish report may not apply — the platform already decided it, or it
     /// has not begun work. The state is returned so the caller can tell an early report from a late one.
     /// SPEC §11.2, §11.4.

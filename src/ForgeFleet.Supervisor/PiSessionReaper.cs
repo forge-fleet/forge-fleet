@@ -73,12 +73,9 @@ internal sealed class PiSessionReaper(
         if (session.Transport is { } transport)
         {
             // Nothing drains the transport any more, so leaving the session alive only strands its process tree.
-            transport.Kill();
-
-            // Killing is what ends a process the pump can no longer hear. Waiting for it is what makes the result
-            // observable, so a Pi that exited with a code is not reported as an unknown failure by the cleanup path.
-            // A transport that cannot report a code still yields null, which the Supervisor maps to Failed.
-            await transport.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            // The terminator bounds the wait; an unkillable child must not keep this detached reap from reaching
+            // cleanup, which is what deletes the attempt token's directory. SPEC §16.7, LLM-01.
+            await terminator.KillAndWaitAsync(session, transport, CancellationToken.None).ConfigureAwait(false);
             session.MarkExited(session.ExitCode ?? transport.ExitCode, reason);
         }
         else

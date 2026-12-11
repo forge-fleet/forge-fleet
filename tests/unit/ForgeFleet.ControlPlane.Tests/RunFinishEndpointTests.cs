@@ -25,11 +25,13 @@ public sealed class RunFinishEndpointTests(PostgresFixture fixture)
 
     private ControlPlaneFactory _factory = null!;
     private HttpClient _client = null!;
+    private RecordingLifecycleGatewayClient _gateway = null!;
 
     public async Task InitializeAsync()
     {
         await fixture.ResetAsync();
-        _factory = new ControlPlaneFactory(fixture.ConnectionString);
+        _gateway = new RecordingLifecycleGatewayClient();
+        _factory = new ControlPlaneFactory(fixture.ConnectionString, lifecycleGateway: _gateway);
         _client = _factory.CreateClient();
 
         var registration = await _client.PutAsJsonAsync($"/v1/workers/{WorkerId}", new { });
@@ -180,6 +182,52 @@ public sealed class RunFinishEndpointTests(PostgresFixture fixture)
             new { leaseId, leaseEpoch = epoch, outcome = "Killed" });
         Assert.Equal(HttpStatusCode.BadRequest, unsupported.StatusCode);
         Assert.Equal("Running", (await RunAsync(runId))["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task AFinishReport_RevokesTheAttemptCredential_AndRecordsCredentialRevoked()
+    {
+        var (runId, leaseId, epoch) = await ClaimRunAsync();
+        await ReportStartedAsync(runId, leaseId, epoch);
+
+        string attemptId;
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var record = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+            Assert.NotNull(record.CredentialExpiresAt);
+            attemptId = record.AttemptId;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await ReportFinishedAsync(runId, leaseId, epoch, AgentRunOutcome.Completed)).StatusCode);
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+            var record = await db.AgentRuns.SingleAsync(r => r.RunId == runId);
+            Assert.Null(record.CredentialExpiresAt);
+        }
+
+        Assert.Contains($"revoke:{attemptId}:all", _gateway.Calls);
+        var types = (await EventsAsync(runId)).Select(e => e!["type"]!.GetValue<string>()).ToList();
+        Assert.Contains(AgentEventNames.CredentialRevoked, types);
+        Assert.True(types.IndexOf(AgentEventNames.RunFinished) < types.IndexOf(AgentEventNames.CredentialRevoked));
+    }
+
+    [Fact]
+    public async Task ARevocationFailure_Is503_AndLeavesTheRunRunning()
+    {
+        var (runId, leaseId, epoch) = await ClaimRunAsync();
+        await ReportStartedAsync(runId, leaseId, epoch);
+        _gateway.RevokeThrows = new HttpRequestException("unreachable");
+
+        var response = await ReportFinishedAsync(runId, leaseId, epoch, AgentRunOutcome.Completed);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("CredentialOperationFailed", body!["reason"]!.GetValue<string>());
+        Assert.Equal("Running", (await RunAsync(runId))["state"]!.GetValue<string>());
+        Assert.DoesNotContain(await EventsAsync(runId), e => e!["type"]!.GetValue<string>() == AgentEventNames.RunFinished);
     }
 
     [Fact]

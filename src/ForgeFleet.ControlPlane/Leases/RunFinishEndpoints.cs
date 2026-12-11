@@ -96,6 +96,11 @@ public static class RunFinishEndpoints
                 outcome = recorded.Outcome.ToString(),
             }),
             RunFinishResult.Refused refused => RunReportResponses.Refused(refused.Fence),
+            RunFinishResult.CredentialOperationFailed failed => Results.Problem(
+                title: "Credential operation failed",
+                detail: failed.Detail,
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                extensions: RunReportResponses.Reason("CredentialOperationFailed")),
             RunFinishResult.RunNotFound => Results.Problem(
                 title: "Run not found",
                 detail: $"No agent run '{runId}' exists.",
