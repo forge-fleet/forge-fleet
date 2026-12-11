@@ -186,19 +186,12 @@ jobs:
       - name: Verify the Supervisor image
         run: ./scripts/m0/verify-supervisor-image.sh
 
-      # The Worker image is new in #76. It has no verify script of its own yet, so the gate is that it builds. Its
-      # Dockerfile names the repository as a *second* context (`COPY --from=repo`), so the default context is the image
-      # directory and `build-contexts` supplies the tree — passing only `context: .` leaves `repo` unresolved, which is
-      # the failure this step had on run 48677520528.
+      # The Worker image is new in #76. It has no verify script of its own yet, so the gate is that it builds; the action
+      # supplies the named `repo` context its Dockerfile copies from.
       - name: Build the Worker image
-        uses: docker/build-push-action@v7.4.0
+        uses: ./.github/actions/build-forgefleet-image
         with:
-          context: images/worker
-          file: images/worker/Dockerfile
-          build-contexts: |
-            repo=${{ github.workspace }}
-          platforms: linux/amd64,linux/arm64
-          push: false
+          image: images/worker
 
       - name: Run one real completion
         if: ${{ inputs.with-completion }}
@@ -254,21 +247,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The repository is a named build context: the image directory is the default one, and the SDK stage needs
-      # the source tree. The action input is `build-contexts` (the buildx flag it maps to); `contexts` is not an
-      # input, and passing it silently drops the named context, so `COPY --from=repo` resolves `repo` as a Docker
-      # Hub image and the build fails with `pull access denied` — the failure this job hit in run 48637959269.
+      # The Dockerfile copies from the named `repo` context; the composite action supplies it, so this job cannot forget
+      # it (runs 48637959269 and 48677520528 were both that).
       - name: Build and push the Supervisor
         if: needs.changes.outputs.supervisor == 'true'
         id: build
-        uses: docker/build-push-action@v7.4.0
+        uses: ./.github/actions/build-forgefleet-image
         with:
-          context: images/supervisor
-          file: images/supervisor/Dockerfile
-          build-contexts: |
-            repo=${{ github.workspace }}
-          platforms: linux/amd64,linux/arm64
-          push: true
+          image: images/supervisor
+          push: "true"
           tags: |
             ${{ steps.namespace.outputs.prefix }}/${{ env.SUPERVISOR_IMAGE_NAME }}:${{ github.sha }}
             ${{ steps.namespace.outputs.prefix }}/${{ env.SUPERVISOR_IMAGE_NAME }}:latest
@@ -331,20 +318,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Two contexts: the image directory is the default one, and the repository is the named `repo` the Dockerfile copies
-      # its projects from. `build-contexts` is the action's input for that; passing only `context` leaves `repo` unresolved
-      # and buildx tries to pull it from Docker Hub.
       - name: Build and push the Worker
         if: needs.changes.outputs.worker == 'true'
         id: build
-        uses: docker/build-push-action@v7.4.0
+        uses: ./.github/actions/build-forgefleet-image
         with:
-          context: images/worker
-          file: images/worker/Dockerfile
-          build-contexts: |
-            repo=${{ github.workspace }}
-          platforms: linux/amd64,linux/arm64
-          push: true
+          image: images/worker
+          push: "true"
           tags: |
             ${{ steps.namespace.outputs.prefix }}/${{ env.WORKER_IMAGE_NAME }}:${{ github.sha }}
             ${{ steps.namespace.outputs.prefix }}/${{ env.WORKER_IMAGE_NAME }}:latest
@@ -406,12 +386,10 @@ jobs:
 
       - name: Build and push the base
         id: build
-        uses: docker/build-push-action@v7.4.0
+        uses: ./.github/actions/build-forgefleet-image
         with:
-          context: images/agent-pi
-          file: images/agent-pi/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
+          image: images/agent-pi
+          push: "true"
           tags: |
             ${{ steps.namespace.outputs.prefix }}/${{ env.BASE_IMAGE_NAME }}:${{ github.sha }}
             ${{ steps.namespace.outputs.prefix }}/${{ env.BASE_IMAGE_NAME }}:latest
@@ -502,12 +480,10 @@ jobs:
       - name: Build and push ${{ matrix.image }}
         if: matrix.changed == 'true'
         id: build
-        uses: docker/build-push-action@v7.4.0
+        uses: ./.github/actions/build-forgefleet-image
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.context }}/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
+          image: ${{ matrix.context }}
+          push: "true"
           build-args: |
             BASE_IMAGE=${{ steps.base.outputs.reference }}
           tags: |

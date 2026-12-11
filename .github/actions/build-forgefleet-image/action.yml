@@ -1,0 +1,73 @@
+name: Build a Forge Fleet image
+description: >-
+  Build one of this repository's images for linux/amd64 and linux/arm64, always supplying the named `repo` build context
+  the Dockerfiles copy their projects from. One place to get the context name right, so a workflow cannot forget it.
+
+# Why this exists: three of this repository's Dockerfiles name the repository as a *second* build context and copy from it
+# (`COPY --from=repo`). That means the default context is the image directory and the tree arrives through
+# `build-contexts`. Two failures came from getting that wrong:
+#   - `contexts:` is not an input of docker/build-push-action, so it was silently dropped and buildx tried to pull
+#     `docker.io/library/repo` (run 48637959269);
+#   - `context: .` alone leaves `repo` unresolved for the same reason (run 48677520528).
+# This action always passes `build-contexts` and the repository root as `repo`, so a caller cannot forget it. It checks
+# the Dockerfile exists before the build, so a wrong `image` input names the missing file rather than failing inside buildx.
+
+inputs:
+  image:
+    description: Image directory relative to the repository root, for example `images/worker`.
+    required: true
+  push:
+    description: Whether to push the result. `false` builds and discards it as a gate.
+    required: false
+    default: "false"
+  tags:
+    description: Newline-separated tags. Required when `push` is true.
+    required: false
+    default: ""
+  build-args:
+    description: Newline-separated build arguments, passed through unchanged.
+    required: false
+    default: ""
+  labels:
+    description: Newline-separated OCI labels.
+    required: false
+    default: ""
+
+outputs:
+  digest:
+    description: The digest of the pushed image.
+    value: ${{ steps.build.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the Dockerfile's contexts
+      shell: bash
+      # A Dockerfile that copies `--from=repo` needs the named context; one that copies only from its own stages does not
+      # need it and does not mind. Naming the wrong context in the Dockerfile is not this action's to catch, but a caller
+      # that passes a context the image cannot use would be a silent no-op, so the action passes `repo` always and says
+      # which images expect it.
+      run: |
+        dockerfile="${{ inputs.image }}/Dockerfile"
+        if [ ! -f "$dockerfile" ]; then
+          echo "::error::$dockerfile does not exist"
+          exit 1
+        fi
+        if grep -qE 'COPY[[:space:]]+--from=repo' "$dockerfile"; then
+          echo "::${{ inputs.image }} copies from the named repo context; supplying it."
+        fi
+
+    - name: Build ${{ inputs.image }}
+      id: build
+      uses: docker/build-push-action@v7.4.0
+      with:
+        context: ${{ inputs.image }}
+        file: ${{ inputs.image }}/Dockerfile
+        # Always present. A Dockerfile that does not use it is unaffected; one that does cannot silently lose it.
+        build-contexts: |
+          repo=${{ github.workspace }}
+        platforms: linux/amd64,linux/arm64
+        push: ${{ inputs.push }}
+        tags: ${{ inputs.tags }}
+        build-args: ${{ inputs.build-args }}
+        labels: ${{ inputs.labels }}
