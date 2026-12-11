@@ -1,9 +1,9 @@
 # Agent workloads that need a container runtime
 
-|             |                                                                                                                                                                                                                                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status**  | Decision note — records what was measured on 2026-12-11 and the shape that follows; nothing here is implemented past the sidecar proposal                                                                                            |
-| **Spec**    | [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [§13.2 Build sequence](../../SPEC.md#132-build-sequence) · [§17 SEC-02/SEC-07](../../SPEC.md#17-security-and-managed-egress) · [§19](../../SPEC.md#19-reliability-data-and-operations) |
+|             |                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Status**  | Decision note — records what was measured on 2026-12-11 and the shape that follows; nothing here is implemented past the sidecar proposal                                                                                                                                                                                                                         |
+| **Spec**    | [§8 Trust boundaries](../../SPEC.md#8-trust-boundaries) · [§13.2 Build sequence](../../SPEC.md#132-build-sequence) · [§17 SEC-02/SEC-07](../../SPEC.md#17-security-and-managed-egress) · [§19](../../SPEC.md#19-reliability-data-and-operations)                                                                                                                  |
 | **Related** | [Threat model](threat-model.md) · [Infrastructure management §10](../architecture/infrastructure-management.md#10-worker-reconciler-design-net) · [Local macOS/K3s guide](../guides/local-macos-k3s.md) · [Egress profiles](../egress-profiles.md) · [ADR-0028](../adr/0028-worker-workspace-reconciler.md) · [ADR-0009](../adr/0009-buildkit-sandbox-profile.md) |
 
 **Question this answers.** An agent's test suite uses Testcontainers, which needs a Docker daemon. The
@@ -21,14 +21,14 @@ service sidecars** that need no daemon at all.
 
 Probed on Docker Desktop's Kubernetes (v1.37, arm64, `kind` node) on 2026-12-11:
 
-| Probe | Result |
-| --- | --- |
-| `hostUsers: false` on a Pod | Works — the Pod gets its own user namespace (uid 0 mapped to a 65 536-uid range) |
-| `unshare -U` under seccomp **`RuntimeDefault`** | `EACCES` — a nested user namespace cannot be created |
-| `unshare -U` under seccomp **`Unconfined`** | Works (`Seccomp: 0`) |
-| `unshare -m` + `mount -t tmpfs` | `EPERM` even with seccomp unconfined |
-| `/dev/fuse` inside the Pod | Absent — no `fuse-overlayfs`, so no rootless storage driver |
-| Node sysctls | `max_user_namespaces = 109195`, `unprivileged_userns_clone = 1` |
+| Probe                                           | Result                                                                           |
+| ----------------------------------------------- | -------------------------------------------------------------------------------- |
+| `hostUsers: false` on a Pod                     | Works — the Pod gets its own user namespace (uid 0 mapped to a 65 536-uid range) |
+| `unshare -U` under seccomp **`RuntimeDefault`** | `EACCES` — a nested user namespace cannot be created                             |
+| `unshare -U` under seccomp **`Unconfined`**     | Works (`Seccomp: 0`)                                                             |
+| `unshare -m` + `mount -t tmpfs`                 | `EPERM` even with seccomp unconfined                                             |
+| `/dev/fuse` inside the Pod                      | Absent — no `fuse-overlayfs`, so no rootless storage driver                      |
+| Node sysctls                                    | `max_user_namespaces = 109195`, `unprivileged_userns_clone = 1`                  |
 
 The consequence is concrete: **Testcontainers cannot run in the agent Pod on this node at any security
 setting**, because the mount namespace a nested runtime needs is not delegable. Making it work
@@ -42,17 +42,20 @@ inside the Agent Pod, so *"its messages and acknowledgements cannot prove policy
 credential revocation, Pod shutdown, and verification of GitHub results are performed outside the
 agent."* A daemon and API access move four controls inside the untrusted process:
 
-| Control | Today | With a daemon or API access |
-| --- | --- | --- |
-| Kill (LC, SPEC §9.1) | the Control Plane deletes the Job and the Worker deletes the namespace | the agent recreates the workload; `Kill` becomes advisory |
-| Cleanup (LC-13, AC-08) | namespace deletion is the platform's reclaim | the agent leaves objects the sweep does not know about |
-| Digest pinning (SEC-08) | the Worker names the image | the agent names whatever image it writes |
-| Secret isolation (SEC-06) | no token in the Pod | a bound token is granted authority |
+| Control                   | Today                                                                                                      | With a daemon or API access                               |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Kill (LC, SPEC §9.1)      | the Control Plane moves the run to `Terminating`; the Worker deletes the namespace, which cascades the Job | the agent recreates the workload; `Kill` becomes advisory |
+| Cleanup (LC-13, AC-08)    | namespace deletion is the platform's reclaim                                                               | the agent leaves objects the sweep does not know about    |
+| Digest pinning (SEC-08)   | the Worker names the image                                                                                 | the agent names whatever image it writes                  |
+| Secret isolation (SEC-06) | no token in the Pod                                                                                        | a bound token is granted authority                        |
 
 A namespace is also **not** a tenant boundary. §8 says so in terms: *"namespaces and the rootless runtime
-are not a boundary against hostile public tenants; the VM is the outer barrier."* Native RBAC cannot
-grant "roles and bindings in namespace *X*" — that verb is cluster-scoped only — and Pod Security
-Admission constrains a PodSpec the agent itself writes, which is the wrong side of the check.
+are not a boundary against hostile public tenants; the VM is the outer barrier."* Roles and RoleBindings are
+namespaced resources, so a binding *can* be scoped to one namespace — that is not the problem. The problem is privilege
+escalation: a subject that may create Roles or bindings can attach a ClusterRole it already holds, or use `escalate`/`bind`
+to reach one it does not, and Kubernetes refuses to let a Role grant more than its author holds rather than making the
+namespace a tenancy boundary. And Pod Security Admission constrains a PodSpec the agent itself writes, which is the wrong
+side of the check.
 
 The resource quota is worth keeping and is already rendered by the Worker template (default
 `4` CPU / `8Gi` limits / `10` pods). But it is a **bound, not a boundary**: it stops one attempt from

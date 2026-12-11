@@ -79,14 +79,11 @@ public sealed record WorkspaceDesiredState
     ];
 
     /// <summary>
-    /// Asserts the model's negative controls before anything is applied: Pod Security is restricted and
-    /// complete, both policy types are present, and an allow list exists. The template is fixed, so failing
-    /// here is a bug rather than a configuration to work around (SPEC §17 SEC-02, SEC-03).
-    /// </summary>
-    /// <summary>
-    /// Rejects a value the API server would refuse, so a misconfiguration is a startup-shaped failure rather than a
-    /// provision that retries forever. The agent branch exists because the Job is the one object whose fields the template
-    /// copies straight from configuration (SPEC §16.7, ADR-0028).
+    /// Asserts the model's negative controls before anything is applied: Pod Security is restricted and complete, both
+    /// policy types are present, an allow list exists, and the agent Job's fields are usable. The template is fixed, so
+    /// failing here is a bug or a misconfiguration rather than something to work around, and rejecting it before apply
+    /// keeps a value the API server would refuse from becoming a provision that retries forever (SPEC §17 SEC-02, SEC-03,
+    /// §16.7, ADR-0028).
     /// </summary>
     public void Validate()
     {

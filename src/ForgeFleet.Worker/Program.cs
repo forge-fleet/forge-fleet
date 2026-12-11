@@ -61,7 +61,7 @@ builder.Services
     .Bind(builder.Configuration.GetSection(WorkspaceAgentOptions.SectionName))
     .Validate(
         WorkspaceAgentOptions.SatisfiesEnabledRequirements,
-        "Worker:Workspace:Agent with Enabled=true requires a digest-pinned Image (name@sha256:...).")
+        WorkspaceAgentOptions.EnabledRequirementsMessage)
     .ValidateOnStart();
 builder.Services.AddSingleton(static sp => sp.GetRequiredService<IOptions<WorkspaceAgentOptions>>().Value);
 builder.Services.AddSingleton(static sp => new WorkspaceTemplate(

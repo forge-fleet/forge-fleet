@@ -60,15 +60,19 @@ read_secret() { tr -d '\r\n' <"$1"; }
 # a new one, and verification is the Control Plane's job (ADR-0003).
 worker_token_valid() {
   [ -s "$worker_token_file" ] || return 1
-  local payload expiry now
+  local payload claims expiry subject now
   payload=$(cut -d. -f2 "$worker_token_file" | tr '_-' '/+')
   case $(( ${#payload} % 4 )) in
     2) payload="$payload==" ;;
     3) payload="$payload=" ;;
   esac
-  expiry=$(printf '%s' "$payload" | openssl base64 -d -A 2>/dev/null \
-    | sed -n 's/.*"exp":\([0-9]*\).*/\1/p')
+  claims=$(printf '%s' "$payload" | openssl base64 -d -A 2>/dev/null)
+  expiry=$(printf '%s' "$claims" | sed -n 's/.*"exp":\([0-9]*\).*/\1/p')
+  subject=$(printf '%s' "$claims" | sed -n 's/.*"sub":"\([^"]*\)".*/\1/p')
   [ -n "$expiry" ] || return 1
+  # The subject must be this Worker's id: the Control Plane refuses a token whose `sub` is another identity, so reusing
+  # one after WORKER_ID changed would install a Worker that registers and is then rejected (ADR-0025).
+  [ "$subject" = "$worker_id" ] || return 1
   now=$(date +%s)
   # A minute of margin: a token that expires while the install runs is a token that fails immediately after it.
   [ "$expiry" -gt "$((now + 60))" ]
@@ -93,10 +97,10 @@ ensure_worker_token() {
     "Authentication__Schemes__Bearer__SigningKeys__0__Issuer=dotnet-user-jwts" \
     "Authentication__Schemes__Bearer__SigningKeys__0__Value=$signing_key" \
     dotnet run --project "$repo_root/src/ForgeFleet.ControlPlane" --no-launch-profile -- \
-    token --actor-id "$worker_id" 2>/dev/null \
+    token --actor-id "$worker_id" \
     | grep -E '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' >"$worker_token_file"
   chmod 600 "$worker_token_file"
-  [ -s "$worker_token_file" ] || fail "the Control Plane printed no token for '$worker_id'"
+  [ -s "$worker_token_file" ] || fail "the Control Plane printed no token for '$worker_id' (see the output above)"
   log "worker token minted for '$worker_id'"
 }
 
@@ -209,7 +213,15 @@ install() {
   # The address the Worker's NetworkPolicy names for the off-cluster Control Plane (SPEC §6.2). It must be the address a
   # pod resolves the host to, which is not the address the Mac uses: Docker Desktop's Kubernetes maps it to the gateway
   # of the VM's network. Resolved, not assumed, so a different Docker Desktop network is not silently blocked.
-  host_gateway_cidr="${HOST_GATEWAY_CIDR:-$(kubectl run host-probe-$RANDOM --rm -i --restart=Never --image=postgres:18-alpine --command -- getent hosts host.docker.internal 2>/dev/null | awk 'NR==1 {print $1}')/32}"
+  if [ -n "${HOST_GATEWAY_CIDR:-}" ]; then
+    host_gateway_cidr="$HOST_GATEWAY_CIDR"
+  else
+    local host_ip
+    host_ip=$(kubectl run "host-probe-$RANDOM" --rm -i --restart=Never --image=postgres:18-alpine \
+      --command -- getent hosts host.docker.internal 2>/dev/null | awk 'NR==1 {print $1}')
+    [ -n "$host_ip" ] || fail "could not resolve host.docker.internal from a pod; set HOST_GATEWAY_CIDR to the host's address as the cluster sees it (the Worker's NetworkPolicy needs it)"
+    host_gateway_cidr="$host_ip/32"
+  fi
   # The API server as the kubelet sees it, not as a pod addresses it: kube-proxy DNATs the Service IP to this address and
   # port before NetworkPolicy matches, so a rule on the ClusterIP would admit nothing and the Worker's first namespace
   # read would hang. Read from the API's own Endpoints rather than guessed (SPEC §17 SEC-03).
