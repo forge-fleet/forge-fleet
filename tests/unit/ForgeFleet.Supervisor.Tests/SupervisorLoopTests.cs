@@ -1,7 +1,5 @@
 using ForgeFleet.Contracts.Lifecycle;
 using ForgeFleet.Contracts.Runtime;
-using ForgeFleet.ControlPlaneClients;
-using ForgeFleet.Supervisor;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ForgeFleet.Supervisor.Tests;
