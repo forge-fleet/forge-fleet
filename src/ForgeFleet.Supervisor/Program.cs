@@ -30,6 +30,7 @@ builder.Services.AddHttpClient<IWorkerClient, ControlPlaneWorkerClient>();
 builder.Services.AddHttpClient<ILeaseClient, ControlPlaneLeaseClient>();
 builder.Services.AddHttpClient<ICommandClient, ControlPlaneCommandClient>();
 builder.Services.AddHttpClient<IRunStartClient, ControlPlaneRunStartClient>();
+builder.Services.AddHttpClient<IRunFinishClient, ControlPlaneRunFinishClient>();
 
 // The adapter is config-selected and never silently replaced. The fake remains the default for local development and
 // contract tests; a real adapter is selected by its registered name. The catalog is the only composition point, so
@@ -41,6 +42,7 @@ builder.Services.AddSingleton<IAgentRunHost, AgentSupervisor>();
 builder.Services.AddHostedService(static sp => new SupervisorLoop(
     sp.GetRequiredService<ILeaseClient>(),
     sp.GetRequiredService<IRunStartClient>(),
+    sp.GetRequiredService<IRunFinishClient>(),
     sp.GetRequiredService<ICommandClient>(),
     sp.GetRequiredService<IWorkerClient>(),
     sp.GetRequiredService<IAgentRunHost>(),

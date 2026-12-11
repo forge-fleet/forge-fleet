@@ -20,6 +20,13 @@ public interface IAgentRunHost
     /// </summary>
     Task<CommandApplication> DispatchAsync(long runId, RuntimeCommand command, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The adapter's terminal result for a run this host started, or <see langword="null"/> when no session exists
+    /// for it. The task completes when the adapter's session ends; its outcome is already mapped to
+    /// <c>Completed</c>/<c>Failed</c>, so the lease loop only has to report it. SPEC §11.2, §11.4, §16.7.
+    /// </summary>
+    Task<AgentRunCompletion>? CompletionFor(long runId);
+
     /// <summary>Stops the session for a run this host started, so a run that will not be reported leaves no work behind.</summary>
     Task StopAsync(long runId, CancellationToken cancellationToken);
 }

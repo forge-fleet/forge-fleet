@@ -42,4 +42,7 @@ internal sealed record FakePiBehaviour
 
     /// <summary>Consume the one-shot key file, so a second steer must be refused by the extension's contract.</summary>
     public bool ConsumeSteerKeyFile { get; init; }
+
+    /// <summary>The process exit code the scripted Pi ends with. Zero is a successful adapter result. SPEC §11.2.</summary>
+    public int ExitCode { get; init; }
 }

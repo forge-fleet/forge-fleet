@@ -58,6 +58,60 @@ public sealed class SupervisorLoopTests
     }
 
     [Fact]
+    public async Task AnEndedAdapter_ReportsTheRunFinished_AndReleasesTheLease()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var finishes = new FakeRunFinishClient();
+        var runtime = new FakeAgentRuntime();
+        var host = new AgentSupervisor(runtime, NullLogger<AgentSupervisor>.Instance);
+
+        var loop = CreateLoop(leases, new FakeRunStartClient(), new FakeCommandClient(), host, finishes: finishes);
+
+        await RunUntilAsync(loop, () =>
+        {
+            // End the fake adapter once it has started, as a real process would when its session ends.
+            if (runtime.StartedTasks.Count > 0 && finishes.Reported.Count == 0)
+            {
+                runtime.EndSession("fake-session-1", exitCode: 0);
+            }
+
+            return finishes.Reported.Count >= 1 && leases.Released.Count >= 1;
+        });
+
+        // The adapter's session ending is the observation that ends the run; the loop reports it before releasing
+        // so the lease still fences the call. SPEC §11.2, §11.3.
+        var reported = Assert.Single(finishes.Reported);
+        Assert.Equal(1, reported.Lease.RunId);
+        Assert.Equal(AgentRunOutcome.Completed, reported.Outcome);
+        Assert.Single(leases.Released);
+    }
+
+    [Fact]
+    public async Task AnAdapterThatExitsNonZero_IsReportedFailed_NeverCompleted()
+    {
+        var leases = new FakeLeaseClient();
+        leases.Enqueue(new LeaseAcquisition.Acquired(Lease()));
+        var finishes = new FakeRunFinishClient();
+        var runtime = new FakeAgentRuntime();
+        var host = new AgentSupervisor(runtime, NullLogger<AgentSupervisor>.Instance);
+
+        var loop = CreateLoop(leases, new FakeRunStartClient(), new FakeCommandClient(), host, finishes: finishes);
+
+        await RunUntilAsync(loop, () =>
+        {
+            if (runtime.StartedTasks.Count > 0 && finishes.Reported.Count == 0)
+            {
+                runtime.EndSession("fake-session-1", exitCode: 2);
+            }
+
+            return finishes.Reported.Count >= 1;
+        });
+
+        Assert.Equal(AgentRunOutcome.Failed, Assert.Single(finishes.Reported).Outcome);
+    }
+
+    [Fact]
     public async Task AnUnsupportedMode_EndsTheDeliveryFailed_AndTheAdapterQueueStaysEmpty()
     {
         var leases = new FakeLeaseClient();
@@ -162,10 +216,12 @@ public sealed class SupervisorLoopTests
         FakeCommandClient commands,
         AgentSupervisor host,
         FakeWorkerClient? workers = null,
-        TimeSpan? heartbeatInterval = null) =>
+        TimeSpan? heartbeatInterval = null,
+        FakeRunFinishClient? finishes = null) =>
         new(
             leases,
             starts,
+            finishes ?? new FakeRunFinishClient(),
             commands,
             workers ?? new FakeWorkerClient(),
             host,

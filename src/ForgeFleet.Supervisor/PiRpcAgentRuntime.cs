@@ -441,6 +441,21 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
         }
     }
 
+    /// <summary>
+    /// Waits for the session's terminal result. A finished session keeps its result in the bounded history, so a caller
+    /// that asks after the process exited still gets the real exit code rather than a fabricated success or a hang.
+    /// SPEC §11.2, §11.4, §16.7.
+    /// </summary>
+    public async Task<RuntimeSessionExit> WaitForExitAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var exit = _registry.FindExit(sessionId)
+            ?? Task.FromResult(new RuntimeSessionExit(
+                null,
+                $"No Pi session '{sessionId}' is running; it never existed or was already forgotten."));
+
+        return await exit.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task StopSessionAsync(string sessionId, CancellationToken cancellationToken)
     {
         _registry.TryTakeForStop(sessionId, out var session, out var finished);
@@ -451,7 +466,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
 
             // Keep the completed session in the bounded finished history so a late status or event subscription
             // still observes the id and its retained event tail after an explicit stop.
-            _registry.RememberFinished(session.Id, session.CleanupTask, session.SnapshotRetainedEvents());
+            _registry.RememberFinished(session.Id, session.CleanupTask, session.SnapshotRetainedEvents(), session.ExitTask);
         }
         else if (finished is not null)
         {
@@ -459,7 +474,7 @@ public sealed class PiRpcAgentRuntime : IAgentRuntime
             // rather than returning as soon as the status table no longer has the id. Re-remember the completed
             // session so a second stop does not turn a known id back into an unknown one.
             await finished.Cleanup.ConfigureAwait(false);
-            _registry.RememberFinished(sessionId, finished.Cleanup, finished.Events);
+            _registry.RememberFinished(sessionId, finished.Cleanup, finished.Events, finished.Exit);
         }
     }
 

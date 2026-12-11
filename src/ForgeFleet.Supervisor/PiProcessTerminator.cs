@@ -27,6 +27,15 @@ internal sealed class PiProcessTerminator(SupervisorRuntimeOptions options, ILog
             }
         }
 
+        await KillAndWaitAsync(session, transport, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Kills the session and waits a bounded time for it to disappear. A transport that never reports its exit still
+    /// lets the caller continue cleanup: the credential directory must not survive a detached reap. SPEC §16.7.
+    /// </summary>
+    public async Task KillAndWaitAsync(PiSession session, PiTransport transport, CancellationToken cancellationToken)
+    {
         transport.Kill();
 
         using var kill = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

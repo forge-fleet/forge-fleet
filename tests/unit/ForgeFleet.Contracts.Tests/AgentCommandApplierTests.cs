@@ -178,6 +178,26 @@ public sealed class AgentCommandApplierTests
     }
 
     [Fact]
+    public void Cancel_ThenFinishReport_CannotReplaceTheOperatorsOutcome()
+    {
+        var run = CreateRun();
+        var versionBeforeCancel = run.Version;
+
+        Assert.Equal(
+            new CommandApplyResult.Applied(AgentRunState.Finalizing),
+            decisions.Apply(run, CreateCommand(AgentCommandType.Cancel, versionBeforeCancel), Now));
+        var versionAfterCancel = run.Version;
+
+        Assert.False(run.TryComplete(AgentRunOutcome.Completed, Now.AddMinutes(1)));
+
+        // The report must leave the operator's decision intact: Cancel is final, even though the run has not yet
+        // reached Finished. SPEC §9.1, §11.2, §16.5.
+        Assert.Equal(AgentRunState.Finalizing, run.State);
+        Assert.Equal(AgentRunOutcome.Cancelled, run.Outcome);
+        Assert.Equal(versionAfterCancel, run.Version);
+    }
+
+    [Fact]
     public void Finalize_LeavesTheOutcomeToTheTerminalStep()
     {
         // Finalize only asks the agent to finish; whether it did is the platform's observation. Stamping

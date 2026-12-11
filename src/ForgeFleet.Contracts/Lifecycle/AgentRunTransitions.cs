@@ -30,7 +30,9 @@ public static class AgentRunTransitions
                 AgentRunState.Finalizing,
                 AgentRunState.Terminating,
             ],
-            [AgentRunState.Finalizing] = [AgentRunState.Terminating],
+            // A Finalizing run whose adapter reports its result may finish directly (issue #86). A run that
+            // exhausts its grace instead takes Finalizing -> Terminating (SPEC §11.2).
+            [AgentRunState.Finalizing] = [AgentRunState.Terminating, AgentRunState.Finished],
             [AgentRunState.Terminating] =
             [
                 AgentRunState.Checkpointing,

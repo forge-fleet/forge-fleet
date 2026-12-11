@@ -31,7 +31,8 @@ public sealed class ControlPlaneFactory(
     IList<string>? logs = null,
     string? webRoot = null,
     bool useRealJwtBearer = false,
-    IAuthorizationAudit? authorizationAudit = null)
+    IAuthorizationAudit? authorizationAudit = null,
+    ILifecycleGatewayClient? lifecycleGateway = null)
     : WebApplicationFactory<Program>
 {
     private long _seededProjectId;
@@ -106,6 +107,14 @@ public sealed class ControlPlaneFactory(
                 // Captures every formatted log line the host writes, so a test can assert a credential never
                 // reached one. The provider is additive, so the real logging stays in place. ADR-0039.
                 services.AddSingleton<ILoggerProvider>(new CapturingLoggerProvider(line => logs.Add(line)));
+            }
+
+            if (lifecycleGateway is not null)
+            {
+                // A host whose Gateway surface is a substitute: a claim's mint and a finish report's revoke
+                // both go to it, so a test can assert the credential lifecycle without a network. ADR-0026.
+                services.RemoveAll<ILifecycleGatewayClient>();
+                services.AddSingleton(lifecycleGateway);
             }
 
             if (gitHubCredentials is not null)

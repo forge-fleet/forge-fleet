@@ -29,6 +29,19 @@ internal static class PiRpcJson
         return value.GetString();
     }
 
+    public static int? ReadInteger(JsonElement element, string property)
+    {
+        if (element.ValueKind != JsonValueKind.Object
+            || !element.TryGetProperty(property, out var value)
+            || value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt32(out var integer))
+        {
+            return null;
+        }
+
+        return integer;
+    }
+
     public static bool? ReadBoolean(JsonElement element, string property)
     {
         if (element.ValueKind != JsonValueKind.Object
