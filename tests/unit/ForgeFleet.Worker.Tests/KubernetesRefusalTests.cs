@@ -44,14 +44,37 @@ public sealed class KubernetesRefusalTests
     }
 
     [Fact]
-    public void AnRbacRefusalIsAnAuthorityDenial()
+    public void ALimitRangeMinimumRefusalIsNotAnAuthorityDenial()
     {
+        // A minimum violation is the mirror of "maximum" and was not matched, so it classified as missing authority.
         var status = new V1Status
         {
             Status = "Failure",
             Reason = "Forbidden",
             Code = 403,
-            Message = "namespaces \"ws-1\" is forbidden: User cannot create resource \"namespaces\"",
+            Message = "pods \"p\" is forbidden: minimum memory usage per Container is 4Mi, but request is 1Mi",
+        };
+
+        Assert.False(KubernetesRefusal.IsAuthorityDenied(status));
+    }
+
+    [Fact]
+    public void AnRbacRefusalIsAnAuthorityDenialEvenWithDetails()
+    {
+        // `apierrors.NewForbidden` sets details for an RBAC refusal too, so a classifier that looked at details alone would
+        // call this a quota refusal. The message is the discriminator.
+        var status = new V1Status
+        {
+            Status = "Failure",
+            Reason = "Forbidden",
+            Code = 403,
+            Message = "namespaces \"ws-1\" is forbidden: User \"worker\" cannot create resource \"namespaces\" in API group \"\" at the cluster scope",
+            Details = new V1StatusDetails
+            {
+                Kind = "namespaces",
+                Name = "ws-1",
+                Causes = [new V1StatusCause { Reason = "Forbidden", Message = "cannot create resource" }],
+            },
         };
 
         Assert.True(KubernetesRefusal.IsAuthorityDenied(status));

@@ -18,8 +18,9 @@ built: the Helm charts in `charts/forgefleet`, `charts/forgefleet-egress`,
 `charts/forgefleet-gateway`, and `charts/forgefleet-control-plane`, the EgressProfile CRD and profile
 manifests in `deploy/`, and the Lima
 VM + nftables egress in `infrastructure/local/` all exist as concrete files. The rest of this
-document — the Worker chart, registry, GitOps controller wiring, and every Make target below — is
-still design. Command names, CRD names, namespaces, and Make targets for not built components are
+document — the registry, GitOps controller wiring, and the bootstrap Make targets below — is
+still design. The Worker chart exists (`charts/forgefleet-worker`) and `scripts/local/install.sh` installs the
+cluster side; see [the local guide §10.1](../guides/local-macos-k3s.md#101-installing-the-platform-on-docker-desktop-kubernetes). Command names, CRD names, namespaces, and Make targets for not built components are
 proposals, not an installer, and no version or checksum below has been tested.
 
 The companion guide for a single development machine is

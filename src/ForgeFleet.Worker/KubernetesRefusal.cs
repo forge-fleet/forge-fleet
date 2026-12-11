@@ -9,9 +9,9 @@ namespace ForgeFleet.Worker;
 /// </summary>
 /// <remarks>
 /// Kubernetes answers <c>403</c> for both, and an RBAC refusal and a quota refusal differ in the body rather than the code:
-/// a quota refusal is a <c>Forbidden</c> status whose message says "exceeded quota" and whose <c>details</c> names the
-/// object, while an RBAC refusal carries no object details. Kept in its own type so the rule can be asserted with a real
-/// <see cref="V1Status"/> body instead of only through a cluster.
+/// both are a <c>Forbidden</c> status with object details, and only the message says why — "exceeded quota", "maximum", or
+/// "minimum" for an admission refusal, and a "cannot …" sentence for an RBAC one. Kept in its own type so the rule can be
+/// asserted with a real <see cref="V1Status"/> body instead of only through a cluster.
 /// </remarks>
 public static class KubernetesRefusal
 {
@@ -41,11 +41,18 @@ public static class KubernetesRefusal
             return true;
         }
 
-        // A quota or LimitRange refusal is a `Forbidden` whose message carries the cause and whose details name the refused
-        // object: `pods "p" is forbidden: exceeded quota: q, requested: pods=1 …`. Kubernetes sets no distinct reason.
-        if (status.Message?.Contains("exceeded quota", StringComparison.OrdinalIgnoreCase) is true
-            || status.Message?.Contains("maximum", StringComparison.OrdinalIgnoreCase) is true
-            || status.Details?.Causes?.Any(cause => cause.Reason is "ResourceQuota" or "LimitRanger") is true)
+        // A quota or LimitRange refusal is a `Forbidden` whose *message* carries the cause, because the API server sets no
+        // distinct reason for either: `pods "p" is forbidden: exceeded quota: q, requested: pods=1 …` and
+        // `… is forbidden: maximum cpu usage per Container is 1, but limit is 2` and
+        // `… is forbidden: minimum memory usage per Container is 4Mi, but request is 1Mi`.
+        //
+        // The message is what is matched, not `details.causes`: `apierrors.NewForbidden` sets `details` for an RBAC refusal
+        // too (kind and name), so a causes-based test is both unreliable and unnecessary. Only the documented quota and
+        // range phrases are matched, so an RBAC refusal with details still classifies as missing authority.
+        if (status.Message is { } message
+            && (message.Contains("exceeded quota", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("maximum", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("minimum", StringComparison.OrdinalIgnoreCase)))
         {
             return false;
         }

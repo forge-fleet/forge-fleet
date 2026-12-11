@@ -88,11 +88,12 @@ public sealed class WorkspaceOptions
         WorkspacePeerNamespace.IsValid(peerNamespace) && port is > 0 and <= 65535;
 
     /// <summary>
-    /// Whether one container's LimitRange defaults fit inside the namespace quota. The agent Job takes its resources from
-    /// the LimitRange, so a default above the quota is a Job that admission refuses — and the refusal arrives after the
-    /// Worker has passed its authority probe, which makes it a provisioning failure rather than a startup one. The
-    /// comparison is textual because the values are Kubernetes quantities; a value this cannot compare is treated as
-    /// fitting, so the check never refuses a configuration it does not understand (SPEC §16.8).
+    /// Whether one container's LimitRange defaults fit inside the namespace quota. The agent Job takes both its requests
+    /// and its limits from the LimitRange, so a default above either quota total is a Job that admission refuses — and the
+    /// refusal arrives after the Worker has passed its authority probe, which makes it a provisioning failure that retries
+    /// rather than a startup one. All four pairs are compared: requests against the quota's request totals and limits
+    /// against its limit totals, because the quota tracks them separately. A value this cannot parse is treated as fitting,
+    /// so the check never refuses a configuration it does not understand (SPEC §16.8).
     /// </summary>
     private static bool LimitRangeFitsQuota(WorkspaceOptions workspace)
     {
@@ -101,7 +102,9 @@ public sealed class WorkspaceOptions
             || !TryParseQuantity(total, out var large)
             || small <= large;
 
-        return Fits(workspace.LimitRange.DefaultCpu, workspace.Quota.LimitsCpu)
+        return Fits(workspace.LimitRange.DefaultRequestCpu, workspace.Quota.RequestsCpu)
+            && Fits(workspace.LimitRange.DefaultRequestMemory, workspace.Quota.RequestsMemory)
+            && Fits(workspace.LimitRange.DefaultCpu, workspace.Quota.LimitsCpu)
             && Fits(workspace.LimitRange.DefaultMemory, workspace.Quota.LimitsMemory);
     }
 
@@ -143,7 +146,7 @@ public sealed class WorkspaceOptions
 
     /// <summary>The operator-facing refusal used by startup validation.</summary>
     public const string EnabledRequirementsMessage =
-        "Worker:Workspace with Enabled=true requires StorageClass, PvcSize, ReclaimPolicy, a DNS-1123 namespace and a 1..65535 port for EgressProxy, Gateway, and Dns, a positive ReconcileInterval, and MaxCleanupPerPass.";
+        "Worker:Workspace with Enabled=true requires StorageClass, PvcSize, ReclaimPolicy, a DNS-1123 namespace and a 1..65535 port for EgressProxy, Gateway, and Dns, a positive ReconcileInterval, MaxCleanupPerPass, and a LimitRange whose per-container requests and limits fit inside the quota.";
 
     /// <summary>How often the reconciler converges a held workspace and drains cleanup work.</summary>
     public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromSeconds(30);
